@@ -73,6 +73,7 @@
 - `collected_at` 使用 UTC ISO-8601；同一服务器被接受的采样时间必须严格递增。
 - CPU、内存、磁盘百分比为 `0` 到 `100`；容量、网络值为非负数。
 - `temperature` 和 `load_avg` 允许 `null`，表示采集平台不提供该值。
+- `temperature` 和 `load_avg` 不允许负数。入口按本契约校验，带负值的整条上报以 `invalid_metrics_payload` 永久拒绝；Agent 读到负值或非有限值时按“不提供”处理，上报 `null`。
 - 指标字段应保持与已冻结的 `metrics.report` 数据语义一致。
 
 ## 四、`alert.triggered.v1`（已实现 Broker 发布 + 消费者接入）
