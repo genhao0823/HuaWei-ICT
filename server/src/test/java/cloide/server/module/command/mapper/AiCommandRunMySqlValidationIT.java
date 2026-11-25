@@ -1,6 +1,7 @@
 package cloide.server.module.command.mapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -211,6 +212,51 @@ class AiCommandRunMySqlValidationIT {
                 "SELECT status FROM ai_command_runs WHERE id = ?", String.class, run.getId()));
     }
 
+    /** 后端审计 #05：下发失败的 markFailed 作用于已 approved 的行；pending 与 executing 不受影响。 */
+    @Test
+    void markFailedShouldCasFromApproved() {
+        LocalDateTime now = LocalDateTime.of(2026, 9, 1, 12, 0, 0);
+        CommandRunEntity approved = newRun("pending_approval", now.minusMinutes(1), now.plusMinutes(5));
+        CommandRunEntity pending = newRun("pending_approval", now.minusMinutes(1), now.plusMinutes(5));
+        CommandRunEntity executing = newRun("executing", now.minusMinutes(1), null);
+        insertAndTrack(approved);
+        insertAndTrack(pending);
+        insertAndTrack(executing);
+        assertEquals(1, commandRunMapper.approveRun(approved.getId(), TEST_APPROVER_ID, now));
+
+        assertEquals(1, commandRunMapper.markFailed(approved.getId(), 40906, now.plusSeconds(1)));
+        assertEquals(0, commandRunMapper.markFailed(pending.getId(), 40906, now.plusSeconds(1)));
+        assertEquals(0, commandRunMapper.markFailed(executing.getId(), 40906, now.plusSeconds(1)));
+
+        Map<String, Object> row = jdbcTemplate.queryForMap(
+                "SELECT status, error_code, completed_at FROM ai_command_runs WHERE id = ?", approved.getId());
+        assertEquals("failed", row.get("status"));
+        assertEquals(40906, ((Number) row.get("error_code")).intValue());
+        assertEquals(now.plusSeconds(1), row.get("completed_at"));
+        assertEquals("pending_approval", statusOf(pending));
+        assertEquals("executing", statusOf(executing));
+    }
+
+    /** 后端审计 #05：下发后卡在 approved 的运行也要被超时扫描收敛，新近批准的不受影响。 */
+    @Test
+    void sweepShouldConvergeStuckApprovedRuns() {
+        LocalDateTime now = LocalDateTime.of(2026, 9, 1, 12, 0, 0);
+        CommandRunEntity stuckApproved = newRun("approved", now.minusMinutes(30), null);
+        CommandRunEntity freshApproved = newRun("approved", now.minusMinutes(1), null);
+        insertAndTrack(stuckApproved);
+        insertAndTrack(freshApproved);
+        jdbcTemplate.update("UPDATE ai_command_runs SET updated_at = ? WHERE id = ?",
+                now.minusMinutes(20), stuckApproved.getId());
+
+        List<Long> timeoutIds = commandRunMapper.selectTimeoutIds(now.minusMinutes(10), 10);
+        assertTrue(timeoutIds.contains(stuckApproved.getId()));
+        assertFalse(timeoutIds.contains(freshApproved.getId()));
+        assertEquals(1, commandRunMapper.markTimeoutByIds(List.of(stuckApproved.getId()), 50402, now));
+
+        assertEquals("timeout", statusOf(stuckApproved));
+        assertEquals("approved", statusOf(freshApproved));
+    }
+
     /** 过期与超时扫描命中对应行，markExpired/markTimeout CAS 按 id 批量置终态。 */
     @Test
     void sweepSelectAndStatusUpdate() {
@@ -252,6 +298,11 @@ class AiCommandRunMySqlValidationIT {
         assertEquals(1, commandRunMapper.deleteExpiredBatch(cutoff, 1));
         assertEquals(1, commandRunMapper.deleteExpiredBatch(cutoff, 1));
         assertEquals(0, commandRunMapper.deleteExpiredBatch(cutoff, 1));
+    }
+
+    private String statusOf(CommandRunEntity run) {
+        return jdbcTemplate.queryForObject(
+                "SELECT status FROM ai_command_runs WHERE id = ?", String.class, run.getId());
     }
 
     /** 插入并登记待清理主键，避免测试数据残留。 */
