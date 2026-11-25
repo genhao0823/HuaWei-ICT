@@ -108,6 +108,12 @@ public class SourceSyncService {
      * 中控准备循环：把最旧的 queued 同步置 preparing（短事务释放行锁）后，在事务外生成
      * bundle，成功落 transferring 并唤醒目标节点。远端无法证明固定提交来源落
      * source_unavailable 终态；暂时不可用回 queued 等下一轮，超过尝试上限判失败。
+     *
+     * <p>本方法跑在调度线程上，没有登录主体：只能用不依赖登录主体的
+     * {@link SourceIdentityService#loadSnapshot}。经 {@code ProjectAccess.requireRead}
+     * 的接口路径读取在这里必然 UNAUTHORIZED，会被下面的 catch 归成 failed/internal。</p>
+     *
+     * <p>出包前按发起人复核授权（见 {@link #accessAllows}），不通过则不出包、直接作废。</p>
      */
     @Scheduled(fixedDelay = 10000)
     public void prepareNext() {
@@ -127,8 +133,13 @@ public class SourceSyncService {
             return null;
         });
         if (sync == null) return;
+        if (!accessAllows(sync)) {
+            tx.executeWithoutResult(status -> invalidateOpen(sync, "access_revoked",
+                    LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC)));
+            return;
+        }
         try {
-            var snapshot = identity.snapshotRow(sync.projectId(), sync.snapshotId());
+            var snapshot = identity.loadSnapshot(sync.projectId(), sync.snapshotId());
             var bundle = bundles.produce(snapshot, repositories.activeBinding(sync.projectId(), sync.repositoryId()));
             tx.executeWithoutResult(status -> store.bundled(sync.syncId(), bundle.sha256(), bundle.byteCount(),
                     LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC)));
@@ -172,6 +183,10 @@ public class SourceSyncService {
             LocalDateTime now = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
             if (!bindingAllows(sync)) {
                 invalidateOpen(sync, "binding_revoked", now);
+                return Optional.of(new Dispatch("source.sync.cancel", Map.of("sync_id", sync.syncId())));
+            }
+            if (!accessAllows(sync)) {
+                invalidateOpen(sync, "access_revoked", now);
                 return Optional.of(new Dispatch("source.sync.cancel", Map.of("sync_id", sync.syncId())));
             }
             if (sync.status().equals("cancelling") || sync.deadline().isBefore(now)) {
@@ -256,7 +271,7 @@ public class SourceSyncService {
         });
     }
 
-    /** 已认证节点领取短期下载授权：绑定同步、节点与有效期；密钥只此一次返回。 */
+    /** 已认证节点领取短期下载授权：绑定同步、节点与有效期，并复核发起人授权；密钥只此一次返回。 */
     public GrantView grant(long serverId, String syncId) {
         // 撤权取消必须先提交再抛冲突，避免 TransactionTemplate 回滚刚写入的 cancelled。
         var outcome = new Object() { GrantView view; ErrorCode error; };
@@ -270,6 +285,11 @@ public class SourceSyncService {
                 return;
             }
             SourceSync sync = store.lockForNode(serverId, id);
+            if (!accessAllows(sync)) {
+                invalidateOpen(sync, "access_revoked", now);
+                outcome.error = ErrorCode.RESOURCE_CONFLICT;
+                return;
+            }
             if (!SourceSync.GRANTABLE.contains(sync.status()) || sync.bundleSha256() == null) {
                 outcome.error = ErrorCode.RESOURCE_CONFLICT;
                 return;
@@ -291,8 +311,8 @@ public class SourceSyncService {
 
     /**
      * 内容下载校验：每次请求在同一事务内先锁定绑定行再锁定同步行，重查节点凭据
-     * （Controller 已认证）、绑定是否仍活动且代次一致、短期授权归属与期限、以及
-     * 同步状态是否仍允许下载；任一不满足即拒绝。过期授权即使密钥正确也不可用。
+     * （Controller 已认证）、绑定是否仍活动且代次一致、发起人授权是否仍有效、短期授权归属与期限、
+     * 以及同步状态是否仍允许下载；任一不满足即拒绝。过期授权即使密钥正确也不可用。
      */
     public Path content(long serverId, String syncId, String grantId, String secret) {
         if (grantId == null || secret == null) throw new BusinessException(ErrorCode.UNAUTHORIZED);
@@ -315,6 +335,11 @@ public class SourceSyncService {
                 return;
             }
             SourceSync sync = store.lockForNode(serverId, id);
+            if (!accessAllows(sync)) {
+                invalidateOpen(sync, "access_revoked", now);
+                outcome.error = ErrorCode.RESOURCE_CONFLICT;
+                return;
+            }
             if (!SourceSync.GRANTABLE.contains(sync.status()) || sync.bundleSha256() == null) {
                 // 撤销或终态后凭旧授权取得新分段被立即阻止。
                 outcome.error = ErrorCode.RESOURCE_CONFLICT;
@@ -324,6 +349,17 @@ public class SourceSyncService {
         });
         if (outcome.error != null) throw new BusinessException(outcome.error);
         return outcome.path;
+    }
+
+    /**
+     * 后台步骤的授权复核，与 {@link #bindingAllows} 并列。授权只在 {@link #create} 时校验过一次，
+     * 而出包、派发、领授权、取分段都在之后异步发生：期间发起人可能被移出项目、账号被拒绝审核，
+     * 或节点被移出项目。按 ProjectAccess 的约定用保存的发起人重新查询，它不需要登录主体。
+     *
+     * <p>只能挡住撤销之后的新分发；节点上已经安装好的快照不会因此被清除。</p>
+     */
+    private boolean accessAllows(SourceSync sync) {
+        return access.canRun(sync.createdBy(), sync.projectId(), sync.serverId());
     }
 
     private boolean bindingAllows(SourceSync sync) {

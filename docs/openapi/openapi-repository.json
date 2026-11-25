@@ -1672,7 +1672,7 @@
           "lastError": {
             "type": "string",
             "nullable": true,
-            "description": "最后错误说明，如 source_unavailable、capacity、digest_mismatch 或节点回执摘录"
+            "description": "最后错误说明，如 source_unavailable、capacity、digest_mismatch、access_revoked（发起人或节点的项目授权已被撤销）或节点回执摘录"
           },
           "deadline": {
             "type": "string",

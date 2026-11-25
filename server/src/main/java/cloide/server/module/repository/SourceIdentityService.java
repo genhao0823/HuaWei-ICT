@@ -173,6 +173,17 @@ public class SourceIdentityService {
     /** 读取快照；先校验项目读权限，跨项目请求按 404 处理，不暴露其他项目的仓库与 ref 信息。 */
     public Snapshot snapshotRow(long project,String snapshotId) {
         access.requireRead(project);
+        return loadSnapshot(project,snapshotId);
+    }
+
+    /**
+     * 供没有登录主体的后台路径（如调度线程上的同步准备）读取快照：不校验调用方，
+     * 归属由 (project, snapshotId) 联合定位保证，跨项目同样按 404 处理。
+     *
+     * <p>包私有，只给本包的后台步骤用；接口路径不要调用本方法，改用
+     * {@link #snapshotRow(long, String)}。</p>
+     */
+    Snapshot loadSnapshot(long project,String snapshotId) {
         if (snapshotId==null || !snapshotId.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
         }
