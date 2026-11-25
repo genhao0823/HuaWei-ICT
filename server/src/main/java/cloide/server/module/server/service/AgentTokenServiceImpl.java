@@ -45,13 +45,13 @@ public class AgentTokenServiceImpl implements AgentTokenService {
         this.appProperties = appProperties;
     }
 
-    /** 首次生成服务器 Agent Token。 */
+    /** 首次生成服务器 Agent Token；Token 被撤销后的节点也从这里重新发牌。 */
     @Transactional
     public AgentTokenVo register(Long serverId) {
         return createToken(serverId, false);
     }
 
-    /** 显式轮换已有服务器 Agent Token。 */
+    /** 显式轮换仍在有效期内的服务器 Agent Token；已撤销的 Token 不能轮换，只能重新注册。 */
     @Transactional
     public AgentTokenVo rotate(Long serverId) {
         return createToken(serverId, true);
@@ -92,7 +92,10 @@ public class AgentTokenServiceImpl implements AgentTokenService {
             if (server == null) {
                 throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
             }
-            if (rotation != (server.getAgentTokenHash() != null)) {
+            // 只有“摘要非空且未撤销”才算已有 Token：撤销后的节点走 register 重新发牌，rotate 对它
+            // 必须返回冲突。否则被撤销的摘要会被挪进宽限列、revoked_at 被清空，泄露过的 Token 会复活。
+            boolean hasLiveToken = server.getAgentTokenHash() != null && server.getAgentTokenRevokedAt() == null;
+            if (rotation != hasLiveToken) {
                 throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
             }
             String token = generateToken();

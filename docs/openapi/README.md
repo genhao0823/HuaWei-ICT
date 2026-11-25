@@ -104,9 +104,9 @@
 
 | 方法 | 路径 | 说明 | 错误码 |
 |---|---|---|---|
-| POST | `/api/servers/{id}/agent/register` | 生成 Agent Token（明文一次性返回，存 SHA-256） | 40002, 40100, 40300, 40400, 40900 |
-| POST | `/api/servers/{id}/agent/rotate` | 轮换 Token（旧 token 立即失效） | 40100, 40300, 40400, 40900 |
-| DELETE | `/api/servers/{id}/agent/revoke` | 撤销 Token，标记 Agent offline | 40100, 40300, 40400, 40900 |
+| POST | `/api/servers/{id}/agent/register` | 生成 Agent Token（明文一次性返回，存 SHA-256）；Token 被撤销后也从这里重新发牌 | 40002, 40100, 40300, 40400, 40900 |
+| POST | `/api/servers/{id}/agent/rotate` | 轮换 Token（旧 token 在宽限期内仍可握手，默认 300 秒，期满被拒；已撤销的 Token 不能轮换，返回 40900） | 40100, 40300, 40400, 40900 |
+| DELETE | `/api/servers/{id}/agent/revoke` | 撤销 Token（当前与宽限期内的旧 Token 立即失效，摘要清空），标记 Agent offline | 40100, 40300, 40400, 40900 |
 
 ### Monitor WebSocket Ticket
 

@@ -29,11 +29,13 @@ public class AgentTokenController {
 
     private final AgentTokenService agentTokenService;
 
-    /** 首次生成 Agent Token。 */
+    /** 首次生成 Agent Token；Token 被撤销后也从这里重新发牌。 */
     @Operation(
             summary = "Register Agent Token",
             description = "Admin only. Generates a one-time Agent Token. "
-                    + "The database stores only its SHA-256 hash.",
+                    + "The database stores only its SHA-256 hash. "
+                    + "Also used to issue a new token after the previous one was revoked; "
+                    + "a server that already has a live token returns 409 and must use rotate instead.",
             operationId = "registerAgentToken",
             security = @SecurityRequirement(name = "bearerAuth"))
     @ApiResponses({
@@ -58,7 +60,9 @@ public class AgentTokenController {
                     + "authenticating handshakes for a short grace window "
                     + "(cloide.agent.token-grace-seconds, default 300s) so online agents can "
                     + "reconnect without manual re-registration; after the window the old token is "
-                    + "rejected. Revoking the token invalidates both immediately.",
+                    + "rejected. Revoking the token invalidates both immediately, and a revoked token "
+                    + "never comes back through rotation: rotate on a revoked server returns 409, "
+                    + "so use register to issue a new one.",
             operationId = "rotateAgentToken",
             security = @SecurityRequirement(name = "bearerAuth"))
     @ApiResponses({
@@ -78,7 +82,10 @@ public class AgentTokenController {
     /** 撤销当前 Agent Token。 */
     @Operation(
             summary = "Revoke Agent Token",
-            description = "Admin only. Revokes the current Agent Token and marks the Agent offline.",
+            description = "Admin only. Revokes the current Agent Token and marks the Agent offline. "
+                    + "The stored hash and any rotation grace are cleared at once, so neither the current "
+                    + "nor the previous token can authenticate afterwards. "
+                    + "Use register to issue a new token when the agent should reconnect.",
             operationId = "revokeAgentToken",
             security = @SecurityRequirement(name = "bearerAuth"))
     @ApiResponses({

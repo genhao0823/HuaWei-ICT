@@ -105,8 +105,8 @@ journalctl -u cloide-agent -f --no-pager   # 观察 JSON 日志
 
 | # | 步骤 | 预期 |
 |---|---|---|
-| 1 | rotate：`POST /api/servers/{id}/agent/rotate` | 旧连接失效（Agent 重连失败或收到 40100 后停止重连）；新 token 可连接 |
-| 2 | revoke：`DELETE /api/servers/{id}/agent/revoke` | 使用该 token 的 Agent 无法再认证，不会无限重连 |
+| 1 | rotate：`POST /api/servers/{id}/agent/rotate` | 新 token 可连接；旧 token 在宽限窗口（默认 300 秒）内仍可完成首帧认证，期满后收到 40100 |
+| 2 | revoke：`DELETE /api/servers/{id}/agent/revoke` | 使用该 token 的 Agent 无法再认证（40100），不会无限重连；此后 `rotate` 返回 40900，旧 token 不会复活，重新接入用 `register` |
 | 3 | 全流程日志 | 日志、命令行、错误信息中均无明文 token |
 
 参考脚本：`scripts/api-test/verify-agent-api.ps1`、`scripts/api-test/verify-go-agent-recovery.mjs`（Java 重启 + token rotate 恢复）。
