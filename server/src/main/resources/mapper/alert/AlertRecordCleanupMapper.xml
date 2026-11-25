@@ -4,15 +4,21 @@
         "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="cloide.server.module.alert.mapper.AlertRecordCleanupMapper">
 
+    <!-- 只删不再被状态行引用的过期记录：活跃告警的记录一旦被删，恢复时状态行就无法收口，
+         该规则在这台服务器上永久静默（2026-11-23 后端审计 #02）。引用条件写在子查询里，
+         被引用的记录不占批次额度。 -->
     <delete id="deleteExpiredBatch">
         DELETE FROM alert_records
         WHERE id IN (
             SELECT expired_records.id
             FROM (
-                SELECT id
-                FROM alert_records
-                WHERE triggered_at &lt; #{cutoffTime}
-                ORDER BY id
+                SELECT r.id
+                FROM alert_records r
+                WHERE r.triggered_at &lt; #{cutoffTime}
+                  AND NOT EXISTS (
+                      SELECT 1 FROM alert_states s WHERE s.alert_record_id = r.id
+                  )
+                ORDER BY r.id
                 LIMIT #{batchSize}
             ) expired_records
         )
