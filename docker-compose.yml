@@ -90,7 +90,8 @@ services:
       REDIS_ENABLED: ${REDIS_ENABLED:-false}
       REDIS_HOST: redis
       REDIS_PORT: 6379
-      SPRING_REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      # 变量名必须是 REDIS_PASSWORD：application.yml 读的是它，spring.data.redis.password 的占位符同名。
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       ALERT_NOTIFICATION_ENABLED: ${ALERT_NOTIFICATION_ENABLED:-false}
       MAIL_HOST: ${MAIL_HOST:-}
       MAIL_PORT: ${MAIL_PORT:-587}

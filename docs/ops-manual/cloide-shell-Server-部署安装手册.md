@@ -201,7 +201,7 @@ docker compose ps                             # mysql/rabbitmq/redis/server 应 
 
 - 入口：`http://<主机>:${API_PORT:-18080}`；生产应在 TLS 终止的 Nginx 入口使用 `https://SERVER_IP_OR_DOMAIN`。
 - 数据：命名卷 `mysql-data`/`rabbitmq-data`/`redis-data`/`agent-data`；`docker compose down -v` 清空重置。
-- 验收：`node scripts/api-test/verify-docker-compose.mjs`（P0 首管理员 bootstrap + C1 健康/C2 建服务器/C3 WS 订阅/C4 agent token/C5 agent 容器上报）。
+- 验收：`node scripts/api-test/verify-docker-compose.mjs`（P0 首管理员 bootstrap + C1 健康/C2 建服务器/C3 WS 订阅/C4 agent token/C5 agent 容器上报）。以 `REDIS_ENABLED=true` 启动时加上 `CLOIDE_DOCKER_REDIS_ENABLED=true`，C1 同时验证服务端拿到了 Redis 密码（compose 给 server 传的是 `REDIS_PASSWORD`，与 `application.yml` 读取的变量同名）。
 - 注意：容器与 systemd 部署不可在同一主机混用端口（3306/5672/18080）。
 
 > 本次迁移只做了 `docker compose config` 结构校验；实机起停需在 Docker 守护进程启动后执行，不得在未运行的情况下声称通过。

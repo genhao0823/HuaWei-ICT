@@ -9,6 +9,7 @@ HTTP/WebSocket 端到端回归脚本，需要**运行中的后端 + 数据库**�
 | `CLOIDE_BASE_URL` | `http://127.0.0.1:18081` | 大多数脚本的默认地址；18081 是为隔离 validation 实例预留的端口 |
 | `CLOIDE_DOCKER_BASE_URL` | `http://127.0.0.1:18080` | `verify-docker-compose.mjs` 使用；compose 默认把 server 发布到 18080 |
 | `CLOIDE_DOCKER_BOOTSTRAP_TOKEN` | 空 | 空库首管理员初始化令牌，与 compose `.env` 的 `AUTH_BOOTSTRAP_TOKEN` 同值 |
+| `CLOIDE_DOCKER_REDIS_ENABLED` | 空 | 设为 `true` 表示这套 compose 以 `REDIS_ENABLED=true` 启动；C1 的 ready 断言同时验证服务端拿到了 Redis 密码 |
 | `CLOIDE_VALIDATION_MYSQL_PASSWORD` | 空 | 需要直连 MySQL 的脚本使用 |
 | `CLOIDE_VALIDATION_DB_ADMIN_PASSWORD` | 空 | 首管理员并发编排器创建/删除隔离库的 MySQL 管理员口令 |
 | `CLOIDE_VALIDATION_ADMIN_PASSWORD` | 编排器自动生成 | 首管理员并发脚本注册用的密码；手工运行 `.mjs` 时必填 |

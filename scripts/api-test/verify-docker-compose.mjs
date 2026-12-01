@@ -7,6 +7,7 @@
  *       CLOIDE_DOCKER_BOOTSTRAP_TOKEN 与部署 .env 的 AUTH_BOOTSTRAP_TOKEN 同值；
  *       实例已初始化时可不传，脚本按 bootstrap-status 自动判断）
  *   C1  /api/health 与 /api/ready 经 server 暴露端口 200
+ *       CLOIDE_DOCKER_REDIS_ENABLED=true 时，ready 同时证明服务端拿到了 Redis 密码
  *   C2  创建 server（WS 订阅与 agent 注册都依赖真实 serverId）
  *   C3  /ws/monitor ticket 握手 + metrics.subscribe 真实 server（无 error 帧）
  *   C4  agent/register 取 token（打印 AGENT_READY 行供编排器拉起 agent 容器）
@@ -15,6 +16,7 @@
  * 用法：
  *   CLOIDE_DOCKER_BASE_URL=http://127.0.0.1:18080 \
  *   CLOIDE_DOCKER_BOOTSTRAP_TOKEN=<一次性初始化令牌，空库首启时必填> \
+ *   CLOIDE_DOCKER_REDIS_ENABLED=true \   # 仅当这套栈以 REDIS_ENABLED=true 启动
  *     node verify-docker-compose.mjs
  * 编排器（bash）在读到 AGENT_READY=<server_id> <agent_token> 后：
  *   CLOIDE_SERVER_ID=<server_id> CLOIDE_AGENT_TOKEN=<agent_token> \
@@ -25,6 +27,7 @@ import WebSocket from 'ws'
 
 const baseUrl = process.env.CLOIDE_DOCKER_BASE_URL ?? 'http://127.0.0.1:18080'
 const wsUrl = baseUrl.replace(/^http/, 'ws')
+const redisEnabled = process.env.CLOIDE_DOCKER_REDIS_ENABLED === 'true'
 const waitTimeoutMs = 10000
 
 function assert(condition, message) {
@@ -130,12 +133,16 @@ async function main() {
   const adminToken = login.body.data.token
   checks.P0 = 'admin bootstrap via register+login OK'
 
-  // C1：健康检查经 server 端口
+  // C1：健康检查经 server 端口。启用 Redis 时 ready 依赖服务端拿得到 Redis 密码：
+  // compose 必须给 server 传 REDIS_PASSWORD（application.yml 读取的变量名），写成别的名字 ready 会返回 503。
   const health = await api('/api/health')
   assert(health.status === 200 && health.body.data?.status === 'UP', `C1 health failed: ${health.status}`)
   const ready = await api('/api/ready')
-  assert(ready.status === 200 && ready.body.data?.status === 'UP', `C1 ready failed: ${ready.status}`)
-  checks.C1 = 'health + ready via server OK'
+  assert(ready.status === 200 && ready.body.data?.status === 'UP', `C1 ready failed: ${ready.status}` + (redisEnabled
+    ? ' (Redis enabled: compose must pass REDIS_PASSWORD to the server, the variable application.yml reads)'
+    : ''))
+  checks.C1 = redisEnabled ? 'health + ready via server OK (Redis enabled, password reached the server)'
+    : 'health + ready via server OK'
 
   // C2：创建 server（WS 订阅与 agent 注册都依赖真实 serverId）
   const created = await api('/api/servers', {
