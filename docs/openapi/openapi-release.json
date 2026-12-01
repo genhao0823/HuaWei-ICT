@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "项目制品、发布、节点证据与发布溯源",
-    "version": "1.0.0"
+    "version": "1.1.0"
   },
   "security": [
     {
@@ -478,10 +478,11 @@
       ],
       "post": {
         "operationId": "cancelQueuedRelease",
-        "summary": "取消尚未认领的发布",
+        "summary": "取消发布：尚未认领的直接取消，待核实的经人工核实后作废",
+        "description": "queued：取消尚未认领的发布。uncertain：人工核实后作废待核实发布（节点认领后超过 cloide.release.applying-timeout-minutes 仍未回报，或节点、中控无法确认结果）。作废后该服务可以重新发布；节点之后补报的回执只追加一条 late_receipt 事件，不改变发布状态。applying、healthy、failed 不能取消。",
         "responses": {
           "200": {
-            "description": "已完成",
+            "description": "已完成；重复取消已取消的发布返回同一发布",
             "content": {
               "application/json": {
                 "schema": {
@@ -519,7 +520,7 @@
             "description": "指定范围内未找到资源"
           },
           "409": {
-            "description": "状态冲突、数据损坏、幂等冲突或未满足提升条件"
+            "description": "发布正在应用（applying）或已结束（healthy、failed）、数据损坏、幂等冲突或未满足提升条件"
           }
         }
       }
@@ -1064,6 +1065,7 @@
           },
           "status": {
             "type": "string",
+            "description": "queued 排队；applying 节点已认领；healthy、failed 节点探针结论；uncertain 结果待核实（节点补报可以覆盖，人工核实后可以取消作废）；cancelled 已取消或已作废",
             "enum": [
               "queued",
               "applying",
@@ -1126,13 +1128,15 @@
           },
           "status": {
             "type": "string",
+            "description": "queued、applying、healthy、failed、uncertain、cancelled 表示一次状态流转；late_receipt 表示已作废的发布收到节点迟到回执，detail 形如「healthy：节点证据」，不改变发布状态",
             "enum": [
               "queued",
               "applying",
               "healthy",
               "failed",
               "uncertain",
-              "cancelled"
+              "cancelled",
+              "late_receipt"
             ]
           },
           "actorType": {

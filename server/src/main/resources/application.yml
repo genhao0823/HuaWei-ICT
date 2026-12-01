@@ -93,6 +93,9 @@ cloide:
       connect-timeout-seconds: ${CLOIDE_ARTIFACTS_S3_CONNECT_TIMEOUT_SECONDS:10}
       # 覆盖请求体上传到收到响应头的全过程，需容纳最大制品在最慢链路上的完整上传；超时会触发重试并从头重传。
       request-timeout-seconds: ${CLOIDE_ARTIFACTS_S3_REQUEST_TIMEOUT_SECONDS:120}
+  # 发布收敛（后端审计 #06）：applying 超过时限由扫描转为 uncertain，节点补报可覆盖，人工核实后可作废。
+  release:
+    applying-timeout-minutes: ${RELEASE_APPLYING_TIMEOUT_MINUTES:30}
   jwt:
     secret: ${JWT_SECRET:}
     expire-hours: ${JWT_EXPIRE_HOURS:72}

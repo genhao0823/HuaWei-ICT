@@ -5,6 +5,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 import cloide.server.common.GlobalExceptionHandler;
+import cloide.server.config.AppProperties;
 import cloide.server.module.alert.service.AlertTriggeredEvent;
 import cloide.server.module.alert.vo.AlertRecordVo;
 import cloide.server.module.coding.CodingService;
@@ -61,6 +62,8 @@ class OperationsTests {
             return db;
         }
         @Bean Clock clock() { return Clock.systemUTC(); }
+        // ReleaseService 从这里读取 applying 超时扫描时限。
+        @Bean AppProperties appProperties() { return new AppProperties(); }
         @Bean JdbcTemplate jdbc(DataSource db) { return new JdbcTemplate(db); }
         @Bean DataSourceTransactionManager tx(DataSource db) { return new DataSourceTransactionManager(db); }
         @Bean ObjectMapper json() { return new ObjectMapper(); }
