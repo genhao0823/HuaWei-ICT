@@ -432,7 +432,7 @@
             "type": "number",
             "nullable": true,
             "minimum": 0,
-            "description": "每百万输入 token 单价，最多 12 位整数、6 位小数；与 outputPricePerMillion、priceCurrency 同时给出或同时省略，否则 40000"
+            "description": "每百万输入 token 单价，最多 12 位整数、6 位小数；与 outputPricePerMillion、priceCurrency 同时给出或同时省略，否则 40002（INVALID_REQUEST_PARAMETER）"
           },
           "outputPricePerMillion": {
             "type": "number",
