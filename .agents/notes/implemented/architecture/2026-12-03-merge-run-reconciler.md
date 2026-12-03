@@ -20,6 +20,7 @@ A4 只靠后续签名投递确认合并 SHA：payload 暂无 SHA 且中控在等
 - **只暂停、不猜**：PR 404 → `pull_not_found`；GitHub 说未合并 → `pull_not_merged`。GitHub 读路径有最终一致性，先按退避重查共 3 次仍如此才暂停，交给人处理。
 - **不依赖登录会话**：对账线程没有用户上下文，路径上只用不读会话的方法（`nodeSupports`、`activeBinding`、`currentPolicy`、`lockActiveGeneration`）；有用例让 `principal()` 抛异常仍能完成。
 - **加锁顺序**：登记同步时先锁绑定代次行，再锁合并运行行。
+- **恢复模式不推进**：`cloide.engineering.recovery=true`（`ENGINEERING_RECOVERY_MODE`，C1 旁路恢复时由 `recovery.env` 开启）下 `reconcile()` 直接返回。在企业对账确认前，不访问 GitHub、不登记同步、不补派发，与各节点通道暂停派发一致；关闭恢复模式后从落库的 `next_attempt_at` 继续。
 
 ### 正确做法
 

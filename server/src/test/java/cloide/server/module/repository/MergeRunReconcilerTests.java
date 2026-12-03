@@ -121,6 +121,21 @@ class MergeRunReconcilerTests {
     }
 
     @Test
+    void recoveryModeLeavesRunsUntouchedAndDoesNotCallGitHub() throws Exception {
+        merged(null);
+        int before = pullCalls.get();
+        reconciler.recovering = true;
+        tx.executeWithoutResult(s -> reconciler.reconcile());
+        assertEquals("awaiting_confirmation", field("status"));
+        assertEquals(0, count("project_runs"));
+        assertEquals(before, pullCalls.get());
+        // 企业确认、关闭恢复模式后照常推进。
+        reconciler.recovering = false;
+        tx.executeWithoutResult(s -> reconciler.reconcile());
+        assertEquals("dispatched", field("status"));
+    }
+
+    @Test
     void awaitingRunIsConfirmedFromGitHubAndDispatchedOnce() throws Exception {
         merged(null);
         assertEquals("awaiting_confirmation", field("status"));

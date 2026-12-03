@@ -55,6 +55,9 @@ public class MergeRunReconciler {
     private final ObjectProvider<SourceSyncService> syncs;
     private final TransactionTemplate tx;
     private final Clock clock;
+    /** 恢复模式（C1）：企业对账确认前不访问 GitHub、不准备同步、不补派发，与各节点通道的暂停派发一致。 */
+    @org.springframework.beans.factory.annotation.Value("${cloide.engineering.recovery:false}")
+    boolean recovering;
 
     public MergeRunReconciler(JdbcTemplate jdbc, MergeBuildService merges, GitHubApp app,
             NodeCapabilities capabilities, SourceIdentityService identity, RepositoryService repositories,
@@ -87,6 +90,9 @@ public class MergeRunReconciler {
     @Scheduled(fixedDelayString = "${cloide.merge-build.reconcile-delay-ms:30000}",
             initialDelayString = "${cloide.merge-build.reconcile-delay-ms:30000}")
     public void reconcile() {
+        if (recovering) {
+            return;
+        }
         // 各阶段互不依赖：某阶段的数据库异常只跳过该阶段，其余照常推进，下一轮再试。
         phase("confirm", this::confirmPending);
         phase("prepare-sync", this::prepareSyncs);
