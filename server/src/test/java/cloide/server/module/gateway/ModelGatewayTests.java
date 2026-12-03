@@ -299,6 +299,49 @@ class ModelGatewayTests {
     }
 
     @Test
+    void usageCallsArePagedButTotalsCoverTheWholeTask() {
+        commit(() -> gateways.upsert(PROJECT_A, priced("pg", null, "1000000", "0", "CNY")));
+        String taskId = insertTask(PROJECT_A, "paged", "running");
+        String leaseId = UUID.randomUUID().toString();
+        jdbc.update("""
+                INSERT INTO project_model_leases(lease_id,project_id,task_id,token_hash,status,model,source_files_json,
+                  max_input_tokens,max_output_tokens,max_rounds,expires_at,issued_at,
+                  input_price_per_million,output_price_per_million,price_currency)
+                VALUES (?,?,?,?,'active','enterprise-a','["src/A.java"]',1000,1000,12,
+                  TIMESTAMP '2026-12-01 15:00:00',TIMESTAMP '2026-12-01 14:00:00',1000000,0,'CNY')
+                """, leaseId, PROJECT_A, taskId, "f".repeat(64));
+        // 5 次调用，后 3 次同一秒开始：同秒按 call_id 升序。
+        String[] ids = {"00000000-0000-4000-8000-00000000000a", "00000000-0000-4000-8000-00000000000b",
+                "00000000-0000-4000-8000-00000000000c", "00000000-0000-4000-8000-00000000000d",
+                "00000000-0000-4000-8000-00000000000e"};
+        String[] at = {"2026-12-01 14:00:01", "2026-12-01 14:00:02", "2026-12-01 14:00:03", "2026-12-01 14:00:03",
+                "2026-12-01 14:00:03"};
+        for (int i = 0; i < ids.length; i++) {
+            jdbc.update("""
+                    INSERT INTO project_model_calls(call_id,lease_id,project_id,task_id,model,stream,input_tokens,
+                      output_tokens,status,started_at,finished_at)
+                    VALUES (?,?,?,?,'enterprise-a',FALSE,1,0,'succeeded',?,?)
+                    """, ids[i], leaseId, PROJECT_A, taskId, java.sql.Timestamp.valueOf(at[i]),
+                    java.sql.Timestamp.valueOf(at[i]));
+        }
+        login(DEV);
+        var first = gateways.usage(PROJECT_A, UUID.fromString(taskId), 2, null);
+        assertEquals(List.of(ids[0], ids[1]), first.calls().stream().map(ModelGatewayService.CallView::callId).toList());
+        // 合计不随分页变化：5 个输入 token × 1,000,000/百万 = 5 元。
+        assertEquals(0, new java.math.BigDecimal("5").compareTo(first.cost().amount()));
+        var second = gateways.usage(PROJECT_A, UUID.fromString(taskId), 2, first.nextCursor());
+        assertEquals(List.of(ids[2], ids[3]), second.calls().stream().map(ModelGatewayService.CallView::callId).toList());
+        var last = gateways.usage(PROJECT_A, UUID.fromString(taskId), 2, second.nextCursor());
+        assertEquals(List.of(ids[4]), last.calls().stream().map(ModelGatewayService.CallView::callId).toList());
+        assertNull(last.nextCursor());
+        assertEquals(5, gateways.usage(PROJECT_A, UUID.fromString(taskId)).calls().size());
+        assertCode(ErrorCode.INVALID_REQUEST_PARAMETER,
+                () -> gateways.usage(PROJECT_A, UUID.fromString(taskId), ModelGatewayService.MAX_CALL_PAGE + 1, null));
+        assertCode(ErrorCode.INVALID_REQUEST_PARAMETER,
+                () -> gateways.usage(PROJECT_A, UUID.fromString(taskId), 2, "x"));
+    }
+
+    @Test
     void pollWithoutGatewayKeepsLegacyPayload() {
         login(DEV);
         when(access.principal()).thenReturn(new AuthenticatedUser(DEV, "dev", "user", "approved", null, null));

@@ -2,6 +2,7 @@ package cloide.server.module.gateway;
 
 import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
+import cloide.server.common.KeysetCursor;
 import cloide.server.module.ai.provider.AiEgressPolicy;
 import cloide.server.module.coding.CodingService;
 import cloide.server.module.project.service.ProjectAccess;
@@ -77,8 +78,12 @@ public class ModelGatewayService {
             int usedInputTokens, int usedOutputTokens, int usedRounds) {}
     public record CallView(String callId, boolean stream, int inputTokens, int outputTokens, String status,
             Integer errorCode, Instant startedAt, Instant finishedAt) {}
+    /** calls 为本页调用明细；budget 与 cost 始终是整个任务的合计，不随分页变化。nextCursor 为空表示没有下一页。 */
     public record UsageView(String taskId, String model, String leaseStatus, Instant leaseExpiresAt,
-            Budget budget, List<CallView> calls, ModelUsageLedger.UsageCost cost) {}
+            Budget budget, List<CallView> calls, ModelUsageLedger.UsageCost cost, String nextCursor) {}
+    /** 调用明细分页：每页默认 100、最多 500 条。 */
+    public static final int DEFAULT_CALL_PAGE = 100;
+    public static final int MAX_CALL_PAGE = 500;
     record Policy(long projectId, int version, String requestId, boolean enabled, String model, String baseUrl,
             String apiKeyCiphertext, boolean allowInsecureHttp, List<String> sourceFiles,
             int maxInputTokens, int maxOutputTokens, int maxRounds, int requestTimeoutSeconds,
@@ -161,26 +166,49 @@ public class ModelGatewayService {
 
     @Transactional(readOnly = true)
     public UsageView usage(long projectId, UUID taskId) {
+        return usage(projectId, taskId, null, null);
+    }
+
+    /** 调用明细按开始时间、调用 ID 升序做键集分页；合计在同一只读事务内计算，与明细同一快照。 */
+    @Transactional(readOnly = true)
+    public UsageView usage(long projectId, UUID taskId, Integer limit, String cursor) {
         access.requireRead(projectId);
+        int size = limit == null ? DEFAULT_CALL_PAGE : limit;
+        if (size < 1 || size > MAX_CALL_PAGE) throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+        KeysetCursor after = KeysetCursor.decode(cursor);
         Integer found = jdbc.query("SELECT 1 FROM project_coding_tasks WHERE project_id=? AND task_id=?",
                 (rs, i) -> 1, projectId, taskId.toString()).stream().findFirst().orElse(null);
         if (found == null) throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
         var lease = latestLease(projectId, taskId.toString());
-        var calls = jdbc.query("""
+        var args = new java.util.ArrayList<Object>(List.of(projectId, taskId.toString()));
+        String page = "";
+        if (after != null) {
+            page = " AND started_at >= ? AND (started_at > ? OR call_id > ?)";
+            args.addAll(List.of(after.at(), after.at(), after.id()));
+        }
+        args.add(size + 1);
+        var keys = new java.util.ArrayList<KeysetCursor>();
+        var rows = jdbc.query("""
                 SELECT call_id,stream,input_tokens,output_tokens,status,error_code,started_at,finished_at
-                FROM project_model_calls WHERE project_id=? AND task_id=? ORDER BY started_at,call_id
-                """, (rs, i) -> new CallView(rs.getString("call_id"), rs.getBoolean("stream"),
-                        rs.getInt("input_tokens"), rs.getInt("output_tokens"), rs.getString("status"),
-                        (Integer) rs.getObject("error_code"), ts(rs, "started_at"), ts(rs, "finished_at")),
-                projectId, taskId.toString());
+                FROM project_model_calls WHERE project_id=? AND task_id=?""" + page + """
+                 ORDER BY started_at,call_id LIMIT ?
+                """, (rs, i) -> {
+                    keys.add(new KeysetCursor(rs.getObject("started_at", java.time.LocalDateTime.class),
+                            rs.getString("call_id")));
+                    return new CallView(rs.getString("call_id"), rs.getBoolean("stream"),
+                            rs.getInt("input_tokens"), rs.getInt("output_tokens"), rs.getString("status"),
+                            (Integer) rs.getObject("error_code"), ts(rs, "started_at"), ts(rs, "finished_at"));
+                }, args.toArray());
+        List<CallView> calls = rows.size() <= size ? rows : rows.subList(0, size);
+        String next = rows.size() <= size ? null : keys.get(size - 1).encode();
         var cost = ledger.measure(projectId, taskId.toString()).cost();
         if (lease == null) {
             return new UsageView(taskId.toString(), null, "none", null,
-                    new Budget(0, 0, 0, 0, 0, 0), calls, cost);
+                    new Budget(0, 0, 0, 0, 0, 0), calls, cost, next);
         }
         return new UsageView(taskId.toString(), lease.model(), lease.status(), lease.expiresAt(),
                 new Budget(lease.maxInputTokens(), lease.maxOutputTokens(), lease.maxRounds(),
-                        lease.usedInputTokens(), lease.usedOutputTokens(), lease.usedRounds()), calls, cost);
+                        lease.usedInputTokens(), lease.usedOutputTokens(), lease.usedRounds()), calls, cost, next);
     }
 
     /**

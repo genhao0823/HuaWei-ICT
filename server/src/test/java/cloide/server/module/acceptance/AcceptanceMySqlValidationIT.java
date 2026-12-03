@@ -43,6 +43,7 @@ class AcceptanceMySqlValidationIT {
 
     @AfterEach
     void tearDown() {
+        org.springframework.security.core.context.SecurityContextHolder.clearContext();
         jdbc.update("DELETE FROM project_acceptance_records WHERE project_id = ?", PROJECT);
         jdbc.update("DELETE FROM project_releases WHERE project_id = ?", PROJECT);
         jdbc.update("DELETE FROM release_targets WHERE project_id = ?", PROJECT);
@@ -53,6 +54,8 @@ class AcceptanceMySqlValidationIT {
         jdbc.update("DELETE FROM project_coding_tasks WHERE project_id = ?", PROJECT);
         jdbc.update("DELETE FROM project_github_pulls WHERE project_id = ?", PROJECT);
         jdbc.update("DELETE FROM project_repository_bindings WHERE remote_id = ?", REMOTE);
+        // 父表最后删；本类只有分页用例插入该 projects 行。
+        jdbc.update("DELETE FROM projects WHERE id = ?", PROJECT);
     }
 
     @Test
@@ -137,6 +140,40 @@ class AcceptanceMySqlValidationIT {
         assertEquals(artifactId, evidence.artifacts().getFirst().artifactId());
         assertEquals(List.of("prod_release_missing"), evidence.gaps());
         assertTrue(evidence.releases().stream().anyMatch(r -> "test".equals(r.environment())));
+    }
+
+    @Test
+    void listKeysetPagingUsesMicrosecondCreatedAtOnMySql() {
+        jdbc.update("INSERT INTO projects (id, name) VALUES (?, 'acceptance-paging-it')", PROJECT);
+        // 三条同一微秒、一条早一微秒：游标必须保留微秒，同刻按 id 倒序，跨页不重不漏。
+        String[] ids = {"00000000-0000-4000-8000-0000000000a1", "00000000-0000-4000-8000-0000000000a2",
+                "00000000-0000-4000-8000-0000000000a3", "00000000-0000-4000-8000-0000000000a4"};
+        String[] at = {"2026-12-03 10:00:00.000002", "2026-12-03 10:00:00.000002", "2026-12-03 10:00:00.000002",
+                "2026-12-03 10:00:00.000001"};
+        for (int i = 0; i < ids.length; i++) {
+            jdbc.update("""
+                    INSERT INTO project_acceptance_records
+                      (id, project_id, request_id, request_sha, created_by, merge_run_id, requirement_title, status,
+                       created_at)
+                    VALUES (?,?,?,?,2,?,'分页','open',?)
+                    """, ids[i], PROJECT, UUID.randomUUID().toString(), "f".repeat(64), UUID.randomUUID().toString(),
+                    at[i]);
+        }
+        var admin = new cloide.server.security.AuthenticatedUser(1L, "admin", "admin", "approved", null, null);
+        org.springframework.security.core.context.SecurityContextHolder.getContext().setAuthentication(
+                org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated(
+                        admin, null, List.of()));
+        var seen = new java.util.ArrayList<String>();
+        String cursor = null;
+        int pages = 0;
+        do {
+            var page = acceptance.list(PROJECT, 2, cursor);
+            page.items().forEach(item -> seen.add(item.id()));
+            cursor = page.nextCursor();
+            pages++;
+        } while (cursor != null && pages < 5);
+        assertEquals(List.of(ids[2], ids[1], ids[0], ids[3]), seen);
+        assertEquals(2, pages);
     }
 
     private void insertRecord(String id, String requestId, long createdBy, String runId) {

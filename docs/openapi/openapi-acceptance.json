@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "项目需求企业签收 API",
-    "version": "1.1.0",
+    "version": "2.0.0",
     "description": "A5：以 A4 合并运行为锚点登记一次需求验收。中控汇总入口来源（模板新建/导入）、PR、编码任务与人工审批、合并 SHA、测试作业、制品与各环境发布；模型、用量、费用为申报值。签收时冻结证据并记录 SHA-256，之后不可改。V62 起证据附带 B1 网关实测用量与按冻结单价计算的费用（measuredUsage），并与申报值比对。"
   },
   "security": [
@@ -25,7 +25,7 @@
       ],
       "get": {
         "operationId": "listAcceptanceRecords",
-        "summary": "列出项目签收记录（项目成员可读，最多 100 条，新者在前）",
+        "summary": "分页列出项目签收记录（项目成员可读，新者在前，同一时刻按 id 倒序）",
         "responses": {
           "200": {
             "description": "成功",
@@ -46,10 +46,7 @@
                       "type": "string"
                     },
                     "data": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/AcceptanceSummary"
-                      }
+                      "$ref": "#/components/schemas/AcceptanceSummaryPage"
                     }
                   }
                 }
@@ -64,8 +61,36 @@
           },
           "404": {
             "description": "项目、记录或合并运行不可见（40400），不区分其他项目与不存在"
+          },
+          "400": {
+            "description": "limit 越界或 cursor 无效（40002）"
           }
-        }
+        },
+        "description": "键集分页：翻页期间新登记的记录只会出现在第一页之前，不会让后续页重复或漏行。2.0.0 起响应由数组改为分页对象（仓库内无调用方）。",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "每页条数，默认 20，1–100，越界返回 40002",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "上一页响应的 nextCursor，原样回传；省略表示第一页。不透明文本，篡改或过期格式返回 40002",
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            }
+          }
+        ]
       },
       "post": {
         "operationId": "createAcceptanceRecord",
@@ -850,6 +875,25 @@
               "none"
             ],
             "description": "priced 已计价；unpriced 有 token 落在未定价租约；mixed_currency 币种不一；none 无计量 token"
+          }
+        }
+      },
+      "AcceptanceSummaryPage": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AcceptanceSummary"
+            }
+          },
+          "nextCursor": {
+            "type": "string",
+            "nullable": true,
+            "description": "下一页游标；为 null 表示没有下一页"
           }
         }
       }

@@ -14,7 +14,8 @@ public class ModelUsageController {
     private final ModelGatewayService service;
 
     @GetMapping
-    public ApiResponse<ModelGatewayService.UsageView> get(@PathVariable long projectId, @PathVariable UUID taskId) {
-        return ApiResponse.success(service.usage(projectId, taskId));
+    public ApiResponse<ModelGatewayService.UsageView> get(@PathVariable long projectId, @PathVariable UUID taskId,
+            @RequestParam(required = false) Integer limit, @RequestParam(required = false) String cursor) {
+        return ApiResponse.success(service.usage(projectId, taskId, limit, cursor));
     }
 }

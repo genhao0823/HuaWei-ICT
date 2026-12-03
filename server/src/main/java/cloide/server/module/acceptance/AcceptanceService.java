@@ -2,6 +2,7 @@ package cloide.server.module.acceptance;
 
 import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
+import cloide.server.common.KeysetCursor;
 import cloide.server.module.gateway.ModelUsageLedger;
 import cloide.server.module.gateway.ModelUsageLedger.MeasuredUsage;
 import cloide.server.module.project.service.ProjectAccess;
@@ -140,15 +141,51 @@ public class AcceptanceService {
         return detail(Objects.requireNonNull(find(projectId, id, false)));
     }
 
-    public List<Summary> list(long projectId) {
+    /** 列表分页：每页默认 20、最多 100 条。 */
+    public static final int DEFAULT_PAGE = 20;
+    public static final int MAX_PAGE = 100;
+
+    public record SummaryPage(List<Summary> items, String nextCursor) {}
+
+    /**
+     * 按登记时间倒序（同一时刻按 id 倒序）的键集分页。nextCursor 为空表示没有下一页；
+     * 翻页期间新登记的记录只会出现在第一页之前，不会让后续页重复或漏行。
+     * 两列同为倒序，MySQL 可反向扫描 (project_id, created_at) 索引（二级索引隐含主键 id）免排序；
+     * 冗余的 {@code created_at <= ?} 让游标条件成为索引范围。
+     */
+    public SummaryPage list(long projectId, Integer limit, String cursor) {
         access.requireRead(projectId);
-        return jdbc.query("""
+        int size = limit == null ? DEFAULT_PAGE : limit;
+        if (size < 1 || size > MAX_PAGE) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+        }
+        KeysetCursor after = KeysetCursor.decode(cursor);
+        var args = new ArrayList<Object>();
+        args.add(projectId);
+        String page = "";
+        if (after != null) {
+            page = " AND created_at <= ? AND (created_at < ? OR id < ?)";
+            args.add(after.at());
+            args.add(after.at());
+            args.add(after.id());
+        }
+        args.add(size + 1);
+        var keys = new ArrayList<KeysetCursor>();
+        var rows = jdbc.query("""
                 SELECT id, project_id, merge_run_id, requirement_title, status, created_by, signed_by, signed_at, created_at
-                FROM project_acceptance_records WHERE project_id=? ORDER BY created_at DESC, id LIMIT 100
-                """, (rs, i) -> new Summary(rs.getString("id"), rs.getLong("project_id"), rs.getString("merge_run_id"),
-                rs.getString("requirement_title"), rs.getString("status"), rs.getLong("created_by"),
-                rs.getObject("signed_by") == null ? null : rs.getLong("signed_by"), time(rs, "signed_at"),
-                time(rs, "created_at")), projectId);
+                FROM project_acceptance_records WHERE project_id=?""" + page + """
+                 ORDER BY created_at DESC, id DESC LIMIT ?
+                """, (rs, i) -> {
+                    keys.add(new KeysetCursor(rs.getObject("created_at", LocalDateTime.class), rs.getString("id")));
+                    return new Summary(rs.getString("id"), rs.getLong("project_id"), rs.getString("merge_run_id"),
+                            rs.getString("requirement_title"), rs.getString("status"), rs.getLong("created_by"),
+                            rs.getObject("signed_by") == null ? null : rs.getLong("signed_by"), time(rs, "signed_at"),
+                            time(rs, "created_at"));
+                }, args.toArray());
+        if (rows.size() <= size) {
+            return new SummaryPage(rows, null);
+        }
+        return new SummaryPage(rows.subList(0, size), keys.get(size - 1).encode());
     }
 
     public Detail read(long projectId, String recordId) {
