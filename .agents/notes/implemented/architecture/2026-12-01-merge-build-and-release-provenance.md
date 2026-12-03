@@ -27,7 +27,7 @@ Flyway 使用 **V58**。A3 使用 V54–V56，B2 使用 V57（二者均已于 20
 ### 正确做法
 
 - 只在已签名、已去重、且 PR 已登记为合并时写入合并运行。
-- 用后续带 `merge_commit_sha` 的签名投递确认 `awaiting_confirmation`，不要在单测里访问 GitHub。
+- 用后续带 `merge_commit_sha` 的签名投递确认 `awaiting_confirmation`，不要在单测里访问 GitHub。2026-12-03 起中控也会按退避主动查询 GitHub 确认；单测用本机回环 GitHub 夹具。
 - 溯源只读已落库行；没有合并运行就返回空字段和 `source` 说明。
 
 ### 不要这样做
@@ -54,7 +54,7 @@ Flyway 使用 **V58**。A3 使用 V54–V56，B2 使用 V57（二者均已于 20
 ## 后果
 
 - 收益：重复或乱序的合并投递只对应一次重测；发布可以区分「来自合并运行的节点构建」「仅有节点作业、没有合并账本」和「手工上传」。
-- 代价：确认 SHA 依赖后续签名 payload；中控若在 `awaiting_confirmation` 期间崩溃且 GitHub 不再重放带 SHA 的事件，该行会一直等待，直到将来补上确认器。
+- 代价：确认 SHA 依赖后续签名 payload；中控若在 `awaiting_confirmation` 期间崩溃且 GitHub 不再重放带 SHA 的事件，该行会一直等待，直到将来补上确认器。（2026-12-03 已由 V63 中控对账补上，见[合并运行对账笔记](2026-12-03-merge-run-reconciler.md)。）
 - 需要重新评估的触发条件：要对接企业 Git 出口、崩溃后主动向 GitHub 确认，或要在没有 ready 快照时自动发起 A2 同步。
 
 ## 验证
