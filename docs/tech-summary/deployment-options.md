@@ -48,7 +48,7 @@
 ### 3.4 对象存储
 
 - 作用：将制品字节从中控本地目录迁到 S3 兼容对象存储（如华为云 OBS、MinIO），支撑多实例共享。
-- 接入方式：将 `CLOIDE_ARTIFACTS_STORAGE` 设为 `s3`，并配置 `CLOIDE_ARTIFACTS_S3_ENDPOINT`、`CLOIDE_ARTIFACTS_S3_REGION`、`CLOIDE_ARTIFACTS_S3_BUCKET`、`CLOIDE_ARTIFACTS_S3_ACCESS_KEY`、`CLOIDE_ARTIFACTS_S3_SECRET_KEY`（华为云 OBS 保持 `CLOIDE_ARTIFACTS_S3_PATH_STYLE=false` 与 HTTPS）；数据库仍仅保存对象引用、摘要、大小、来源与校验状态。设计取舍见[对象存储笔记](../../.agents/notes/implemented/architecture/2026-12-02-s3-compatible-artifact-storage.md)。
+- 接入方式：将 `CLOIDE_ARTIFACTS_STORAGE` 设为 `s3`，并配置 `CLOIDE_ARTIFACTS_S3_ENDPOINT`、`CLOIDE_ARTIFACTS_S3_REGION`、`CLOIDE_ARTIFACTS_S3_BUCKET`、`CLOIDE_ARTIFACTS_S3_ACCESS_KEY`、`CLOIDE_ARTIFACTS_S3_SECRET_KEY`（华为云 OBS 保持 `CLOIDE_ARTIFACTS_S3_PATH_STYLE=false` 与 HTTPS；明文 HTTP 仅限本机回环端点；500/502/503/504 与连接错误自动重试，最多共 3 次）；数据库仍仅保存对象引用、摘要、大小、来源与校验状态。设计取舍见[对象存储笔记](../../.agents/notes/implemented/architecture/2026-12-02-s3-compatible-artifact-storage.md)。
 - 验收：先用 `python scripts/api-test/verify-obs-artifacts.py` 验证目标桶 `PUT/HEAD/GET/SHA-256/DELETE` 闭环，再在对象存储后端复跑[签名静态制品发布双机验收](../logs/20261112-签名静态制品发布双机验收.md)。当前仅完成本机回环 S3 自动化回归，真实华为云 OBS 桶尚待接入凭据后落档。
 
 ### 3.5 消息队列

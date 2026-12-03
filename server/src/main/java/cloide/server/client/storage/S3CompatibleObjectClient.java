@@ -41,17 +41,32 @@ public class S3CompatibleObjectClient {
     private static final DateTimeFormatter DATE_STAMP_FORMAT =
             DateTimeFormatter.ofPattern("yyyyMMdd").withZone(ZoneOffset.UTC);
 
+    /** 每次请求最多尝试 3 次：只对 5xx 与连接/超时类 IO 错误重试，4xx 直接返回。 */
+    static final int MAX_ATTEMPTS = 3;
+    static final Duration BASE_BACKOFF = Duration.ofMillis(200);
+
+    /** 可替换的等待，测试里用它跳过真实休眠。 */
+    interface Sleeper {
+        void sleep(Duration duration) throws InterruptedException;
+    }
+
     private final S3ObjectStorageConfig config;
     private final HttpClient httpClient;
     private final Clock clock;
+    private final Sleeper sleeper;
 
     public S3CompatibleObjectClient(S3ObjectStorageConfig config) {
         this(config, Clock.systemUTC());
     }
 
     public S3CompatibleObjectClient(S3ObjectStorageConfig config, Clock clock) {
+        this(config, clock, duration -> Thread.sleep(duration));
+    }
+
+    S3CompatibleObjectClient(S3ObjectStorageConfig config, Clock clock, Sleeper sleeper) {
         this.config = config;
         this.clock = clock;
+        this.sleeper = sleeper;
         this.httpClient = HttpClient.newBuilder()
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .connectTimeout(Duration.ofSeconds(config.connectTimeoutSeconds()))
@@ -79,12 +94,8 @@ public class S3CompatibleObjectClient {
     /** 检查对象是否已存在；404 返回 false，非 2xx/404 显式抛出 IOException。 */
     public boolean exists(String key) throws IOException {
         URI uri = buildUri(key);
-        SignedRequest signed = sign("HEAD", uri, EMPTY_PAYLOAD_SHA256, null);
-        HttpRequest request = applySignedHeaders(HttpRequest.newBuilder(uri), signed)
-                .timeout(Duration.ofSeconds(config.requestTimeoutSeconds()))
-                .method("HEAD", HttpRequest.BodyPublishers.noBody())
-                .build();
-        HttpResponse<Void> response = send(request, HttpResponse.BodyHandlers.discarding());
+        HttpResponse<Void> response = execute("HEAD", uri, EMPTY_PAYLOAD_SHA256, null,
+                HttpRequest.BodyPublishers::noBody, HttpResponse.BodyHandlers.discarding());
         int status = response.statusCode();
         if (status >= 200 && status < 300) {
             return true;
@@ -105,13 +116,14 @@ public class S3CompatibleObjectClient {
             throw new IOException("staging file length mismatch: expected=" + contentLength + ", actual=" + actualLength);
         }
         URI uri = buildUri(key);
-        SignedRequest signed = sign("PUT", uri, contentSha256, "application/octet-stream");
-        HttpRequest request = applySignedHeaders(HttpRequest.newBuilder(uri), signed)
-                .timeout(Duration.ofSeconds(config.requestTimeoutSeconds()))
-                .header("Content-Type", "application/octet-stream")
-                .PUT(HttpRequest.BodyPublishers.ofFile(file))
-                .build();
-        HttpResponse<Void> response = send(request, HttpResponse.BodyHandlers.discarding());
+        // 同一内容、同一对象键的 PUT 是幂等的，重试只会写入相同字节。
+        HttpResponse<Void> response = execute("PUT", uri, contentSha256, "application/octet-stream", () -> {
+            try {
+                return HttpRequest.BodyPublishers.ofFile(file);
+            } catch (java.io.FileNotFoundException ex) {
+                throw new java.io.UncheckedIOException(ex);
+            }
+        }, HttpResponse.BodyHandlers.discarding());
         int status = response.statusCode();
         if (status < 200 || status >= 300) {
             throw new IOException("S3 PUT failed with status " + status + " for key " + key);
@@ -121,12 +133,8 @@ public class S3CompatibleObjectClient {
     /** 打开远端对象流；404 映射为 RESOURCE_NOT_FOUND，其他错误及时关闭流并上抛。 */
     public InputStream getObject(String key) throws IOException {
         URI uri = buildUri(key);
-        SignedRequest signed = sign("GET", uri, EMPTY_PAYLOAD_SHA256, null);
-        HttpRequest request = applySignedHeaders(HttpRequest.newBuilder(uri), signed)
-                .timeout(Duration.ofSeconds(config.requestTimeoutSeconds()))
-                .GET()
-                .build();
-        HttpResponse<InputStream> response = send(request, HttpResponse.BodyHandlers.ofInputStream());
+        HttpResponse<InputStream> response = execute("GET", uri, EMPTY_PAYLOAD_SHA256, null,
+                HttpRequest.BodyPublishers::noBody, HttpResponse.BodyHandlers.ofInputStream());
         int status = response.statusCode();
         if (status >= 200 && status < 300) {
             return response.body();
@@ -138,9 +146,63 @@ public class S3CompatibleObjectClient {
         throw new IOException("S3 GET failed with status " + status + " for key " + key);
     }
 
-    private <T> HttpResponse<T> send(HttpRequest request, HttpResponse.BodyHandler<T> handler) throws IOException {
+    /**
+     * 签名并发送；遇到 5xx 或连接/超时类 IOException 时按 200ms·2^(n-1) 退避重试，共最多 {@link #MAX_ATTEMPTS} 次。
+     * 每次重试重新签名（x-amz-date 随之更新），并关闭被丢弃响应的流以回收连接。4xx（含 429）与 501 不重试。
+     * 重试只覆盖 send 阶段（上传请求体直到收到响应头）；GET 响应体读取中的错误不重试，
+     * 由 ArtifactFiles 的暂存字节数与 SHA-256 校验兜底。
+     */
+    private <T> HttpResponse<T> execute(String method, URI uri, String payloadSha256, String contentType,
+            java.util.function.Supplier<HttpRequest.BodyPublisher> body, HttpResponse.BodyHandler<T> handler)
+            throws IOException {
+        IOException last = null;
+        for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+            if (attempt > 1) {
+                pause(BASE_BACKOFF.multipliedBy(1L << (attempt - 2)));
+            }
+            SignedRequest signed = sign(method, uri, payloadSha256, contentType);
+            HttpRequest.Builder builder = applySignedHeaders(HttpRequest.newBuilder(uri), signed)
+                    .timeout(Duration.ofSeconds(config.requestTimeoutSeconds()));
+            if (contentType != null) {
+                builder.header("Content-Type", contentType);
+            }
+            HttpRequest request;
+            try {
+                request = builder.method(method, body.get()).build();
+            } catch (java.io.UncheckedIOException ex) {
+                throw ex.getCause();
+            }
+            HttpResponse<T> response;
+            try {
+                response = httpClient.send(request, handler);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                throw new IOException("S3 request interrupted", ex);
+            } catch (IOException ex) {
+                // 连接被拒、重置或超时：服务端可能未收到请求，按幂等请求重试；异常信息不含签名或密钥。
+                if (last != null) {
+                    ex.addSuppressed(last);
+                }
+                last = ex;
+                continue;
+            }
+            if (!retryable(response.statusCode()) || attempt == MAX_ATTEMPTS) {
+                return response;
+            }
+            if (response.body() instanceof InputStream stream) {
+                closeQuietly(stream);
+            }
+        }
+        throw last;
+    }
+
+    static boolean retryable(int status) {
+        return status == 500 || status == 502 || status == 503 || status == 504;
+    }
+
+    private void pause(Duration duration) throws IOException {
         try {
-            return httpClient.send(request, handler);
+            sleeper.sleep(duration);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             throw new IOException("S3 request interrupted", ex);

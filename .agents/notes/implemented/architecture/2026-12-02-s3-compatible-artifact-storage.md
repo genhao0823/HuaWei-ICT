@@ -14,8 +14,8 @@
 
 在 `server/src/main/java/cloide/server/client/storage/` 新建客户端封装层：
 
-- `S3ObjectStorageConfig` 负责启动期配置校验（fail-closed）：当 `cloide.artifacts.storage=s3` 时，要求 `endpoint`、`region`、`bucket`、`access-key`、`secret-key` 全部非空，默认强制 HTTPS（只有显式开启 `allow-insecure-http=true` 才允许 HTTP 回环或受控内网联调），校验桶名与前缀防路径穿越，并在 `toString()` 中隐藏密钥。
-- `S3CompatibleObjectClient` 使用 JDK 21 `HttpClient` 实现 `HEAD` / `PUT` / `GET` 与 AWS Signature V4，支持虚拟托管风格（`path-style=false`，适配华为云 OBS S3 兼容端点）和路径风格（`path-style=true`，适配 MinIO 与回环夹具），禁用重定向并带显式连接/请求超时。
+- `S3ObjectStorageConfig` 负责启动期配置校验（fail-closed）：当 `cloide.artifacts.storage=s3` 时，要求 `endpoint`、`region`、`bucket`、`access-key`、`secret-key` 全部非空，默认强制 HTTPS；明文 HTTP 只在显式开启 `allow-insecure-http=true` **且** 端点主机按字面是回环地址（`localhost`、`127.0.0.0/8`、`::1`，不做 DNS 解析）时放行，受控内网同样必须 HTTPS（2026-12-04 收紧，原先开关打开即放行任意主机），校验桶名与前缀防路径穿越，并在 `toString()` 中隐藏密钥。
+- `S3CompatibleObjectClient` 使用 JDK 21 `HttpClient` 实现 `HEAD` / `PUT` / `GET` 与 AWS Signature V4，支持虚拟托管风格（`path-style=false`，适配华为云 OBS S3 兼容端点）和路径风格（`path-style=true`，适配 MinIO 与回环夹具），禁用重定向并带显式连接/请求超时；对 5xx（500/502/503/504）与连接/超时类 IOException 最多尝试 3 次（退避 200ms、400ms），每次重试重新签名，4xx（含 429）与 501 不重试。`HEAD`/`GET`/同内容同键 `PUT` 都是幂等的，所以重试不会产生不同结果（桶开启版本控制时可能多出一个相同内容的版本）。重试只覆盖发送阶段（上传请求体直到收到响应头）；GET 响应体读取出错不重试，由暂存字节数与 SHA-256 校验兜底。
 - `ArtifactFiles` 保留既有 `(String directory, long maxBytes)` 本地构造器，同时新增 Spring 注入构造器按 `cloide.artifacts.storage` 分派：
   - `put` 先把输入流落入临时暂存文件并同步计算 SHA-256 与体积上限，确认一致后再检查远端对象是否存在；若远端已存在，执行一次回读校验防止静默复用已被篡改的远端对象；最后在 `finally` 中删除暂存文件。
   - `open` 先从远端下载到暂存文件并校验字节数与 SHA-256，不匹配直接删除暂存文件并抛出 `RESOURCE_CONFLICT`；校验通过后返回关闭即删临时文件的输入流资源。
@@ -26,7 +26,11 @@
 - 对接华为云 OBS 时设置 `CLOIDE_ARTIFACTS_STORAGE=s3`、`CLOIDE_ARTIFACTS_S3_ENDPOINT=https://obs.<region>.myhuaweicloud.com`、`CLOIDE_ARTIFACTS_S3_PATH_STYLE=false`、`CLOIDE_ARTIFACTS_S3_ALLOW_INSECURE_HTTP=false`，先用 `scripts/api-test/verify-obs-artifacts.py` 验通再切入中控。
 - 对象存储协议扩展或错误处理只改 `cloide.server.client.storage`，不要在 `module/release/` 业务服务中直接拼装 HTTP 或签名头。
 
+- SigV4 改动必须让 `S3CompatibleObjectClientTests.sigV4CanonicalRequestAndSignatureArePinnedToAnIndependentReference` 继续通过：它钉死完整的规范请求与签名，期望值来自独立的 Python 标准库实现 `scripts/api-test/sigv4_reference.py`（先复现 AWS S3 文档 GET Object 示例签名作自校验，再打印期望值）。只断言前缀或"两次相同"不足以发现签名回归。
+
 ### 不要这样做
+
+- 不要为联调内网 MinIO 放开非回环明文 HTTP；给 MinIO 配 TLS，或在本机通过回环端口转发访问。
 
 - 不要在 `application.yml`、`.env.example`、测试用例或日志中写入真实 AK/SK 或生产桶地址。
 - 不要在未校验 SHA-256 前就把远端对象流直接透传给下载调用方，否则远端对象损坏会在传输中途才暴露。
@@ -45,7 +49,7 @@ AWS SDK v2 同样兼容 S3/OBS，但体积大、传递依赖多，会显著拉�
 ## 后果
 
 - 收益：零新增 Maven 依赖、零 Flyway 改动、兼容华为云 OBS/MinIO/AWS S3、本地与对象存储共享同一 SHA-256 防篡改语义。
-- 代价：当前仅实现单次 `PUT`（上限由 `cloide.artifacts.max-bytes` 控制，默认 128 MiB），不包含 S3 Multipart 分片上传；读取时需经本机暂存目录校验摘要，节点磁盘需预留单份制品大小的暂存空间。
+- 代价：最坏情况下一次请求耗时约为 3 × `request-timeout-seconds` 加 0.6 秒退避。`request-timeout-seconds`（默认 120）覆盖上传全程，需要容纳最大制品在最慢链路上的完整上传，否则超时后会从头重传。JDK `HttpClient` 对没收到任何响应字节的 `HEAD`/`GET` 自身还可能再试一次（实现行为，本机实测共 6 个连接）；带文件体的 `PUT` 不会。固定退避没有抖动，也不解析 `Retry-After`。当前仅实现单次 `PUT`（上限由 `cloide.artifacts.max-bytes` 控制，默认 128 MiB），不包含 S3 Multipart 分片上传；读取时需经本机暂存目录校验摘要，节点磁盘需预留单份制品大小的暂存空间。
 - 需要重新评估的触发条件：若未来制品单包上限超过 512 MiB 或需要直链预签名下载，再考虑补充 Multipart Upload 或引入成熟 S3 SDK。
 
 ## 验证
