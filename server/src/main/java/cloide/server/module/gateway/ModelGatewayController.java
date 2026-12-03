@@ -3,6 +3,7 @@ package cloide.server.module.gateway;
 import cloide.server.common.ApiResponse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -29,7 +30,11 @@ public class ModelGatewayController {
             @Min(1) @Max(2_000_000) int maxOutputTokens,
             @Min(1) @Max(32) int maxRounds,
             @Min(5) @Max(300) int requestTimeoutSeconds,
-            @Min(60) @Max(3600) int leaseTtlSeconds) {}
+            @Min(60) @Max(3600) int leaseTtlSeconds,
+            // 按量单价（每百万 token）与币种：三者同时给出或同时省略；省略表示未定价，费用只报 token 不估金额。
+            @DecimalMin("0") @Digits(integer = 12, fraction = 6) BigDecimal inputPricePerMillion,
+            @DecimalMin("0") @Digits(integer = 12, fraction = 6) BigDecimal outputPricePerMillion,
+            @Pattern(regexp = "[A-Z]{3}") String priceCurrency) {}
 
     @GetMapping
     public ApiResponse<ModelGatewayService.PolicyView> get(@PathVariable long projectId) {

@@ -29,6 +29,9 @@ class ModelGatewayMySqlValidationIT {
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
+    @Autowired
+    private ModelUsageLedger ledger;
+
     @AfterEach
     void tearDown() {
         jdbcTemplate.update("DELETE FROM project_model_calls WHERE project_id=?", PROJECT);
@@ -84,6 +87,44 @@ class ModelGatewayMySqlValidationIT {
         assertEquals(11, used);
         assertTrue(jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM project_model_calls WHERE call_id=?", Integer.class, CALL) == 1);
+    }
+
+    @Test
+    void v62PricingColumnsAndCostRollupUseMysqlDecimal() {
+        Integer migration = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM flyway_schema_history WHERE version='62' AND success=1
+                """, Integer.class);
+        assertEquals(1, migration);
+        for (String table : java.util.List.of("project_model_gateways", "project_model_leases")) {
+            Integer decimals = jdbcTemplate.queryForObject("""
+                    SELECT COUNT(*) FROM information_schema.columns
+                    WHERE table_schema=DATABASE() AND table_name=? AND data_type='decimal'
+                      AND numeric_precision=18 AND numeric_scale=6 AND is_nullable='YES'
+                      AND column_name IN ('input_price_per_million','output_price_per_million')
+                    """, Integer.class, table);
+            Integer currency = jdbcTemplate.queryForObject("""
+                    SELECT COUNT(*) FROM information_schema.columns
+                    WHERE table_schema=DATABASE() AND table_name=? AND column_name='price_currency'
+                      AND data_type='varchar' AND character_maximum_length=8 AND is_nullable='YES'
+                    """, Integer.class, table);
+            assertEquals(2, decimals, table);
+            assertEquals(1, currency, table);
+        }
+        insertLease("b".repeat(64));
+        jdbcTemplate.update("""
+                UPDATE project_model_leases SET input_price_per_million=2.5, output_price_per_million=10.123456,
+                  price_currency='CNY' WHERE lease_id=?
+                """, LEASE);
+        jdbcTemplate.update("""
+                INSERT INTO project_model_calls(call_id,lease_id,project_id,task_id,model,stream,input_tokens,output_tokens,status,started_at,finished_at)
+                VALUES (?,?,?,?,'enterprise-a',0,1000000,3,'succeeded',NOW(),NOW())
+                """, CALL, LEASE, PROJECT, TASK);
+        var measured = ledger.measure(PROJECT, TASK);
+        assertEquals(1, measured.calls());
+        assertEquals(1, measured.billedRounds());
+        assertEquals("priced", measured.cost().status());
+        // 1e6×2.5 + 3×10.123456 = 2500030.370368 / 1e6 → 2.500030（6 位小数 HALF_UP）
+        assertEquals(0, new java.math.BigDecimal("2.500030").compareTo(measured.cost().amount()));
     }
 
     private void insertGateway(String requestId) {
