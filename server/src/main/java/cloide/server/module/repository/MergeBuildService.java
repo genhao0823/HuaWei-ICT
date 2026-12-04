@@ -104,7 +104,7 @@ public class MergeBuildService {
 
     Optional<Policy> latest(long projectId, long remoteId) {
         return jdbc.query("""
-                SELECT CAST(id AS CHAR) AS id, project_id, remote_id, policy_version, CAST(enabled AS INT) AS enabled, target_ref, server_id,
+                SELECT CAST(id AS CHAR) AS id, project_id, remote_id, policy_version, (CASE WHEN enabled=1 THEN 1 ELSE 0 END) AS enabled, target_ref, server_id,
                        service, executor_id, authorized_by, request_id, CAST(created_at AS CHAR) AS created_at
                 FROM project_merge_build_policies
                 WHERE project_id=? AND remote_id=?
@@ -325,7 +325,7 @@ public class MergeBuildService {
 
     private Optional<Policy> findByRequest(long projectId, long actor, String requestId) {
         return jdbc.query("""
-                SELECT CAST(id AS CHAR) AS id, project_id, remote_id, policy_version, CAST(enabled AS INT) AS enabled, target_ref, server_id,
+                SELECT CAST(id AS CHAR) AS id, project_id, remote_id, policy_version, (CASE WHEN enabled=1 THEN 1 ELSE 0 END) AS enabled, target_ref, server_id,
                        service, executor_id, authorized_by, request_id, CAST(created_at AS CHAR) AS created_at
                 FROM project_merge_build_policies
                 WHERE project_id=? AND authorized_by=? AND request_id=?
