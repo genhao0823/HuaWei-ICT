@@ -15,6 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
+import cloide.server.module.gateway.ModelUsageLedger;
 import cloide.server.module.project.service.ProjectAccess;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
@@ -37,7 +38,8 @@ class AcceptanceServiceTests {
     @BeforeEach
     void open() {
         fx = new AcceptanceFixture();
-        service = new AcceptanceService(fx.jdbc, new ProjectAccess(fx.jdbc), new ObjectMapper(), clock);
+        service = new AcceptanceService(fx.jdbc, new ProjectAccess(fx.jdbc), new ObjectMapper(), clock,
+                new ModelUsageLedger(fx.jdbc));
     }
 
     @AfterEach
@@ -212,6 +214,130 @@ class AcceptanceServiceTests {
         assertCode(ErrorCode.INVALID_REQUEST_PARAMETER, () -> service.create(A, new AcceptanceController.Create(
                 UUID.randomUUID(), UUID.fromString(fx.mergeRunId), "缺币种", null, null, null, null,
                 BigDecimal.ONE, null, null, null)));
+    }
+
+    @Test
+    void measuredGatewayUsageIsCollectedAndCoversMissingDeclarations() {
+        fx.completeChain("template");
+        fx.insertGatewayCall("enterprise-model-1", 1000, 600, "succeeded", "2", "8", "CNY");
+        fx.insertGatewayCall("enterprise-model-1", 200, 200, "budget_exhausted", "2", "8", "CNY");
+        fx.insertGatewayCall("enterprise-model-1", 0, 0, "failed", "2", "8", "CNY");
+        login(DEVELOPER);
+        var created = service.create(A, new AcceptanceController.Create(UUID.randomUUID(),
+                UUID.fromString(fx.mergeRunId), "只靠实测", null, null, null, null, null, null, null, null));
+        var measured = created.evidence().measuredUsage();
+        assertEquals("model_gateway", measured.source());
+        assertEquals(List.of("enterprise-model-1"), measured.models());
+        assertEquals(1200, measured.inputTokens());
+        assertEquals(800, measured.outputTokens());
+        assertEquals(3, measured.calls());
+        assertEquals(2, measured.billedRounds());
+        // 1200×2 + 800×8 = 8800 / 1e6
+        assertEquals("priced", measured.cost().status());
+        assertEquals(0, new BigDecimal("0.0088").compareTo(measured.cost().amount()));
+        assertEquals("CNY", measured.cost().currency());
+        // 实测已覆盖模型与费用，不再要求申报。
+        assertEquals(List.of(), created.evidence().gaps());
+
+        login(OWNER);
+        var signed = service.signOff(A, created.id(), new AcceptanceController.SignOff("accepted", "按实测签收"));
+        // 冻结后新增调用不改变已签收的实测值。
+        fx.insertGatewayCall("enterprise-model-1", 5000, 5000, "succeeded", "2", "8", "CNY");
+        assertEquals(1200, service.read(A, signed.id()).evidence().measuredUsage().inputTokens());
+    }
+
+    @Test
+    void declaredValuesThatDisagreeWithTheGatewayAreFlagged() {
+        fx.completeChain("template");
+        fx.insertGatewayCall("enterprise-model-1", 1200, 800, "succeeded", "500", "1250", "CNY");
+        login(DEVELOPER);
+        // 1200×500 + 800×1250 = 1,600,000 / 1e6 = 1.6，与申报 1.50 不符。
+        var created = service.create(A, request(UUID.randomUUID(), fx.mergeRunId, "申报偏差"));
+        assertEquals(List.of("declared_usage_mismatch"), created.evidence().gaps());
+        login(OWNER);
+        // 偏差不阻塞签收，由签收人判断。
+        assertEquals("accepted",
+                service.signOff(A, created.id(), new AcceptanceController.SignOff("accepted", "以实测为准")).status());
+    }
+
+    @Test
+    void matchingDeclarationHasNoMismatch() {
+        fx.completeChain("template");
+        fx.insertGatewayCall("enterprise-model-1", 1200, 800, "succeeded", "500", "1125", "CNY");
+        login(DEVELOPER);
+        // 1200×500 + 800×1125 = 1,500,000 / 1e6 = 1.5，与申报 1.50 CNY 一致。
+        assertEquals(List.of(), service.create(A, request(UUID.randomUUID(), fx.mergeRunId, "申报一致"))
+                .evidence().gaps());
+    }
+
+    @Test
+    void declaredModelOrTokensThatDisagreeAreFlaggedEvenWhenCostMatches() {
+        fx.completeChain("template");
+        // 实测费用 1.5 CNY 与申报一致，只有模型不同。
+        fx.insertGatewayCall("enterprise-model-2", 1200, 800, "succeeded", "500", "1125", "CNY");
+        login(DEVELOPER);
+        var created = service.create(A, request(UUID.randomUUID(), fx.mergeRunId, "模型不符"));
+        assertEquals(List.of("declared_usage_mismatch"), created.evidence().gaps());
+
+        fx.jdbc.update("UPDATE project_model_calls SET model='enterprise-model-1', input_tokens=1250, output_tokens=700");
+        fx.jdbc.update("UPDATE project_model_leases SET model='enterprise-model-1', output_price_per_million=1250");
+        // 模型一致；1250×500 + 700×1250 = 1,500,000 → 1.5 CNY 也一致；只有 token 数与申报 1200/800 不同。
+        // 未签收的记录读取时重新采集证据。
+        var tokens = service.read(A, created.id()).evidence();
+        assertEquals(0, new BigDecimal("1.5").compareTo(tokens.measuredUsage().cost().amount()));
+        assertEquals(List.of("declared_usage_mismatch"), tokens.gaps());
+        assertEquals(1250, tokens.measuredUsage().inputTokens());
+    }
+
+    @Test
+    void evidenceWithoutCodingTaskStillCarriesAnExplicitNoneUsage() {
+        fx.completeChain(null);
+        fx.jdbc.update("DELETE FROM project_github_pulls");
+        login(DEVELOPER);
+        var evidence = service.create(A, new AcceptanceController.Create(UUID.randomUUID(),
+                UUID.fromString(fx.mergeRunId), "无任务", null, null, null, null, null, null, null, null)).evidence();
+        assertNull(evidence.codingTask());
+        assertEquals("none", evidence.measuredUsage().source());
+        assertEquals("none", evidence.measuredUsage().cost().status());
+    }
+
+    @Test
+    void unpricedOrMixedCurrencyUsageIsReportedWithoutAnAmount() {
+        fx.completeChain("template");
+        fx.insertGatewayCall("enterprise-model-1", 100, 50, "succeeded", null, null, null);
+        login(DEVELOPER);
+        var created = service.create(A, new AcceptanceController.Create(UUID.randomUUID(),
+                UUID.fromString(fx.mergeRunId), "未定价", null, null, null, null, null, null, null, null));
+        var measured = created.evidence().measuredUsage();
+        assertEquals("unpriced", measured.cost().status());
+        assertNull(measured.cost().amount());
+        assertEquals(List.of("declared_cost_missing", "measured_cost_unpriced"), created.evidence().gaps());
+
+        fx.jdbc.update("UPDATE project_model_leases SET input_price_per_million=1, output_price_per_million=1,"
+                + " price_currency='USD'");
+        fx.insertGatewayCall("enterprise-model-1", 100, 50, "succeeded", "1", "1", "CNY");
+        var mixed = service.read(A, created.id()).evidence();
+        assertEquals("mixed_currency", mixed.measuredUsage().cost().status());
+        assertEquals(List.of("declared_cost_missing", "measured_cost_unpriced"), mixed.gaps());
+    }
+
+    @Test
+    void evidenceFrozenBeforeV62StillReadsWithoutMeasuredUsage() {
+        fx.completeChain("template");
+        login(DEVELOPER);
+        var created = service.create(A, request(UUID.randomUUID(), fx.mergeRunId, "旧冻结证据"));
+        assertEquals("none", created.evidence().measuredUsage().source());
+        login(OWNER);
+        service.signOff(A, created.id(), new AcceptanceController.SignOff("accepted", null));
+        // 模拟 V62 之前冻结的证据：JSON 里没有 measuredUsage 字段。
+        String stored = fx.jdbc.queryForObject("SELECT evidence_json FROM project_acceptance_records WHERE id=?",
+                String.class, created.id());
+        String legacy = stored.replaceAll(",\\\"measuredUsage\\\":\\{.*?\\}\\}", "");
+        assertFalse(legacy.contains("measuredUsage"));
+        fx.jdbc.update("UPDATE project_acceptance_records SET evidence_json=? WHERE id=?", legacy, created.id());
+        var reread = service.read(A, created.id());
+        assertNull(reread.evidence().measuredUsage());
+        assertEquals(MERGE_SHA, reread.evidence().mergeRun().mergeSha());
     }
 
     private static void assertCode(ErrorCode code, Executable call) {

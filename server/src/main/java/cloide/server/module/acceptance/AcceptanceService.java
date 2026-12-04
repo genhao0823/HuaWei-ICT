@@ -2,10 +2,13 @@ package cloide.server.module.acceptance;
 
 import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
+import cloide.server.module.gateway.ModelUsageLedger;
+import cloide.server.module.gateway.ModelUsageLedger.MeasuredUsage;
 import cloide.server.module.project.service.ProjectAccess;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -36,6 +39,9 @@ public class AcceptanceService {
     static final Set<String> BLOCKING_GAPS = Set.of("merge_sha_unconfirmed", "job_missing", "job_not_succeeded",
             "artifact_missing", "artifact_commit_mismatch");
 
+    /** 与 V60 declared_cost DECIMAL(14,4) 及 Create 的 @Digits(fraction = 4) 一致。 */
+    static final int DECLARED_COST_SCALE = 4;
+
     public record Declared(String model, Long inputTokens, Long outputTokens, BigDecimal cost, String costCurrency,
             String costBasis, String manualInterventions) {}
     public record RepositoryEvidence(long remoteId, String ownerName, String repoName, long bindingGeneration,
@@ -50,9 +56,13 @@ public class AcceptanceService {
     public record ArtifactEvidence(String artifactId, String sha256, String commitSha, Long sourceNodeId) {}
     public record ReleaseEvidence(String releaseId, String environment, String service, String status,
             String artifactId) {}
+    /**
+     * measuredUsage 是 B1 网关账本的实测值（V62 之后签收的记录才有；更早冻结的证据读出为 null）。
+     * 未走网关的任务 source 为 none，此时只能依赖申报值。
+     */
     public record Evidence(String entryMode, RepositoryEvidence repository, PullEvidence pull, TaskEvidence codingTask,
             MergeEvidence mergeRun, JobEvidence job, List<ArtifactEvidence> artifacts, List<ReleaseEvidence> releases,
-            List<String> gaps) {}
+            MeasuredUsage measuredUsage, List<String> gaps) {}
     public record Summary(String id, long projectId, String mergeRunId, String requirementTitle, String status,
             long createdBy, Long signedBy, String signedAt, String createdAt) {}
     public record Detail(String id, long projectId, String requestId, long createdBy, String mergeRunId,
@@ -76,8 +86,11 @@ public class AcceptanceService {
     private final ProjectAccess access;
     private final ObjectMapper json;
     private final Clock clock;
+    private final ModelUsageLedger usage;
 
-    public AcceptanceService(JdbcTemplate jdbc, ProjectAccess access, ObjectMapper json, Clock clock) {
+    public AcceptanceService(JdbcTemplate jdbc, ProjectAccess access, ObjectMapper json, Clock clock,
+            ModelUsageLedger usage) {
+        this.usage = usage;
         this.jdbc = jdbc;
         this.access = access;
         this.json = json;
@@ -210,7 +223,8 @@ public class AcceptanceService {
         if (merges.isEmpty()) {
             // 合并运行与签收记录同项目创建且不删除；缺失说明数据被外部改动，按全部阻塞缺口如实呈现。
             gaps.addAll(List.of("merge_sha_unconfirmed", "job_missing", "artifact_missing"));
-            return new Evidence("unknown", null, null, null, null, null, List.of(), List.of(), gaps);
+            return new Evidence("unknown", null, null, null, null, null, List.of(), List.of(), ModelUsageLedger.NONE,
+                    gaps);
         }
         long remoteId = (Long) merges.getFirst().get("remoteId");
         long generation = (Long) merges.getFirst().get("generation");
@@ -288,13 +302,50 @@ public class AcceptanceService {
         if (releases.stream().noneMatch(r -> "prod".equals(r.environment()) && "healthy".equals(r.status()))) {
             gaps.add("prod_release_missing");
         }
-        if (declared.model() == null) {
+        // 没有编码任务时无从定位网关调用，与“未走网关”同样记为 source=none；null 只留给 V62 前冻结的证据。
+        MeasuredUsage measured = task == null ? ModelUsageLedger.NONE : usage.measure(projectId, task.taskId());
+        // 只要经网关发生过调用就算“有实测”：即使全部失败（token 为 0），实际模型也已知。
+        boolean metered = measured.calls() > 0;
+        boolean priced = metered && "priced".equals(measured.cost().status());
+        // 网关实测能覆盖的申报项不再记缺口；实测与申报不一致、或实测 token 无单价时如实列出，均不阻塞签收。
+        if (declared.model() == null && !metered) {
             gaps.add("declared_model_missing");
         }
-        if (declared.cost() == null) {
+        if (declared.cost() == null && !priced) {
             gaps.add("declared_cost_missing");
         }
-        return new Evidence(entryMode, repository, pull, task, merge, job, artifacts, releases, List.copyOf(gaps));
+        if (metered && !"priced".equals(measured.cost().status()) && !"none".equals(measured.cost().status())) {
+            gaps.add("measured_cost_unpriced");
+        }
+        if (metered && declaredDiffers(declared, measured)) {
+            gaps.add("declared_usage_mismatch");
+        }
+        return new Evidence(entryMode, repository, pull, task, merge, job, artifacts, releases, measured,
+                List.copyOf(gaps));
+    }
+
+    /**
+     * 申报值只与已提供的项比较。费用在币种一致时，把签收人看到的 6 位小数实测金额 HALF_UP 到申报列精度
+     * （DECIMAL(14,4)）后比较；以展示值为准，而不是以未舍入的精确和为准，便于签收人复核。
+     */
+    static boolean declaredDiffers(Declared declared, MeasuredUsage measured) {
+        if (declared.model() != null && !measured.models().contains(declared.model())) {
+            return true;
+        }
+        if (declared.inputTokens() != null && declared.inputTokens() != measured.inputTokens()) {
+            return true;
+        }
+        if (declared.outputTokens() != null && declared.outputTokens() != measured.outputTokens()) {
+            return true;
+        }
+        var cost = measured.cost();
+        if (declared.cost() != null && "priced".equals(cost.status())) {
+            if (!cost.currency().equals(declared.costCurrency())) {
+                return true;
+            }
+            return cost.amount().setScale(DECLARED_COST_SCALE, RoundingMode.HALF_UP).compareTo(declared.cost()) != 0;
+        }
+        return false;
     }
 
     private TaskEvidence task(long projectId, String taskId) {

@@ -54,7 +54,9 @@ final class AcceptanceFixture {
                 script("V56__workspace_snapshot_baselines.sql"),
                 script("V58__merge_build_runs.sql"),
                 script("V59__repository_entry_origin.sql"),
-                script("V60__project_acceptance_records.sql")).execute(db);
+                script("V60__project_acceptance_records.sql"),
+                script("V61__project_model_gateway.sql"),
+                script("V62__model_gateway_pricing.sql")).execute(db);
         jdbc.update("""
                 INSERT INTO users VALUES (1,'admin','approved'),(2,'user','approved'),(3,'user','approved'),
                   (4,'user','approved'),(6,'user','approved'),(7,'user','pending')
@@ -147,6 +149,26 @@ final class AcceptanceFixture {
                 VALUES (?,?,50,?,'orders',?,?,'deploy',?,?,'signed',1,CURRENT_TIMESTAMP(6))
                 """, id, UUID.randomUUID().toString(), environment, serverId, generation, artifactId, status);
         return id;
+    }
+
+    /** 为编码任务登记一条网关租约（可带冻结单价）及其上的一次调用。 */
+    void insertGatewayCall(String model, long inputTokens, long outputTokens, String status, String inputPrice,
+            String outputPrice, String currency) {
+        String leaseId = UUID.randomUUID().toString();
+        jdbc.update("""
+                INSERT INTO project_model_leases(lease_id,project_id,task_id,token_hash,status,model,source_files_json,
+                  max_input_tokens,max_output_tokens,max_rounds,expires_at,issued_at,
+                  input_price_per_million,output_price_per_million,price_currency)
+                VALUES (?,50,?,?,'revoked',?,'["src/A.java"]',100000,100000,32,
+                  TIMESTAMP '2026-12-01 09:15:00',TIMESTAMP '2026-12-01 09:00:00',?,?,?)
+                """, leaseId, taskId, UUID.randomUUID().toString().replace("-", "") + "00000000000000000000000000000000",
+                model, inputPrice == null ? null : new java.math.BigDecimal(inputPrice),
+                outputPrice == null ? null : new java.math.BigDecimal(outputPrice), currency);
+        jdbc.update("""
+                INSERT INTO project_model_calls(call_id,lease_id,project_id,task_id,model,stream,input_tokens,output_tokens,
+                  status,started_at,finished_at)
+                VALUES (?,?,50,?,?,FALSE,?,?,?,TIMESTAMP '2026-12-01 09:01:00',TIMESTAMP '2026-12-01 09:01:05')
+                """, UUID.randomUUID().toString(), leaseId, taskId, model, inputTokens, outputTokens, status);
     }
 
     int count(String table) {
