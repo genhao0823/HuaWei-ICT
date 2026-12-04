@@ -114,7 +114,7 @@ class ProjectPermissionMatrixTests {
         reads.put("release.provenance", p -> provenance.read(p, fx.prodReleaseId));
         reads.put("pull.list", p -> repositories.pulls(p, REMOTE));
         reads.put("coding.events", p -> coding.events(p, UUID.fromString(fx.taskId), 0));
-        reads.put("acceptance.list", p -> acceptance.list(p));
+        reads.put("acceptance.list", p -> acceptance.list(p, null, null));
         reads.put("acceptance.read", p -> acceptance.read(p, recordId));
         for (var entry : reads.entrySet()) {
             for (long actor : List.of(VIEWER, DEVELOPER, OWNER, ADMIN)) {

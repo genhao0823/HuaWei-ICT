@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "编码模型统一出口",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "description": "B1 项目级编码模型网关：配置上游 OpenAI 兼容端点与密文密钥，向编码任务签发短时租约，并由中控代理 Chat Completions（含流式）。用量账本只记录模型、token 与状态，不保存提示词或输出正文。项目策略与用量接口使用 camelCase 与统一 ApiResponse 信封；代理出口遵循 OpenAI Chat Completions 字段。V62 起项目策略可配置按量单价，任务用量返回按租约冻结单价计算的费用。"
   },
   "paths": {
@@ -161,6 +161,28 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "本页调用明细条数，默认 100，1–500，越界返回 40002",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 100
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "上一页响应的 nextCursor，原样回传；省略表示第一页。不透明文本，篡改或过期格式返回 40002",
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            }
           }
         ],
         "responses": {
@@ -199,8 +221,12 @@
           },
           "404": {
             "description": "项目或任务不存在，或调用方不可见"
+          },
+          "400": {
+            "description": "limit 越界或 cursor 无效（40002）"
           }
-        }
+        },
+        "description": "calls 按开始时间、调用 ID 升序键集分页；budget 与 cost 始终是整个任务的合计，不随分页变化。0.3.0 起 calls 默认只返回前 100 条，用 nextCursor 取后续页。"
       }
     },
     "/api/model-gateway/v1/chat/completions": {
@@ -480,10 +506,16 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Call"
-            }
+            },
+            "description": "本页调用明细"
           },
           "cost": {
             "$ref": "#/components/schemas/UsageCost"
+          },
+          "nextCursor": {
+            "type": "string",
+            "nullable": true,
+            "description": "调用明细下一页游标；为 null 表示没有下一页"
           }
         }
       },

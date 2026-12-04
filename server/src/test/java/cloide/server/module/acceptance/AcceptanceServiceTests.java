@@ -3,12 +3,15 @@ package cloide.server.module.acceptance;
 import static cloide.server.module.acceptance.AcceptanceFixture.A;
 import static cloide.server.module.acceptance.AcceptanceFixture.ADMIN;
 import static cloide.server.module.acceptance.AcceptanceFixture.B;
+import static cloide.server.module.acceptance.AcceptanceFixture.B_USER;
 import static cloide.server.module.acceptance.AcceptanceFixture.DEVELOPER;
 import static cloide.server.module.acceptance.AcceptanceFixture.MERGE_SHA;
 import static cloide.server.module.acceptance.AcceptanceFixture.OWNER;
+import static cloide.server.module.acceptance.AcceptanceFixture.VIEWER;
 import static cloide.server.module.acceptance.AcceptanceFixture.login;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -338,6 +341,55 @@ class AcceptanceServiceTests {
         var reread = service.read(A, created.id());
         assertNull(reread.evidence().measuredUsage());
         assertEquals(MERGE_SHA, reread.evidence().mergeRun().mergeSha());
+    }
+
+    @Test
+    void listPagesNewestFirstWithAStableCursor() {
+        // 5 条记录，其中 3 条同一时刻：同刻按 id 倒序，翻页不重不漏。
+        String[] ids = {"00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002",
+                "00000000-0000-4000-8000-000000000003", "00000000-0000-4000-8000-000000000004",
+                "00000000-0000-4000-8000-000000000005"};
+        String[] at = {"2026-12-01 09:00:00.000001", "2026-12-01 09:00:00.5", "2026-12-01 09:00:00.5",
+                "2026-12-01 09:00:00.5", "2026-12-01 08:00:00"};
+        for (int i = 0; i < ids.length; i++) {
+            fx.jdbc.update("""
+                    INSERT INTO project_acceptance_records(id,project_id,request_id,request_sha,created_by,merge_run_id,
+                      requirement_title,status,created_at)
+                    VALUES (?,50,?,?,2,?,?,'open',?)
+                    """, ids[i], UUID.randomUUID().toString(), "a".repeat(64), UUID.randomUUID().toString(),
+                    "需求" + i, java.sql.Timestamp.valueOf(at[i]));
+        }
+        login(VIEWER);
+        var first = service.list(A, 2, null);
+        assertEquals(List.of(ids[3], ids[2]), first.items().stream().map(AcceptanceService.Summary::id).toList());
+        assertNotNull(first.nextCursor());
+        // 翻页期间新登记的记录不影响后续页。
+        fx.jdbc.update("""
+                INSERT INTO project_acceptance_records(id,project_id,request_id,request_sha,created_by,merge_run_id,
+                  requirement_title,status,created_at)
+                VALUES ('00000000-0000-4000-8000-000000000009',50,?,?,2,?,'新需求','open',TIMESTAMP '2026-12-02 00:00:00')
+                """, UUID.randomUUID().toString(), "a".repeat(64), UUID.randomUUID().toString());
+        var second = service.list(A, 2, first.nextCursor());
+        assertEquals(List.of(ids[1], ids[0]), second.items().stream().map(AcceptanceService.Summary::id).toList());
+        var last = service.list(A, 2, second.nextCursor());
+        assertEquals(List.of(ids[4]), last.items().stream().map(AcceptanceService.Summary::id).toList());
+        assertNull(last.nextCursor());
+        // 换页大小续翻：剩余恰好等于 limit 时 nextCursor 为 null（limit+1 探测）。
+        var exact = service.list(A, 3, first.nextCursor());
+        assertEquals(List.of(ids[1], ids[0], ids[4]), exact.items().stream().map(AcceptanceService.Summary::id).toList());
+        assertNull(exact.nextCursor());
+        // 不传 limit 取默认页大小（20），6 条一页取完。
+        assertEquals(6, service.list(A, null, null).items().size());
+        assertNull(service.list(A, null, null).nextCursor());
+        assertCode(ErrorCode.INVALID_REQUEST_PARAMETER, () -> service.list(A, 0, null));
+        assertCode(ErrorCode.INVALID_REQUEST_PARAMETER, () -> service.list(A, AcceptanceService.MAX_PAGE + 1, null));
+        assertCode(ErrorCode.INVALID_REQUEST_PARAMETER, () -> service.list(A, 2, "tampered"));
+        // 非成员看不到该项目（按不存在处理，不泄露项目存在）。
+        login(B_USER);
+        assertCode(ErrorCode.RESOURCE_NOT_FOUND, () -> service.list(A, 2, null));
+        // 先鉴权后解码：合法或篡改的游标都不能让非成员拿到 400，以免借错误码差异探测项目是否存在。
+        assertCode(ErrorCode.RESOURCE_NOT_FOUND, () -> service.list(A, 2, first.nextCursor()));
+        assertCode(ErrorCode.RESOURCE_NOT_FOUND, () -> service.list(A, 2, "tampered"));
     }
 
     private static void assertCode(ErrorCode code, Executable call) {
