@@ -24,6 +24,7 @@ import hmac
 import http.server
 import json
 import os
+import re
 import sys
 import threading
 import urllib.error
@@ -43,11 +44,24 @@ def _encode_path(key: str) -> str:
     return "/".join(urllib.parse.quote(seg, safe="-_.~") for seg in key.split("/"))
 
 
+def is_loopback(host) -> bool:
+    """与中控 S3ObjectStorageConfig 一致：只按字面认 localhost、127.0.0.0/8 与 ::1，不做 DNS 解析。"""
+    if not host:
+        return False
+    h = host.lower()
+    if h in ("localhost", "::1", "0:0:0:0:0:0:0:1"):
+        return True
+    parts = h.split(".")
+    # 只认 ASCII 数字：str.isdigit() 对 "١"、"²" 等 Unicode 数字也为 True。
+    return (len(parts) == 4 and parts[0] == "127"
+            and all(re.fullmatch(r"[0-9]{1,3}", p) is not None and int(p) <= 255 for p in parts))
+
+
 def build_object_url(endpoint: str, bucket: str, key: str, path_style: bool, allow_insecure_http: bool) -> str:
     parsed = urllib.parse.urlparse(endpoint.strip().rstrip("/"))
     scheme = (parsed.scheme or "").lower()
-    if scheme != "https" and not (scheme == "http" and allow_insecure_http):
-        raise ValueError("endpoint 必须使用 https（仅回环测试可加 --allow-insecure-http）")
+    if scheme != "https" and not (scheme == "http" and allow_insecure_http and is_loopback(parsed.hostname)):
+        raise ValueError("endpoint 必须使用 https（仅本机回环地址可加 --allow-insecure-http 走明文）")
     if not parsed.hostname:
         raise ValueError("endpoint 缺少主机名")
     encoded_key = _encode_path(key.strip("/"))
@@ -207,6 +221,12 @@ def run_probe(
 
 
 def run_self_test() -> int:
+    # 明文只放行字面回环：与中控 S3ObjectStorageConfig 的判定保持一致。
+    for host in ("localhost", "127.0.0.1", "127.255.0.9", "::1"):
+        assert is_loopback(host), host
+    for host in ("10.0.0.5", "127.1", "127.0.0.1.", "127.0.0.256", "127.0.0.\u0661", "127.0.0.\u00b2",
+                 "0.0.0.0", "2130706433", "localhost.", None):
+        assert not is_loopback(host), host
     store: dict[str, bytes] = {}
 
     class Handler(http.server.BaseHTTPRequestHandler):

@@ -58,3 +58,5 @@ python scripts/api-test/run-project-jobs-e2e.py --central CONTROL_SSH_ALIAS --wo
 
 - `verify-huawei-maas.py`：校验 OpenAI 兼容模型端点（如华为云 ModelArts Studio MaaS）的 HTTPS 连通性、非流式 JSON 结构化输出与流式 `stream_options.include_usage` 计量能力。无凭据时可运行 `python scripts/api-test/verify-huawei-maas.py --self-test` 执行本机回环自验。
 - `verify-obs-artifacts.py`：校验 S3 / 华为云 OBS 兼容对象存储的 AWS SigV4 `PUT → HEAD → GET → SHA-256 → DELETE` 闭环。无凭据时可运行 `python scripts/api-test/verify-obs-artifacts.py --self-test` 执行本机回环自验。
+  明文 `--allow-insecure-http` 只对字面回环主机（`localhost`、`127.0.0.0/8`、`::1`）生效。
+- `sigv4_reference.py`：独立的 SigV4 参考实现（仅标准库）。先复现 AWS 文档 GET Object 示例签名作自校验，再打印中控 `S3CompatibleObjectClientTests` 钉死的期望签名；修改签名逻辑后用它复核。

@@ -65,16 +65,44 @@ public record S3ObjectStorageConfig(
             throw new IllegalArgumentException("cloide.artifacts.s3.endpoint must be a valid URI", ex);
         }
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
-        if (!"https".equals(scheme) && !("http".equals(scheme) && allowInsecureHttp)) {
-            throw new IllegalArgumentException("cloide.artifacts.s3.endpoint must use https unless allow-insecure-http=true");
+        if (!"https".equals(scheme) && !"http".equals(scheme)) {
+            throw new IllegalArgumentException("cloide.artifacts.s3.endpoint must use https");
         }
         if (uri.getHost() == null || uri.getHost().isBlank()) {
             throw new IllegalArgumentException("cloide.artifacts.s3.endpoint must contain a host");
+        }
+        // 明文 HTTP 只允许本机回环联调（如本机 MinIO）；受控内网也必须走 HTTPS，避免 AK 签名与制品在网络上明文传输。
+        if ("http".equals(scheme) && !(allowInsecureHttp && isLoopback(uri.getHost()))) {
+            throw new IllegalArgumentException(
+                    "cloide.artifacts.s3.endpoint must use https; plain http is allowed only for loopback hosts "
+                            + "with allow-insecure-http=true");
         }
         if (uri.getRawUserInfo() != null || uri.getRawQuery() != null || uri.getRawFragment() != null) {
             throw new IllegalArgumentException("cloide.artifacts.s3.endpoint must not include userInfo, query or fragment");
         }
         return uri;
+    }
+
+    /**
+     * 只按字面判断回环地址，不做 DNS 解析（解析结果可被篡改，也会让启动校验依赖网络）：
+     * {@code localhost}、IPv4 {@code 127.0.0.0/8} 与 IPv6 {@code ::1}。
+     */
+    static boolean isLoopback(String host) {
+        String h = host.toLowerCase(Locale.ROOT);
+        if ("localhost".equals(h) || "[::1]".equals(h) || "::1".equals(h)
+                || "[0:0:0:0:0:0:0:1]".equals(h)) {
+            return true;
+        }
+        String[] octets = h.split("\\.", -1);
+        if (octets.length != 4 || !"127".equals(octets[0])) {
+            return false;
+        }
+        for (String octet : octets) {
+            if (!octet.matches("\\d{1,3}") || Integer.parseInt(octet) > 255) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static String normalizePrefix(String raw) {
