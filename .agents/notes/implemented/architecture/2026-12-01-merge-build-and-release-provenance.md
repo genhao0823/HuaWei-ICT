@@ -27,7 +27,7 @@ Flyway 使用 **V58**。A3 使用 V54–V56，B2 使用 V57（二者均已于 20
 ### 正确做法
 
 - 只在已签名、已去重、且 PR 已登记为合并时写入合并运行。
-- 用后续带 `merge_commit_sha` 的签名投递确认 `awaiting_confirmation`，不要在单测里访问 GitHub。
+- 用后续带 `merge_commit_sha` 的签名投递确认 `awaiting_confirmation`，不要在单测里访问 GitHub。2026-12-03 起中控也会按退避主动查询 GitHub 确认；单测用本机回环 GitHub 夹具。
 - 溯源只读已落库行；没有合并运行就返回空字段和 `source` 说明。
 
 ### 不要这样做
@@ -54,12 +54,14 @@ Flyway 使用 **V58**。A3 使用 V54–V56，B2 使用 V57（二者均已于 20
 ## 后果
 
 - 收益：重复或乱序的合并投递只对应一次重测；发布可以区分「来自合并运行的节点构建」「仅有节点作业、没有合并账本」和「手工上传」。
-- 代价：确认 SHA 依赖后续签名 payload；中控若在 `awaiting_confirmation` 期间崩溃且 GitHub 不再重放带 SHA 的事件，该行会一直等待，直到将来补上确认器。
+- 代价：确认 SHA 依赖后续签名 payload；中控若在 `awaiting_confirmation` 期间崩溃且 GitHub 不再重放带 SHA 的事件，该行会一直等待，直到将来补上确认器。（2026-12-03 已由 V63 中控对账补上，见[合并运行对账笔记](2026-12-03-merge-run-reconciler.md)。）
 - 需要重新评估的触发条件：要对接企业 Git 出口、崩溃后主动向 GitHub 确认，或要在没有 ready 快照时自动发起 A2 同步。
 
 ## 验证
 
 从仓库根加载 JDK 21 环境后，在 `server/` 运行 `sh ./mvnw -B -ntp test`，并运行 `node scripts/check-openapi.mjs`。聚焦用例为 `MergeBuildTests`（策略幂等、忽略无策略/未登记 PR、一次派发、待确认后补 SHA、冲突 SHA 暂停、ready 快照关联）和 `ReleaseProvenanceTests`（手工上传不虚构合并证明、作业可反查合并运行）。既有 `GitHubIntegrationTests` 在未挂策略服务时保持无出站、用例通过。实测命令与时间见[开发日志](../../../../docs/logs/20261201-A4合并后自动重测与发布溯源.md)。2026-12-01 16:11:15（亚洲/上海，UTC+8）全量 `sh ./mvnw -B -ntp test` 为 979 通过、0 失败。本轮未跑真实 GitHub 合并，也未启动隔离 MySQL 做 V58 IT。
+
+2026-12-03 补上 V58 隔离 MySQL IT（`MergeBuildMySqlValidationIT`，见 [V57/V58 IT 日志](../../../../docs/logs/20261203-V57V58隔离MySQL集成测试.md)）。它暴露了 `latest` / `findByRequest` 中 `CAST(enabled AS INT)` 在 MySQL 8.4 上的语法错误（MySQL 的 CAST 不支持 `INT`，H2 支持），即策略写入与读取在 MySQL 上会直接失败；已改为两端都支持的 `CASE WHEN enabled=1 THEN 1 ELSE 0 END`。之后新增的 SQL 若有 H2 与 MySQL 行为差异，应补隔离 MySQL IT，不能只靠 H2。
 
 ## 适用范围
 

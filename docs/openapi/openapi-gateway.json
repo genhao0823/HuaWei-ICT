@@ -2,8 +2,8 @@
   "openapi": "3.0.3",
   "info": {
     "title": "编码模型统一出口",
-    "version": "0.1.0",
-    "description": "B1 项目级编码模型网关：配置上游 OpenAI 兼容端点与密文密钥，向编码任务签发短时租约，并由中控代理 Chat Completions（含流式）。用量账本只记录模型、token 与状态，不保存提示词或输出正文。项目策略与用量接口使用 camelCase 与统一 ApiResponse 信封；代理出口遵循 OpenAI Chat Completions 字段。"
+    "version": "0.3.0",
+    "description": "B1 项目级编码模型网关：配置上游 OpenAI 兼容端点与密文密钥，向编码任务签发短时租约，并由中控代理 Chat Completions（含流式）。用量账本只记录模型、token 与状态，不保存提示词或输出正文。项目策略与用量接口使用 camelCase 与统一 ApiResponse 信封；代理出口遵循 OpenAI Chat Completions 字段。V62 起项目策略可配置按量单价，任务用量返回按租约冻结单价计算的费用。"
   },
   "paths": {
     "/api/projects/{projectId}/model-gateway": {
@@ -161,6 +161,28 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "本页调用明细条数，默认 100，1–500，越界返回 40002",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 100
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "上一页响应的 nextCursor，原样回传；省略表示第一页。不透明文本，篡改或过期格式返回 40002",
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            }
           }
         ],
         "responses": {
@@ -199,8 +221,12 @@
           },
           "404": {
             "description": "项目或任务不存在，或调用方不可见"
+          },
+          "400": {
+            "description": "limit 越界或 cursor 无效（40002）"
           }
-        }
+        },
+        "description": "calls 按开始时间、调用 ID 升序键集分页；budget 与 cost 始终是整个任务的合计，不随分页变化。0.3.0 起 calls 默认只返回前 100 条，用 nextCursor 取后续页。"
       }
     },
     "/api/model-gateway/v1/chat/completions": {
@@ -284,7 +310,8 @@
           "maxOutputTokens",
           "maxRounds",
           "requestTimeoutSeconds",
-          "leaseTtlSeconds"
+          "leaseTtlSeconds",
+          "pricing"
         ],
         "properties": {
           "projectId": {
@@ -343,6 +370,9 @@
           "updatedAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "pricing": {
+            "$ref": "#/components/schemas/Pricing"
           }
         }
       },
@@ -423,6 +453,24 @@
             "type": "integer",
             "minimum": 60,
             "maximum": 3600
+          },
+          "inputPricePerMillion": {
+            "type": "number",
+            "nullable": true,
+            "minimum": 0,
+            "description": "每百万输入 token 单价，最多 12 位整数、6 位小数；与 outputPricePerMillion、priceCurrency 同时给出或同时省略，否则 40002（INVALID_REQUEST_PARAMETER）"
+          },
+          "outputPricePerMillion": {
+            "type": "number",
+            "nullable": true,
+            "minimum": 0,
+            "description": "每百万输出 token 单价"
+          },
+          "priceCurrency": {
+            "type": "string",
+            "nullable": true,
+            "pattern": "^[A-Z]{3}$",
+            "description": "ISO 4217 币种"
           }
         }
       },
@@ -431,7 +479,8 @@
         "required": [
           "taskId",
           "budget",
-          "calls"
+          "calls",
+          "cost"
         ],
         "properties": {
           "taskId": {
@@ -457,7 +506,16 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Call"
-            }
+            },
+            "description": "本页调用明细"
+          },
+          "cost": {
+            "$ref": "#/components/schemas/UsageCost"
+          },
+          "nextCursor": {
+            "type": "string",
+            "nullable": true,
+            "description": "调用明细下一页游标；为 null 表示没有下一页"
           }
         }
       },
@@ -552,6 +610,56 @@
           },
           "stream_options": {
             "type": "object"
+          }
+        }
+      },
+      "Pricing": {
+        "type": "object",
+        "description": "按量单价（每百万 token）。三项同时为空表示未定价；单价非负、至多 12 位整数和 6 位小数，币种为三位大写 ISO 4217（服务层与数据库 CHECK 均复验）。租约签发时冻结当时单价，改价只影响之后签发或轮换出的租约。",
+        "properties": {
+          "inputPerMillion": {
+            "type": "number",
+            "nullable": true,
+            "minimum": 0
+          },
+          "outputPerMillion": {
+            "type": "number",
+            "nullable": true,
+            "minimum": 0
+          },
+          "currency": {
+            "type": "string",
+            "nullable": true,
+            "pattern": "^[A-Z]{3}$",
+            "description": "ISO 4217"
+          }
+        }
+      },
+      "UsageCost": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "description": "按租约冻结单价计算的实测费用；只有全部计量 token 都有单价且币种唯一时才给出金额，不估算。",
+        "properties": {
+          "amount": {
+            "type": "number",
+            "nullable": true,
+            "description": "保留 6 位小数，HALF_UP"
+          },
+          "currency": {
+            "type": "string",
+            "nullable": true
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "priced",
+              "unpriced",
+              "mixed_currency",
+              "none"
+            ],
+            "description": "priced 已计价；unpriced 有 token 落在未定价租约；mixed_currency 币种不一；none 无计量 token"
           }
         }
       }

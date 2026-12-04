@@ -2,10 +2,14 @@ package cloide.server.module.acceptance;
 
 import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
+import cloide.server.common.KeysetCursor;
+import cloide.server.module.gateway.ModelUsageLedger;
+import cloide.server.module.gateway.ModelUsageLedger.MeasuredUsage;
 import cloide.server.module.project.service.ProjectAccess;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -36,6 +40,9 @@ public class AcceptanceService {
     static final Set<String> BLOCKING_GAPS = Set.of("merge_sha_unconfirmed", "job_missing", "job_not_succeeded",
             "artifact_missing", "artifact_commit_mismatch");
 
+    /** 与 V60 declared_cost DECIMAL(14,4) 及 Create 的 @Digits(fraction = 4) 一致。 */
+    static final int DECLARED_COST_SCALE = 4;
+
     public record Declared(String model, Long inputTokens, Long outputTokens, BigDecimal cost, String costCurrency,
             String costBasis, String manualInterventions) {}
     public record RepositoryEvidence(long remoteId, String ownerName, String repoName, long bindingGeneration,
@@ -50,9 +57,13 @@ public class AcceptanceService {
     public record ArtifactEvidence(String artifactId, String sha256, String commitSha, Long sourceNodeId) {}
     public record ReleaseEvidence(String releaseId, String environment, String service, String status,
             String artifactId) {}
+    /**
+     * measuredUsage 是 B1 网关账本的实测值（V62 之后签收的记录才有；更早冻结的证据读出为 null）。
+     * 未走网关的任务 source 为 none，此时只能依赖申报值。
+     */
     public record Evidence(String entryMode, RepositoryEvidence repository, PullEvidence pull, TaskEvidence codingTask,
             MergeEvidence mergeRun, JobEvidence job, List<ArtifactEvidence> artifacts, List<ReleaseEvidence> releases,
-            List<String> gaps) {}
+            MeasuredUsage measuredUsage, List<String> gaps) {}
     public record Summary(String id, long projectId, String mergeRunId, String requirementTitle, String status,
             long createdBy, Long signedBy, String signedAt, String createdAt) {}
     public record Detail(String id, long projectId, String requestId, long createdBy, String mergeRunId,
@@ -76,8 +87,11 @@ public class AcceptanceService {
     private final ProjectAccess access;
     private final ObjectMapper json;
     private final Clock clock;
+    private final ModelUsageLedger usage;
 
-    public AcceptanceService(JdbcTemplate jdbc, ProjectAccess access, ObjectMapper json, Clock clock) {
+    public AcceptanceService(JdbcTemplate jdbc, ProjectAccess access, ObjectMapper json, Clock clock,
+            ModelUsageLedger usage) {
+        this.usage = usage;
         this.jdbc = jdbc;
         this.access = access;
         this.json = json;
@@ -127,15 +141,51 @@ public class AcceptanceService {
         return detail(Objects.requireNonNull(find(projectId, id, false)));
     }
 
-    public List<Summary> list(long projectId) {
+    /** 列表分页：每页默认 20、最多 100 条。 */
+    public static final int DEFAULT_PAGE = 20;
+    public static final int MAX_PAGE = 100;
+
+    public record SummaryPage(List<Summary> items, String nextCursor) {}
+
+    /**
+     * 按登记时间倒序（同一时刻按 id 倒序）的键集分页。nextCursor 为空表示没有下一页；
+     * 翻页期间新登记的记录只会出现在第一页之前，不会让后续页重复或漏行。
+     * 两列同为倒序，MySQL 可反向扫描 (project_id, created_at) 索引（二级索引隐含主键 id）免排序；
+     * 冗余的 {@code created_at <= ?} 让游标条件成为索引范围。
+     */
+    public SummaryPage list(long projectId, Integer limit, String cursor) {
         access.requireRead(projectId);
-        return jdbc.query("""
+        int size = limit == null ? DEFAULT_PAGE : limit;
+        if (size < 1 || size > MAX_PAGE) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+        }
+        KeysetCursor after = KeysetCursor.decode(cursor);
+        var args = new ArrayList<Object>();
+        args.add(projectId);
+        String page = "";
+        if (after != null) {
+            page = " AND created_at <= ? AND (created_at < ? OR id < ?)";
+            args.add(after.at());
+            args.add(after.at());
+            args.add(after.id());
+        }
+        args.add(size + 1);
+        var keys = new ArrayList<KeysetCursor>();
+        var rows = jdbc.query("""
                 SELECT id, project_id, merge_run_id, requirement_title, status, created_by, signed_by, signed_at, created_at
-                FROM project_acceptance_records WHERE project_id=? ORDER BY created_at DESC, id LIMIT 100
-                """, (rs, i) -> new Summary(rs.getString("id"), rs.getLong("project_id"), rs.getString("merge_run_id"),
-                rs.getString("requirement_title"), rs.getString("status"), rs.getLong("created_by"),
-                rs.getObject("signed_by") == null ? null : rs.getLong("signed_by"), time(rs, "signed_at"),
-                time(rs, "created_at")), projectId);
+                FROM project_acceptance_records WHERE project_id=?""" + page + """
+                 ORDER BY created_at DESC, id DESC LIMIT ?
+                """, (rs, i) -> {
+                    keys.add(new KeysetCursor(rs.getObject("created_at", LocalDateTime.class), rs.getString("id")));
+                    return new Summary(rs.getString("id"), rs.getLong("project_id"), rs.getString("merge_run_id"),
+                            rs.getString("requirement_title"), rs.getString("status"), rs.getLong("created_by"),
+                            rs.getObject("signed_by") == null ? null : rs.getLong("signed_by"), time(rs, "signed_at"),
+                            time(rs, "created_at"));
+                }, args.toArray());
+        if (rows.size() <= size) {
+            return new SummaryPage(rows, null);
+        }
+        return new SummaryPage(rows.subList(0, size), keys.get(size - 1).encode());
     }
 
     public Detail read(long projectId, String recordId) {
@@ -210,7 +260,8 @@ public class AcceptanceService {
         if (merges.isEmpty()) {
             // 合并运行与签收记录同项目创建且不删除；缺失说明数据被外部改动，按全部阻塞缺口如实呈现。
             gaps.addAll(List.of("merge_sha_unconfirmed", "job_missing", "artifact_missing"));
-            return new Evidence("unknown", null, null, null, null, null, List.of(), List.of(), gaps);
+            return new Evidence("unknown", null, null, null, null, null, List.of(), List.of(), ModelUsageLedger.NONE,
+                    gaps);
         }
         long remoteId = (Long) merges.getFirst().get("remoteId");
         long generation = (Long) merges.getFirst().get("generation");
@@ -288,13 +339,50 @@ public class AcceptanceService {
         if (releases.stream().noneMatch(r -> "prod".equals(r.environment()) && "healthy".equals(r.status()))) {
             gaps.add("prod_release_missing");
         }
-        if (declared.model() == null) {
+        // 没有编码任务时无从定位网关调用，与“未走网关”同样记为 source=none；null 只留给 V62 前冻结的证据。
+        MeasuredUsage measured = task == null ? ModelUsageLedger.NONE : usage.measure(projectId, task.taskId());
+        // 只要经网关发生过调用就算“有实测”：即使全部失败（token 为 0），实际模型也已知。
+        boolean metered = measured.calls() > 0;
+        boolean priced = metered && "priced".equals(measured.cost().status());
+        // 网关实测能覆盖的申报项不再记缺口；实测与申报不一致、或实测 token 无单价时如实列出，均不阻塞签收。
+        if (declared.model() == null && !metered) {
             gaps.add("declared_model_missing");
         }
-        if (declared.cost() == null) {
+        if (declared.cost() == null && !priced) {
             gaps.add("declared_cost_missing");
         }
-        return new Evidence(entryMode, repository, pull, task, merge, job, artifacts, releases, List.copyOf(gaps));
+        if (metered && !"priced".equals(measured.cost().status()) && !"none".equals(measured.cost().status())) {
+            gaps.add("measured_cost_unpriced");
+        }
+        if (metered && declaredDiffers(declared, measured)) {
+            gaps.add("declared_usage_mismatch");
+        }
+        return new Evidence(entryMode, repository, pull, task, merge, job, artifacts, releases, measured,
+                List.copyOf(gaps));
+    }
+
+    /**
+     * 申报值只与已提供的项比较。费用在币种一致时，把签收人看到的 6 位小数实测金额 HALF_UP 到申报列精度
+     * （DECIMAL(14,4)）后比较；以展示值为准，而不是以未舍入的精确和为准，便于签收人复核。
+     */
+    static boolean declaredDiffers(Declared declared, MeasuredUsage measured) {
+        if (declared.model() != null && !measured.models().contains(declared.model())) {
+            return true;
+        }
+        if (declared.inputTokens() != null && declared.inputTokens() != measured.inputTokens()) {
+            return true;
+        }
+        if (declared.outputTokens() != null && declared.outputTokens() != measured.outputTokens()) {
+            return true;
+        }
+        var cost = measured.cost();
+        if (declared.cost() != null && "priced".equals(cost.status())) {
+            if (!cost.currency().equals(declared.costCurrency())) {
+                return true;
+            }
+            return cost.amount().setScale(DECLARED_COST_SCALE, RoundingMode.HALF_UP).compareTo(declared.cost()) != 0;
+        }
+        return false;
     }
 
     private TaskEvidence task(long projectId, String taskId) {

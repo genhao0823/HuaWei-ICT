@@ -50,6 +50,7 @@ preview 当时止于 V53，本分支最初从 V54 追加。随后为与未合并
 - 契约与文档：`node scripts/check-openapi.mjs`、`node .agents/skills/hwict-docs/scripts/check-docs-links.mjs`、`node .agents/skills/hwict-notes/scripts/verify-agent-notes.mjs`
 - 计划与协议：[B2 计划](../../../../docs/plans/20261201-B2中间件备份恢复接入中控.md)、[middleware-ops-v1](../../../../docs/protocol/middleware-ops-v1.md)
 - 恢复证据原则仍见[有状态服务的恢复证据](2026-11-12-stateful-recovery-evidence.md)
+- V57 隔离 MySQL IT：`MiddlewareMySqlValidationIT`（2026-12-03，见 [V57/V58 IT 日志](../../../../docs/logs/20261203-V57V58隔离MySQL集成测试.md)）。`MiddlewareStore` 读取时间用 `getTimestamp().toLocalDateTime()`，按 JVM 默认时区还原，只有 JVM 时区与 `DB_TIMEZONE` 一致时才等于写入的 UTC 值；部署与 IT 都需保持一致。
 
 ## 适用范围
 

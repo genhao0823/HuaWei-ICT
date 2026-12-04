@@ -2,6 +2,7 @@ package cloide.server.module.gateway;
 
 import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
+import cloide.server.common.KeysetCursor;
 import cloide.server.module.ai.provider.AiEgressPolicy;
 import cloide.server.module.coding.CodingService;
 import cloide.server.module.project.service.ProjectAccess;
@@ -9,6 +10,7 @@ import cloide.server.security.CredentialCipher;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.math.BigDecimal;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -49,10 +51,12 @@ public class ModelGatewayService {
     private final AiEgressPolicy egress;
     private final SecureRandom random = new SecureRandom();
     private final String publicBaseUrl;
+    private final ModelUsageLedger ledger;
 
     public ModelGatewayService(JdbcTemplate jdbc, ProjectAccess access, ObjectMapper json, Clock clock,
-            CredentialCipher cipher, AiEgressPolicy egress,
+            CredentialCipher cipher, AiEgressPolicy egress, ModelUsageLedger ledger,
             @Value("${cloide.model-gateway.public-base-url:}") String publicBaseUrl) {
+        this.ledger = ledger;
         this.jdbc = jdbc;
         this.access = access;
         this.json = json;
@@ -65,17 +69,25 @@ public class ModelGatewayService {
     public record PolicyView(long projectId, int version, String requestId, boolean enabled, String model,
             String baseUrl, String apiKeyMasked, boolean allowInsecureHttp, List<String> sourceFiles,
             int maxInputTokens, int maxOutputTokens, int maxRounds, int requestTimeoutSeconds,
-            int leaseTtlSeconds, Instant updatedAt) {}
+            int leaseTtlSeconds, Pricing pricing, Instant updatedAt) {}
+    /** 每百万 token 单价；三者同时为空表示未定价。 */
+    public record Pricing(BigDecimal inputPerMillion, BigDecimal outputPerMillion, String currency) {
+        static final Pricing NONE = new Pricing(null, null, null);
+    }
     public record Budget(int maxInputTokens, int maxOutputTokens, int maxRounds,
             int usedInputTokens, int usedOutputTokens, int usedRounds) {}
     public record CallView(String callId, boolean stream, int inputTokens, int outputTokens, String status,
             Integer errorCode, Instant startedAt, Instant finishedAt) {}
+    /** calls 为本页调用明细；budget 与 cost 始终是整个任务的合计，不随分页变化。nextCursor 为空表示没有下一页。 */
     public record UsageView(String taskId, String model, String leaseStatus, Instant leaseExpiresAt,
-            Budget budget, List<CallView> calls) {}
+            Budget budget, List<CallView> calls, ModelUsageLedger.UsageCost cost, String nextCursor) {}
+    /** 调用明细分页：每页默认 100、最多 500 条。 */
+    public static final int DEFAULT_CALL_PAGE = 100;
+    public static final int MAX_CALL_PAGE = 500;
     record Policy(long projectId, int version, String requestId, boolean enabled, String model, String baseUrl,
             String apiKeyCiphertext, boolean allowInsecureHttp, List<String> sourceFiles,
             int maxInputTokens, int maxOutputTokens, int maxRounds, int requestTimeoutSeconds,
-            int leaseTtlSeconds) {}
+            int leaseTtlSeconds, Pricing pricing) {}
     record Lease(String leaseId, long projectId, String taskId, String tokenHash, String status, String model,
             List<String> sourceFiles, int maxInputTokens, int maxOutputTokens, int maxRounds,
             int usedInputTokens, int usedOutputTokens, int usedRounds, Instant expiresAt, Instant graceUntil) {}
@@ -94,10 +106,11 @@ public class ModelGatewayService {
         access.requireOwner(projectId);
         var files = normalizeFiles(body.sourceFiles());
         validateEndpoint(body.baseUrl(), body.allowInsecureHttp());
+        var pricing = pricing(body);
         var actor = access.principal().id();
         var existing = policy(projectId);
         if (existing != null && body.requestId().toString().equals(existing.requestId())) {
-            if (!sameWrite(existing, body, files)) throw new BusinessException(ErrorCode.MODEL_GATEWAY_CONFLICT);
+            if (!sameWrite(existing, body, files, pricing)) throw new BusinessException(ErrorCode.MODEL_GATEWAY_CONFLICT);
             return view(existing);
         }
         if (existing != null) {
@@ -121,26 +134,29 @@ public class ModelGatewayService {
                 jdbc.update("""
                         INSERT INTO project_model_gateways(project_id,version,request_id,updated_by,enabled,model,base_url,
                           api_key_ciphertext,allow_insecure_http,source_files_json,max_input_tokens,max_output_tokens,max_rounds,
-                          request_timeout_seconds,lease_ttl_seconds)
-                        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                          request_timeout_seconds,lease_ttl_seconds,input_price_per_million,output_price_per_million,price_currency)
+                        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                         """, projectId, 1, body.requestId().toString(), actor, enabled, body.model().trim(),
                         body.baseUrl().trim(), ciphertext, body.allowInsecureHttp(), writeFiles(files),
                         body.maxInputTokens(), body.maxOutputTokens(), body.maxRounds(),
-                        body.requestTimeoutSeconds(), body.leaseTtlSeconds());
+                        body.requestTimeoutSeconds(), body.leaseTtlSeconds(), pricing.inputPerMillion(),
+                        pricing.outputPerMillion(), pricing.currency());
             } else {
                 jdbc.update("""
                         UPDATE project_model_gateways SET version=?,request_id=?,updated_by=?,enabled=?,model=?,base_url=?,
                           api_key_ciphertext=?,allow_insecure_http=?,source_files_json=?,max_input_tokens=?,max_output_tokens=?,
-                          max_rounds=?,request_timeout_seconds=?,lease_ttl_seconds=?
+                          max_rounds=?,request_timeout_seconds=?,lease_ttl_seconds=?,input_price_per_million=?,
+                          output_price_per_million=?,price_currency=?
                         WHERE project_id=? AND version=?
                         """, existing.version() + 1, body.requestId().toString(), actor, enabled, body.model().trim(),
                         body.baseUrl().trim(), ciphertext, body.allowInsecureHttp(), writeFiles(files),
                         body.maxInputTokens(), body.maxOutputTokens(), body.maxRounds(),
-                        body.requestTimeoutSeconds(), body.leaseTtlSeconds(), projectId, existing.version());
+                        body.requestTimeoutSeconds(), body.leaseTtlSeconds(), pricing.inputPerMillion(),
+                        pricing.outputPerMillion(), pricing.currency(), projectId, existing.version());
             }
         } catch (DuplicateKeyException conflict) {
             var winner = policy(projectId);
-            if (winner != null && body.requestId().toString().equals(winner.requestId()) && sameWrite(winner, body, files)) {
+            if (winner != null && body.requestId().toString().equals(winner.requestId()) && sameWrite(winner, body, files, pricing)) {
                 return view(winner);
             }
             throw new BusinessException(ErrorCode.MODEL_GATEWAY_CONFLICT);
@@ -148,26 +164,51 @@ public class ModelGatewayService {
         return view(policy(projectId));
     }
 
+    @Transactional(readOnly = true)
     public UsageView usage(long projectId, UUID taskId) {
+        return usage(projectId, taskId, null, null);
+    }
+
+    /** 调用明细按开始时间、调用 ID 升序做键集分页；合计在同一只读事务内计算，与明细同一快照。 */
+    @Transactional(readOnly = true)
+    public UsageView usage(long projectId, UUID taskId, Integer limit, String cursor) {
         access.requireRead(projectId);
+        int size = limit == null ? DEFAULT_CALL_PAGE : limit;
+        if (size < 1 || size > MAX_CALL_PAGE) throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+        KeysetCursor after = KeysetCursor.decode(cursor);
         Integer found = jdbc.query("SELECT 1 FROM project_coding_tasks WHERE project_id=? AND task_id=?",
                 (rs, i) -> 1, projectId, taskId.toString()).stream().findFirst().orElse(null);
         if (found == null) throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
         var lease = latestLease(projectId, taskId.toString());
-        var calls = jdbc.query("""
+        var args = new java.util.ArrayList<Object>(List.of(projectId, taskId.toString()));
+        String page = "";
+        if (after != null) {
+            page = " AND started_at >= ? AND (started_at > ? OR call_id > ?)";
+            args.addAll(List.of(after.at(), after.at(), after.id()));
+        }
+        args.add(size + 1);
+        var keys = new java.util.ArrayList<KeysetCursor>();
+        var rows = jdbc.query("""
                 SELECT call_id,stream,input_tokens,output_tokens,status,error_code,started_at,finished_at
-                FROM project_model_calls WHERE project_id=? AND task_id=? ORDER BY started_at,call_id
-                """, (rs, i) -> new CallView(rs.getString("call_id"), rs.getBoolean("stream"),
-                        rs.getInt("input_tokens"), rs.getInt("output_tokens"), rs.getString("status"),
-                        (Integer) rs.getObject("error_code"), ts(rs, "started_at"), ts(rs, "finished_at")),
-                projectId, taskId.toString());
+                FROM project_model_calls WHERE project_id=? AND task_id=?""" + page + """
+                 ORDER BY started_at,call_id LIMIT ?
+                """, (rs, i) -> {
+                    keys.add(new KeysetCursor(rs.getObject("started_at", java.time.LocalDateTime.class),
+                            rs.getString("call_id")));
+                    return new CallView(rs.getString("call_id"), rs.getBoolean("stream"),
+                            rs.getInt("input_tokens"), rs.getInt("output_tokens"), rs.getString("status"),
+                            (Integer) rs.getObject("error_code"), ts(rs, "started_at"), ts(rs, "finished_at"));
+                }, args.toArray());
+        List<CallView> calls = rows.size() <= size ? rows : rows.subList(0, size);
+        String next = rows.size() <= size ? null : keys.get(size - 1).encode();
+        var cost = ledger.measure(projectId, taskId.toString()).cost();
         if (lease == null) {
             return new UsageView(taskId.toString(), null, "none", null,
-                    new Budget(0, 0, 0, 0, 0, 0), calls);
+                    new Budget(0, 0, 0, 0, 0, 0), calls, cost, next);
         }
         return new UsageView(taskId.toString(), lease.model(), lease.status(), lease.expiresAt(),
                 new Budget(lease.maxInputTokens(), lease.maxOutputTokens(), lease.maxRounds(),
-                        lease.usedInputTokens(), lease.usedOutputTokens(), lease.usedRounds()), calls);
+                        lease.usedInputTokens(), lease.usedOutputTokens(), lease.usedRounds()), calls, cost, next);
     }
 
     /**
@@ -280,12 +321,14 @@ public class ModelGatewayService {
         jdbc.update("""
                 INSERT INTO project_model_leases(lease_id,project_id,task_id,token_hash,predecessor_id,status,model,source_files_json,
                   max_input_tokens,max_output_tokens,max_rounds,used_input_tokens,used_output_tokens,used_rounds,
-                  expires_at,issued_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                  expires_at,issued_at,input_price_per_million,output_price_per_million,price_currency)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """, leaseId, task.projectId(), task.taskId(), sha256(token),
                 current == null ? null : current.leaseId(), "active", policy.model(), writeFiles(policy.sourceFiles()),
                 policy.maxInputTokens(), policy.maxOutputTokens(), policy.maxRounds(),
-                usedIn, usedOut, usedRounds, Timestamp.from(expires), Timestamp.from(now));
+                usedIn, usedOut, usedRounds, Timestamp.from(expires), Timestamp.from(now),
+                // 单价随租约冻结：任务进行中改价只影响之后轮换出的新租约，已发生的调用按当时单价计。
+                policy.pricing().inputPerMillion(), policy.pricing().outputPerMillion(), policy.pricing().currency());
         return new IssuedLease(token, policy.model(), policy.sourceFiles(), expires, current != null);
     }
 
@@ -374,14 +417,19 @@ public class ModelGatewayService {
     Policy policy(long projectId) {
         return jdbc.query("""
                 SELECT project_id,version,request_id,enabled,model,base_url,api_key_ciphertext,allow_insecure_http,
-                       source_files_json,max_input_tokens,max_output_tokens,max_rounds,request_timeout_seconds,lease_ttl_seconds
+                       source_files_json,max_input_tokens,max_output_tokens,max_rounds,request_timeout_seconds,lease_ttl_seconds,
+                       input_price_per_million,output_price_per_million,price_currency
                 FROM project_model_gateways WHERE project_id=?
                 """, (rs, i) -> new Policy(rs.getLong("project_id"), rs.getInt("version"), rs.getString("request_id"),
                         rs.getBoolean("enabled"), rs.getString("model"), rs.getString("base_url"),
                         rs.getString("api_key_ciphertext"), rs.getBoolean("allow_insecure_http"),
                         readFiles(rs.getString("source_files_json")), rs.getInt("max_input_tokens"),
                         rs.getInt("max_output_tokens"), rs.getInt("max_rounds"),
-                        rs.getInt("request_timeout_seconds"), rs.getInt("lease_ttl_seconds")), projectId)
+                        rs.getInt("request_timeout_seconds"), rs.getInt("lease_ttl_seconds"),
+                        rs.getString("price_currency") == null ? Pricing.NONE
+                                : new Pricing(rs.getBigDecimal("input_price_per_million"),
+                                        rs.getBigDecimal("output_price_per_million"), rs.getString("price_currency"))),
+                        projectId)
                 .stream().findFirst().orElse(null);
     }
 
@@ -406,7 +454,7 @@ public class ModelGatewayService {
         return new PolicyView(row.projectId(), row.version(), row.requestId(), row.enabled(), row.model(),
                 row.baseUrl(), mask(plain), row.allowInsecureHttp(), row.sourceFiles(), row.maxInputTokens(),
                 row.maxOutputTokens(), row.maxRounds(), row.requestTimeoutSeconds(), row.leaseTtlSeconds(),
-                instantOf(row.projectId()));
+                row.pricing(), instantOf(row.projectId()));
     }
 
     private Instant instantOf(long projectId) {
@@ -414,7 +462,32 @@ public class ModelGatewayService {
                 (rs, i) -> ts(rs, "updated_at"), projectId).stream().findFirst().orElse(clock.instant());
     }
 
-    private boolean sameWrite(Policy existing, ModelGatewayController.Upsert body, List<String> files) {
+    /** 单价三项必须同时给出或同时省略；只给一部分会让费用无法解释，直接拒绝。 */
+    static Pricing pricing(ModelGatewayController.Upsert body) {
+        boolean in = body.inputPricePerMillion() != null;
+        boolean out = body.outputPricePerMillion() != null;
+        boolean currency = body.priceCurrency() != null;
+        if (!in && !out && !currency) return Pricing.NONE;
+        // 服务层复验格式与精度：控制器注解只在 HTTP 入口生效，DECIMAL(18,6) 遇到更多小数会被 MySQL 静默舍入。
+        if (!(in && out && currency) || !validPrice(body.inputPricePerMillion())
+                || !validPrice(body.outputPricePerMillion()) || !body.priceCurrency().matches("[A-Z]{3}")) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+        }
+        return new Pricing(body.inputPricePerMillion(), body.outputPricePerMillion(), body.priceCurrency());
+    }
+
+    private static boolean validPrice(BigDecimal price) {
+        var normalized = price.stripTrailingZeros();
+        return price.signum() >= 0 && Math.max(normalized.scale(), 0) <= 6
+                && normalized.precision() - normalized.scale() <= 12;
+    }
+
+    private static boolean samePrice(BigDecimal a, BigDecimal b) {
+        return a == null ? b == null : b != null && a.compareTo(b) == 0;
+    }
+
+    private boolean sameWrite(Policy existing, ModelGatewayController.Upsert body, List<String> files,
+            Pricing pricing) {
         boolean enabled = body.enabled() == null || body.enabled();
         boolean keySame = body.apiKey() == null || body.apiKey().isBlank()
                 || cipher.decryptForProject(existing.projectId(), existing.apiKeyCiphertext()).equals(body.apiKey().trim());
@@ -426,7 +499,10 @@ public class ModelGatewayService {
                 && existing.maxOutputTokens() == body.maxOutputTokens()
                 && existing.maxRounds() == body.maxRounds()
                 && existing.requestTimeoutSeconds() == body.requestTimeoutSeconds()
-                && existing.leaseTtlSeconds() == body.leaseTtlSeconds();
+                && existing.leaseTtlSeconds() == body.leaseTtlSeconds()
+                && samePrice(existing.pricing().inputPerMillion(), pricing.inputPerMillion())
+                && samePrice(existing.pricing().outputPerMillion(), pricing.outputPerMillion())
+                && java.util.Objects.equals(existing.pricing().currency(), pricing.currency());
     }
 
     List<String> normalizeFiles(List<String> source) {

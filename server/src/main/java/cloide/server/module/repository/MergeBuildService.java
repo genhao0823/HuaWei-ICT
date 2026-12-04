@@ -16,6 +16,7 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.DataClassRowMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -47,6 +48,13 @@ public class MergeBuildService {
     private final RepositoryService repositories;
     private final ObjectProvider<ProjectRunService> runs;
     private final Clock clock;
+    private ObjectProvider<MergeRunReconciler> reconciler;
+
+    /** 可选接入对账器：未装配（如切片测试）时，无 ready 快照仍按仓库名 + 合并 SHA 直接派发，与 A4 原行为一致。 */
+    @Autowired
+    public void attachReconciler(ObjectProvider<MergeRunReconciler> reconciler) {
+        this.reconciler = reconciler;
+    }
 
     @Transactional
     public Policy upsert(long projectId, long remoteId, UUID requestId, long expectedVersion, boolean enabled,
@@ -104,7 +112,7 @@ public class MergeBuildService {
 
     Optional<Policy> latest(long projectId, long remoteId) {
         return jdbc.query("""
-                SELECT CAST(id AS CHAR) AS id, project_id, remote_id, policy_version, CAST(enabled AS INT) AS enabled, target_ref, server_id,
+                SELECT CAST(id AS CHAR) AS id, project_id, remote_id, policy_version, (CASE WHEN enabled=1 THEN 1 ELSE 0 END) AS enabled, target_ref, server_id,
                        service, executor_id, authorized_by, request_id, CAST(created_at AS CHAR) AS created_at
                 FROM project_merge_build_policies
                 WHERE project_id=? AND remote_id=?
@@ -188,7 +196,7 @@ public class MergeBuildService {
             return;
         }
         if (mergeSha != null && "queued".equals(status)) {
-            dispatch(id, projectId, remoteId, current, mergeSha);
+            dispatch(id, projectId, remoteId, current, mergeSha, true);
         }
     }
 
@@ -208,7 +216,7 @@ public class MergeBuildService {
                     WHERE id=? AND merge_sha IS NULL AND status IN ('awaiting_confirmation','queued')
                     """, mergeSha, now(), row.id());
             if (updated == 1) {
-                dispatch(row.id(), projectId, remoteId, current, mergeSha);
+                dispatch(row.id(), projectId, remoteId, current, mergeSha, true);
             }
         }
     }
@@ -267,7 +275,8 @@ public class MergeBuildService {
                 """, at);
     }
 
-    private void dispatch(String runId, long projectId, long remoteId, Policy policy, String mergeSha) {
+    private void dispatch(String runId, long projectId, long remoteId, Policy policy, String mergeSha,
+            boolean allowSync) {
         ProjectRunService jobs = runs.getIfAvailable();
         if (jobs == null) {
             return;
@@ -282,6 +291,18 @@ public class MergeBuildService {
             return;
         }
         String snapshot = findReadySnapshot(projectId, policy.serverId(), remoteId, mergeSha);
+        MergeRunReconciler planner = reconciler == null ? null : reconciler.getIfAvailable();
+        if (snapshot == null && allowSync && planner != null
+                && planner.wantsSync(projectId, policy.serverId(), remoteId, policy.targetRef())) {
+            // 节点还没有该提交的 ready 快照且支持 A2 同步：先登记同步，就绪后由对账器派发，作业即可引用快照。
+            // 这里不访问 GitHub（仍在 webhook 事务内），快照解析与同步登记交给对账器在事务外完成。
+            jdbc.update("""
+                    UPDATE project_merge_runs SET status='syncing', sync_id=NULL, last_error=NULL, next_attempt_at=NULL,
+                      confirm_attempts=0, updated_at=?
+                    WHERE id=? AND job_id IS NULL AND status='queued'
+                    """, now(), runId);
+            return;
+        }
         // 作业幂等键与合并运行绑定，重复 delivery 不会再插入第二份作业。
         UUID request = UUID.nameUUIDFromBytes(("merge-run:" + runId).getBytes(StandardCharsets.UTF_8));
         try {
@@ -298,6 +319,89 @@ public class MergeBuildService {
             jdbc.update("UPDATE project_merge_runs SET last_error=?, status='paused', updated_at=? WHERE id=? AND job_id IS NULL",
                     clip(e.getErrorCode().name().toLowerCase(java.util.Locale.ROOT)), now(), runId);
         }
+    }
+
+    /** 对账器用：按合并运行自身记录的策略字段重建派发所需的策略视图。 */
+    private static Policy policyOf(MergeRun row) {
+        return new Policy(String.valueOf(row.policyId()), row.projectId(), row.remoteId(), row.policyVersion(), 1,
+                row.targetRef(), row.serverId(), row.service(), row.executorId(), 0L, null, null);
+    }
+
+    private Optional<MergeRun> lockRun(String runId) {
+        return jdbc.query("""
+                SELECT id,project_id,remote_id,binding_generation,pull_number,merge_sha,policy_id,policy_version,
+                       target_ref,server_id,service,executor_id,status,delivery_id,job_id,snapshot_id,last_error,
+                       CAST(created_at AS CHAR) AS created_at, CAST(updated_at AS CHAR) AS updated_at
+                FROM project_merge_runs WHERE id=? FOR UPDATE
+                """, RUN, runId).stream().findFirst();
+    }
+
+    /**
+     * 对账器向 GitHub 查到合并 SHA 后的确认。与 webhook 补确认同一路径；策略已停用或换了版本则暂停，
+     * 与 webhook 在策略停用后忽略投递的口径一致。返回 true 表示本次推进了状态。
+     */
+    @Transactional
+    public boolean confirmFromGitHub(String runId, String mergeSha) {
+        if (mergeSha == null || !COMMIT.matcher(mergeSha).matches()) {
+            return false;
+        }
+        var row = lockRun(runId).orElse(null);
+        if (row == null || !"awaiting_confirmation".equals(row.status()) || row.mergeSha() != null) {
+            return false;
+        }
+        String stale = staleReason(row);
+        if (stale != null) {
+            pause(runId, stale);
+            return true;
+        }
+        reconcileExisting(row, row.projectId(), row.remoteId(), policyOf(row), mergeSha);
+        return true;
+    }
+
+    /**
+     * 对账器推进前在行锁内复核：策略已停用或换了版本 → policy_changed；绑定已解绑或换了代次 → binding_inactive。
+     * 与 webhook 在策略停用后忽略投递、解绑后不再派发的口径一致。
+     */
+    private String staleReason(MergeRun row) {
+        var latest = latest(row.projectId(), row.remoteId()).orElse(null);
+        if (latest == null || latest.enabled() != 1 || latest.policyVersion() != row.policyVersion()) {
+            return "policy_changed";
+        }
+        var generations = jdbc.queryForList("""
+                SELECT generation FROM project_repository_bindings WHERE project_id=? AND remote_id=? AND active=1
+                """, Long.class, row.projectId(), row.remoteId());
+        return generations.size() == 1 && generations.getFirst() == row.bindingGeneration() ? null : "binding_inactive";
+    }
+
+    /**
+     * 对账器派发：syncing 的同步已就绪（或已放弃同步回退为仓库名派发），以及 queued 但没派出作业的运行
+     * （例如作业服务当时不可用）。作业幂等键与合并运行绑定，重复调用不会产生第二份作业。
+     */
+    @Transactional
+    public boolean dispatchPending(String runId, boolean allowSync, String note) {
+        var row = lockRun(runId).orElse(null);
+        if (row == null || row.jobId() != null || row.mergeSha() == null
+                || !("queued".equals(row.status()) || "syncing".equals(row.status()))) {
+            return false;
+        }
+        String stale = staleReason(row);
+        if (stale != null) {
+            pause(runId, stale);
+            return true;
+        }
+        if ("syncing".equals(row.status())) {
+            jdbc.update("UPDATE project_merge_runs SET status='queued', last_error=?, updated_at=? WHERE id=?",
+                    note, now(), runId);
+        }
+        dispatch(runId, row.projectId(), row.remoteId(), policyOf(row), row.mergeSha(), allowSync);
+        return true;
+    }
+
+    void pause(String runId, String reason) {
+        jdbc.update("""
+                UPDATE project_merge_runs SET status='paused', last_error=?, updated_at=?
+                WHERE id=? AND status IN ('awaiting_confirmation','queued','syncing') AND job_id IS NULL
+                """, clip(reason), now(), runId);
     }
 
     private String findReadySnapshot(long projectId, long serverId, long remoteId, String commitSha) {
@@ -325,7 +429,7 @@ public class MergeBuildService {
 
     private Optional<Policy> findByRequest(long projectId, long actor, String requestId) {
         return jdbc.query("""
-                SELECT CAST(id AS CHAR) AS id, project_id, remote_id, policy_version, CAST(enabled AS INT) AS enabled, target_ref, server_id,
+                SELECT CAST(id AS CHAR) AS id, project_id, remote_id, policy_version, (CASE WHEN enabled=1 THEN 1 ELSE 0 END) AS enabled, target_ref, server_id,
                        service, executor_id, authorized_by, request_id, CAST(created_at AS CHAR) AS created_at
                 FROM project_merge_build_policies
                 WHERE project_id=? AND authorized_by=? AND request_id=?

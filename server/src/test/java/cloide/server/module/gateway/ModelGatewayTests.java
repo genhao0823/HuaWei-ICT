@@ -67,14 +67,15 @@ class ModelGatewayTests {
         new ResourceDatabasePopulator(
                 new ClassPathResource("db/migration/V43__project_coding_tasks.sql"),
                 new ClassPathResource("db/migration/V55__coding_snapshot_baselines.sql"),
-                new ClassPathResource("db/migration/V61__project_model_gateway.sql")).execute(db);
+                new ClassPathResource("db/migration/V61__project_model_gateway.sql"),
+                new ClassPathResource("db/migration/V62__model_gateway_pricing.sql")).execute(db);
         jdbc = new JdbcTemplate(db);
         tx = new TransactionTemplate(new DataSourceTransactionManager(db));
         SecretKey key = new SecretKeySpec("0123456789abcdef0123456789abcdef".getBytes(StandardCharsets.UTF_8), "AES");
         var cipher = new CredentialCipher(key);
         var egress = mock(AiEgressPolicy.class);
         when(egress.check(any())).thenReturn(new AiEgressPolicy.Verdict(true, null));
-        gateways = new ModelGatewayService(jdbc, access, json, clock, cipher, egress, "");
+        gateways = new ModelGatewayService(jdbc, access, json, clock, cipher, egress, new ModelUsageLedger(jdbc), "");
         proxy = new ModelProxyService(gateways, access, json);
         coding = new CodingService(jdbc, access, json, clock,
                 new SourceBaselineService(jdbc, access, new SourceSyncStore(jdbc)), provider(gateways));
@@ -196,7 +197,7 @@ class ModelGatewayTests {
     void budgetExhaustionBlocksTheNextCallAndADifferentModelIsForbidden() throws Exception {
         var tight = new ModelGatewayController.Upsert(UUID.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1"),
                 null, true, "enterprise-a", upstreamUrl, "secret-key", true, List.of("src/A.java"),
-                11, 5, 1, 15, 900);
+                11, 5, 1, 15, 900, null, null, null);
         commit(() -> gateways.upsert(PROJECT_A, tight));
         var started = startTask(PROJECT_A, "budget");
         String token = (String) started.get("modelToken");
@@ -223,6 +224,121 @@ class ModelGatewayTests {
         assertTrue(usage.calls().get(0).stream());
         assertEquals(8, usage.budget().usedInputTokens());
         assertEquals(3, usage.budget().usedOutputTokens());
+    }
+
+    @Test
+    void pricingMustBeCompleteAndIsPartOfTheIdempotentWrite() {
+        var partial = new ModelGatewayController.Upsert(uuid("p"), null, true, "enterprise-a", upstreamUrl, "secret-key",
+                true, List.of("src/A.java"), 1000, 1000, 12, 15, 900, new java.math.BigDecimal("2"), null, "CNY");
+        assertCode(ErrorCode.INVALID_REQUEST_PARAMETER, () -> commit(() -> gateways.upsert(PROJECT_A, partial)));
+        var first = commit(() -> gateways.upsert(PROJECT_A, priced("p1", null, "2.0", "8", "CNY")));
+        assertEquals(0, new java.math.BigDecimal("2").compareTo(first.pricing().inputPerMillion()));
+        assertEquals("CNY", first.pricing().currency());
+        // 2.0 与 2 数值相同，视为同一次写入的重放。
+        assertEquals(1, commit(() -> gateways.upsert(PROJECT_A, priced("p1", null, "2", "8.000", "CNY"))).version());
+        assertCode(ErrorCode.MODEL_GATEWAY_CONFLICT,
+                () -> commit(() -> gateways.upsert(PROJECT_A, priced("p1", null, "3", "8", "CNY"))));
+        // 单价相同、仅币种不同也是参数变化。
+        assertCode(ErrorCode.MODEL_GATEWAY_CONFLICT,
+                () -> commit(() -> gateways.upsert(PROJECT_A, priced("p1", null, "2", "8", "USD"))));
+        // 服务层复验：绕过控制器注解时，负价、超过 6 位小数、超过 12 位整数、小写币种都拒绝。
+        for (var bad : List.of(priced("b1", 1, "-1", "8", "CNY"), priced("b2", 1, "2.0000001", "8", "CNY"),
+                priced("b3", 1, "1234567890123", "8", "CNY"), priced("b4", 1, "2", "8", "cny"))) {
+            assertCode(ErrorCode.INVALID_REQUEST_PARAMETER, () -> commit(() -> gateways.upsert(PROJECT_A, bad)));
+        }
+        var unpriced = commit(() -> gateways.upsert(PROJECT_A, policy("p2", 1, "enterprise-a", List.of("src/A.java"))));
+        assertNull(unpriced.pricing().currency());
+    }
+
+    @Test
+    void usageCostUsesThePriceFrozenOnEachLease() {
+        commit(() -> gateways.upsert(PROJECT_A, priced("c1", null, "2", "8", "CNY")));
+        var started = startTask(PROJECT_A, "cost");
+        String taskId = (String) started.get("taskId");
+        streamMode = false;
+        assertEquals(200, complete((String) started.get("modelToken"), "enterprise-a", false).getStatus());
+        var usage = gateways.usage(PROJECT_A, UUID.fromString(taskId));
+        // 11×2 + 5×8 = 62 / 1e6
+        assertEquals("priced", usage.cost().status());
+        assertEquals(0, new java.math.BigDecimal("0.000062").compareTo(usage.cost().amount()));
+        assertEquals("CNY", usage.cost().currency());
+
+        // 改价后强制重派发（start 重放）换出新租约：之前的调用仍按旧价，之后按新价。
+        commit(() -> gateways.upsert(PROJECT_A, priced("c2", 1, "4", "8", "CNY")));
+        jdbc.update("UPDATE project_coding_tasks SET status='queued' WHERE task_id=?", taskId);
+        var restarted = commit(() -> coding.poll(NODE, new CodingNodeController.Poll(UUID.randomUUID(), PROJECT_A,
+                "orders", null)));
+        assertEquals(200, complete((String) restarted.get("modelToken"), "enterprise-a", false).getStatus());
+        var after = gateways.usage(PROJECT_A, UUID.fromString(taskId));
+        // 62 + (11×4 + 5×8 = 84) = 146 / 1e6
+        assertEquals(0, new java.math.BigDecimal("0.000146").compareTo(after.cost().amount()));
+
+        // 再改成美元：同一任务两种币种不相加。
+        commit(() -> gateways.upsert(PROJECT_A, priced("c3", 2, "1", "1", "USD")));
+        jdbc.update("UPDATE project_coding_tasks SET status='queued' WHERE task_id=?", taskId);
+        var usd = commit(() -> coding.poll(NODE, new CodingNodeController.Poll(UUID.randomUUID(), PROJECT_A,
+                "orders", null)));
+        assertEquals(200, complete((String) usd.get("modelToken"), "enterprise-a", false).getStatus());
+        var mixed = gateways.usage(PROJECT_A, UUID.fromString(taskId));
+        assertEquals("mixed_currency", mixed.cost().status());
+        assertNull(mixed.cost().amount());
+    }
+
+    @Test
+    void usageWithoutPricingReportsTokensButNoAmount() {
+        commit(() -> gateways.upsert(PROJECT_A, policy("u", null, "enterprise-a", List.of("src/A.java"))));
+        var started = startTask(PROJECT_A, "unpriced");
+        String taskId = (String) started.get("taskId");
+        assertEquals("none", gateways.usage(PROJECT_A, UUID.fromString(taskId)).cost().status());
+        streamMode = false;
+        assertEquals(200, complete((String) started.get("modelToken"), "enterprise-a", false).getStatus());
+        var usage = gateways.usage(PROJECT_A, UUID.fromString(taskId));
+        assertEquals("unpriced", usage.cost().status());
+        assertNull(usage.cost().amount());
+        assertEquals(11, usage.budget().usedInputTokens());
+    }
+
+    @Test
+    void usageCallsArePagedButTotalsCoverTheWholeTask() {
+        commit(() -> gateways.upsert(PROJECT_A, priced("pg", null, "1000000", "0", "CNY")));
+        String taskId = insertTask(PROJECT_A, "paged", "running");
+        String leaseId = UUID.randomUUID().toString();
+        jdbc.update("""
+                INSERT INTO project_model_leases(lease_id,project_id,task_id,token_hash,status,model,source_files_json,
+                  max_input_tokens,max_output_tokens,max_rounds,expires_at,issued_at,
+                  input_price_per_million,output_price_per_million,price_currency)
+                VALUES (?,?,?,?,'active','enterprise-a','["src/A.java"]',1000,1000,12,
+                  TIMESTAMP '2026-12-01 15:00:00',TIMESTAMP '2026-12-01 14:00:00',1000000,0,'CNY')
+                """, leaseId, PROJECT_A, taskId, "f".repeat(64));
+        // 5 次调用，后 3 次同一秒开始：同秒按 call_id 升序。
+        String[] ids = {"00000000-0000-4000-8000-00000000000a", "00000000-0000-4000-8000-00000000000b",
+                "00000000-0000-4000-8000-00000000000c", "00000000-0000-4000-8000-00000000000d",
+                "00000000-0000-4000-8000-00000000000e"};
+        String[] at = {"2026-12-01 14:00:01", "2026-12-01 14:00:02", "2026-12-01 14:00:03", "2026-12-01 14:00:03",
+                "2026-12-01 14:00:03"};
+        for (int i = 0; i < ids.length; i++) {
+            jdbc.update("""
+                    INSERT INTO project_model_calls(call_id,lease_id,project_id,task_id,model,stream,input_tokens,
+                      output_tokens,status,started_at,finished_at)
+                    VALUES (?,?,?,?,'enterprise-a',FALSE,1,0,'succeeded',?,?)
+                    """, ids[i], leaseId, PROJECT_A, taskId, java.sql.Timestamp.valueOf(at[i]),
+                    java.sql.Timestamp.valueOf(at[i]));
+        }
+        login(DEV);
+        var first = gateways.usage(PROJECT_A, UUID.fromString(taskId), 2, null);
+        assertEquals(List.of(ids[0], ids[1]), first.calls().stream().map(ModelGatewayService.CallView::callId).toList());
+        // 合计不随分页变化：5 个输入 token × 1,000,000/百万 = 5 元。
+        assertEquals(0, new java.math.BigDecimal("5").compareTo(first.cost().amount()));
+        var second = gateways.usage(PROJECT_A, UUID.fromString(taskId), 2, first.nextCursor());
+        assertEquals(List.of(ids[2], ids[3]), second.calls().stream().map(ModelGatewayService.CallView::callId).toList());
+        var last = gateways.usage(PROJECT_A, UUID.fromString(taskId), 2, second.nextCursor());
+        assertEquals(List.of(ids[4]), last.calls().stream().map(ModelGatewayService.CallView::callId).toList());
+        assertNull(last.nextCursor());
+        assertEquals(5, gateways.usage(PROJECT_A, UUID.fromString(taskId)).calls().size());
+        assertCode(ErrorCode.INVALID_REQUEST_PARAMETER,
+                () -> gateways.usage(PROJECT_A, UUID.fromString(taskId), ModelGatewayService.MAX_CALL_PAGE + 1, null));
+        assertCode(ErrorCode.INVALID_REQUEST_PARAMETER,
+                () -> gateways.usage(PROJECT_A, UUID.fromString(taskId), 2, "x"));
     }
 
     @Test
@@ -255,12 +371,19 @@ class ModelGatewayTests {
 
     private ModelGatewayController.Upsert policy(String request, Integer version, String model, List<String> files) {
         return new ModelGatewayController.Upsert(uuid(request), version, true, model, upstreamUrl, "secret-key",
-                true, files, 1000, 1000, 12, 15, 900);
+                true, files, 1000, 1000, 12, 15, 900, null, null, null);
+    }
+
+    private ModelGatewayController.Upsert priced(String request, Integer version, String in, String out,
+            String currency) {
+        return new ModelGatewayController.Upsert(uuid(request), version, true, "enterprise-a", upstreamUrl, "secret-key",
+                true, List.of("src/A.java"), 1000, 1000, 12, 15, 900, new java.math.BigDecimal(in),
+                new java.math.BigDecimal(out), currency);
     }
 
     private ModelGatewayController.Upsert tightLease(String request) {
         return new ModelGatewayController.Upsert(uuid(request), null, true, "enterprise-a", upstreamUrl, "secret-key",
-                true, List.of("src/A.java"), 1000, 1000, 12, 15, 60);
+                true, List.of("src/A.java"), 1000, 1000, 12, 15, 60, null, null, null);
     }
 
     private UUID uuid(String seed) {
