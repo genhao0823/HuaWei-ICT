@@ -20,6 +20,7 @@ import cloide.server.module.coding.CodingService;
 import cloide.server.module.job.ProjectRunService;
 import cloide.server.module.job.RunRequest;
 import cloide.server.module.job.ProjectRunTestSupport;
+import cloide.server.module.gateway.ModelUsageLedger;
 import cloide.server.module.project.service.ProjectAccess;
 import cloide.server.module.release.ArtifactFiles;
 import cloide.server.module.release.ArtifactService;
@@ -88,7 +89,8 @@ class ProjectPermissionMatrixTests {
                 "https://console.example.test", KEY, false, baselines);
         coding = new CodingService(fx.jdbc, access, new ObjectMapper(), clock, baselines, null);
         repositories = new RepositoryService(fx.jdbc, access, mock(GitHubApp.class), null, null, new ObjectMapper(), tx);
-        acceptance = new AcceptanceService(fx.jdbc, access, new ObjectMapper(), clock);
+        acceptance = new AcceptanceService(fx.jdbc, access, new ObjectMapper(), clock,
+                new ModelUsageLedger(fx.jdbc));
         login(ADMIN);
         workspaceId = workspaces.register(A, NODE_A, DEVELOPER, "dev-ide", "dev-ide", false, null).id();
         login(DEVELOPER);

@@ -2,8 +2,8 @@
   "openapi": "3.0.3",
   "info": {
     "title": "编码模型统一出口",
-    "version": "0.1.0",
-    "description": "B1 项目级编码模型网关：配置上游 OpenAI 兼容端点与密文密钥，向编码任务签发短时租约，并由中控代理 Chat Completions（含流式）。用量账本只记录模型、token 与状态，不保存提示词或输出正文。项目策略与用量接口使用 camelCase 与统一 ApiResponse 信封；代理出口遵循 OpenAI Chat Completions 字段。"
+    "version": "0.2.0",
+    "description": "B1 项目级编码模型网关：配置上游 OpenAI 兼容端点与密文密钥，向编码任务签发短时租约，并由中控代理 Chat Completions（含流式）。用量账本只记录模型、token 与状态，不保存提示词或输出正文。项目策略与用量接口使用 camelCase 与统一 ApiResponse 信封；代理出口遵循 OpenAI Chat Completions 字段。V62 起项目策略可配置按量单价，任务用量返回按租约冻结单价计算的费用。"
   },
   "paths": {
     "/api/projects/{projectId}/model-gateway": {
@@ -284,7 +284,8 @@
           "maxOutputTokens",
           "maxRounds",
           "requestTimeoutSeconds",
-          "leaseTtlSeconds"
+          "leaseTtlSeconds",
+          "pricing"
         ],
         "properties": {
           "projectId": {
@@ -343,6 +344,9 @@
           "updatedAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "pricing": {
+            "$ref": "#/components/schemas/Pricing"
           }
         }
       },
@@ -423,6 +427,24 @@
             "type": "integer",
             "minimum": 60,
             "maximum": 3600
+          },
+          "inputPricePerMillion": {
+            "type": "number",
+            "nullable": true,
+            "minimum": 0,
+            "description": "每百万输入 token 单价，最多 12 位整数、6 位小数；与 outputPricePerMillion、priceCurrency 同时给出或同时省略，否则 40002（INVALID_REQUEST_PARAMETER）"
+          },
+          "outputPricePerMillion": {
+            "type": "number",
+            "nullable": true,
+            "minimum": 0,
+            "description": "每百万输出 token 单价"
+          },
+          "priceCurrency": {
+            "type": "string",
+            "nullable": true,
+            "pattern": "^[A-Z]{3}$",
+            "description": "ISO 4217 币种"
           }
         }
       },
@@ -431,7 +453,8 @@
         "required": [
           "taskId",
           "budget",
-          "calls"
+          "calls",
+          "cost"
         ],
         "properties": {
           "taskId": {
@@ -458,6 +481,9 @@
             "items": {
               "$ref": "#/components/schemas/Call"
             }
+          },
+          "cost": {
+            "$ref": "#/components/schemas/UsageCost"
           }
         }
       },
@@ -552,6 +578,56 @@
           },
           "stream_options": {
             "type": "object"
+          }
+        }
+      },
+      "Pricing": {
+        "type": "object",
+        "description": "按量单价（每百万 token）。三项同时为空表示未定价；单价非负、至多 12 位整数和 6 位小数，币种为三位大写 ISO 4217（服务层与数据库 CHECK 均复验）。租约签发时冻结当时单价，改价只影响之后签发或轮换出的租约。",
+        "properties": {
+          "inputPerMillion": {
+            "type": "number",
+            "nullable": true,
+            "minimum": 0
+          },
+          "outputPerMillion": {
+            "type": "number",
+            "nullable": true,
+            "minimum": 0
+          },
+          "currency": {
+            "type": "string",
+            "nullable": true,
+            "pattern": "^[A-Z]{3}$",
+            "description": "ISO 4217"
+          }
+        }
+      },
+      "UsageCost": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "description": "按租约冻结单价计算的实测费用；只有全部计量 token 都有单价且币种唯一时才给出金额，不估算。",
+        "properties": {
+          "amount": {
+            "type": "number",
+            "nullable": true,
+            "description": "保留 6 位小数，HALF_UP"
+          },
+          "currency": {
+            "type": "string",
+            "nullable": true
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "priced",
+              "unpriced",
+              "mixed_currency",
+              "none"
+            ],
+            "description": "priced 已计价；unpriced 有 token 落在未定价租约；mixed_currency 币种不一；none 无计量 token"
           }
         }
       }

@@ -2,8 +2,8 @@
   "openapi": "3.0.3",
   "info": {
     "title": "项目需求企业签收 API",
-    "version": "1.0.0",
-    "description": "A5：以 A4 合并运行为锚点登记一次需求验收。中控汇总入口来源（模板新建/导入）、PR、编码任务与人工审批、合并 SHA、测试作业、制品与各环境发布；模型、用量、费用为申报值。签收时冻结证据并记录 SHA-256，之后不可改。"
+    "version": "1.1.0",
+    "description": "A5：以 A4 合并运行为锚点登记一次需求验收。中控汇总入口来源（模板新建/导入）、PR、编码任务与人工审批、合并 SHA、测试作业、制品与各环境发布；模型、用量、费用为申报值。签收时冻结证据并记录 SHA-256，之后不可改。V62 起证据附带 B1 网关实测用量与按冻结单价计算的费用（measuredUsage），并与申报值比对。"
   },
   "security": [
     {
@@ -634,6 +634,9 @@
               "$ref": "#/components/schemas/ReleaseEvidence"
             }
           },
+          "measuredUsage": {
+            "$ref": "#/components/schemas/MeasuredUsage"
+          },
           "gaps": {
             "type": "array",
             "items": {
@@ -649,10 +652,12 @@
                 "test_release_missing",
                 "prod_release_missing",
                 "declared_model_missing",
-                "declared_cost_missing"
+                "declared_cost_missing",
+                "measured_cost_unpriced",
+                "declared_usage_mismatch"
               ]
             },
-            "description": "前五项阻塞签为 accepted"
+            "description": "前五项阻塞签为 accepted。declared_model_missing / declared_cost_missing 在网关实测已覆盖模型或已计价费用时不再出现；measured_cost_unpriced（实测 token 无单价或币种不一）与 declared_usage_mismatch（申报的模型、token 或同币种费用与实测不符）只提示、不阻塞。"
           }
         }
       },
@@ -769,6 +774,82 @@
           "createdAt": {
             "type": "string",
             "description": "UTC，无时区后缀"
+          }
+        }
+      },
+      "MeasuredUsage": {
+        "type": "object",
+        "nullable": true,
+        "description": "B1 网关调用账本的实测值，与任务用量接口同一口径（同一只读事务内汇总）。无编码任务或未经网关调用时为 source=none 的完整对象；只有 V62 之前冻结的证据无此字段（为 null）。费用与申报比较时，先把 6 位小数实测金额 HALF_UP 到申报精度 4 位。",
+        "required": [
+          "source",
+          "models",
+          "inputTokens",
+          "outputTokens",
+          "calls",
+          "billedRounds",
+          "cost"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "model_gateway",
+              "none"
+            ],
+            "description": "none 表示该任务未经中控网关调用模型（节点本地凭据），只能依赖申报值"
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "inputTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "outputTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "calls": {
+            "type": "integer"
+          },
+          "billedRounds": {
+            "type": "integer",
+            "description": "计入轮次预算的调用数（succeeded/budget_exhausted）"
+          },
+          "cost": {
+            "$ref": "#/components/schemas/MeasuredCost"
+          }
+        }
+      },
+      "MeasuredCost": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "description": "与 openapi-gateway.json 的 UsageCost 同构；按租约冻结单价计算的实测费用；只有全部计量 token 都有单价且币种唯一时才给出金额，不估算。",
+        "properties": {
+          "amount": {
+            "type": "number",
+            "nullable": true,
+            "description": "保留 6 位小数，HALF_UP"
+          },
+          "currency": {
+            "type": "string",
+            "nullable": true
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "priced",
+              "unpriced",
+              "mixed_currency",
+              "none"
+            ],
+            "description": "priced 已计价；unpriced 有 token 落在未定价租约；mixed_currency 币种不一；none 无计量 token"
           }
         }
       }
