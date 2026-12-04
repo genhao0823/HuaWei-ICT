@@ -43,7 +43,7 @@ public class SourceSyncService {
 
     private static final String OPERATION = "source-sync";
     private static final int MAX_ATTEMPTS = 5;
-    private static final Duration DEADLINE = Duration.ofHours(2);
+    static final Duration DEADLINE = Duration.ofHours(2);
     private static final Duration GRANT_TTL = Duration.ofMinutes(30);
     private final SourceSyncStore store;
     private final SourceIdentityService identity;

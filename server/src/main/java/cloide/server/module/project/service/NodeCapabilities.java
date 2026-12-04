@@ -52,6 +52,11 @@ public class NodeCapabilities {
     /** 目标节点是否声明了指定动作能力（如 source.sync.v1）；未上报能力的节点按不支持处理。 */
     public boolean supportsAction(long project, long server, String action) {
         access.requireRead(project);
+        return nodeSupports(project, server, action);
+    }
+
+    /** 系统路径（webhook、定时对账）用：没有登录会话，调用方已按项目归属定位节点，不再做成员读权限检查。 */
+    public boolean nodeSupports(long project, long server, String action) {
         String encoded = db.query("""
                 SELECT c.details_json FROM project_nodes n JOIN servers s ON s.id=n.server_id AND s.deleted=0
                 LEFT JOIN node_job_capabilities c ON c.server_id=n.server_id

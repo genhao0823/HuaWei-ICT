@@ -67,6 +67,7 @@
 | V60 | project_acceptance_records | 需求级企业签收：以合并运行为锚点，签收时冻结证据 JSON 与 SHA-256，之后不可改 |
 | V61 | project_model_gateways / leases / calls | B1 项目编码模型网关、任务租约与调用账本。API Key 仅存项目维度密文 |
 | V62 | project_model_gateways / project_model_leases（加列） | 每百万 token 输入/输出单价与币种；租约签发时冻结，费用按租约冻结单价汇总 |
+| V63 | project_merge_runs（加列与索引） | 中控对账：确认 SHA/准备同步的尝试次数、下次对账时间、自动登记的 A2 同步；`(status, next_attempt_at)` 索引；状态新增 `syncing` |
 
 ## 3. 关键约束与幂等
 
