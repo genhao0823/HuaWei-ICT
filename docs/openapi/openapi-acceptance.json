@@ -533,7 +533,8 @@
             "format": "uuid"
           },
           "status": {
-            "type": "string"
+            "type": "string",
+            "description": "合并运行状态：awaiting_confirmation（中控按退避向 GitHub 确认合并 SHA）、syncing（目标节点无 ready 快照，自动 A2 同步中）、queued、dispatched、succeeded、failed、paused、cancelled。"
           },
           "mergeSha": {
             "type": "string",
