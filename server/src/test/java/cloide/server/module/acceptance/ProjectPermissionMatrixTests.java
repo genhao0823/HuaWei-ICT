@@ -16,6 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.mock;
 
 import cloide.server.common.BusinessException;
+import cloide.server.config.AppProperties;
 import cloide.server.module.coding.CodingService;
 import cloide.server.module.job.ProjectRunService;
 import cloide.server.module.job.RunRequest;
@@ -80,7 +81,8 @@ class ProjectPermissionMatrixTests {
         var tx = new TransactionTemplate(new DataSourceTransactionManager(fx.db));
         runs = ProjectRunTestSupport.service(fx.jdbc, access, baselines, clock);
         artifacts = new ArtifactService(fx.jdbc, access, runs, new ArtifactFiles(storage.toString(), 100), clock);
-        releases = new ReleaseService(fx.jdbc, access, artifacts, clock);
+        // ReleaseService 读取 applying 超时扫描时限；这里不触发扫描，用默认配置即可。
+        releases = new ReleaseService(fx.jdbc, access, artifacts, clock, new AppProperties());
         var factory = new DefaultListableBeanFactory();
         factory.registerSingleton("mergeBuildService", new MergeBuildService(fx.jdbc, access,
                 mock(RepositoryService.class), factory.getBeanProvider(ProjectRunService.class), clock));
