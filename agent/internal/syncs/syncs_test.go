@@ -52,7 +52,10 @@ func TestAcceptRunsExecutorAndReplaysSameResult(t *testing.T) {
 	})
 	defer m.Close()
 	m.Start()
-	if err := m.Accept(envelope(strings.Repeat("a", 40), strings.Repeat("d", 64))); err != nil {
+	// 重放必须复用同一个 Request：envelope() 每次都用 time.Now() 生成秒级 Deadline，
+	// 两次调用只要跨过一个整秒，账本就会把重放判为「inputs 不同」。
+	request := envelope(strings.Repeat("a", 40), strings.Repeat("d", 64))
+	if err := m.Accept(request); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -64,7 +67,7 @@ func TestAcceptRunsExecutorAndReplaysSameResult(t *testing.T) {
 		t.Fatal("result not delivered")
 	}
 	// 同信封重放：返回原结果且不再执行。
-	if err := m.Accept(envelope(strings.Repeat("a", 40), strings.Repeat("d", 64))); err != nil {
+	if err := m.Accept(request); err != nil {
 		t.Fatal(err)
 	}
 	select {
