@@ -5,8 +5,14 @@ import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
+import org.springframework.web.bind.MissingRequestCookieException;
+import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
@@ -154,6 +160,53 @@ public class GlobalExceptionHandler {
         LOGGER.warn("No handler for requested path: {}", exception.getMessage());
         return ResponseEntity.status(ErrorCode.RESOURCE_NOT_FOUND.getHttpStatus())
                 .body(ApiResponse.error(ErrorCode.RESOURCE_NOT_FOUND));
+    }
+
+    /**
+     * 缺必填请求头或 Cookie 时映射为参数错误（400/40002），只记录缺失的名称。
+     * 这些是框架级异常，不显式处理会被 Exception 兜底误报 500（后端审计 #16）。
+     *
+     * @param exception 缺请求头或缺 Cookie 异常
+     * @return 统一参数错误响应
+     */
+    @ExceptionHandler({MissingRequestHeaderException.class, MissingRequestCookieException.class})
+    public ResponseEntity<ApiResponse<Void>> handleMissingHeaderOrCookie(Exception exception) {
+        String name = exception instanceof MissingRequestHeaderException header ? header.getHeaderName()
+                : ((MissingRequestCookieException) exception).getCookieName();
+        LOGGER.warn("Required request header or cookie is missing: {}", name);
+        ErrorCode errorCode = ErrorCode.INVALID_REQUEST_PARAMETER;
+        return ResponseEntity.status(errorCode.getHttpStatus()).body(ApiResponse.error(errorCode));
+    }
+
+    /**
+     * 请求方法不支持时映射为 405/40500，并按 RFC 9110 带 Allow 头。
+     *
+     * @param exception 方法不支持异常
+     * @return 统一方法不允许响应（405）
+     */
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMethodNotSupported(HttpRequestMethodNotSupportedException exception) {
+        LOGGER.warn("Request method not supported: {}", exception.getMethod());
+        ErrorCode errorCode = ErrorCode.METHOD_NOT_ALLOWED;
+        ResponseEntity.BodyBuilder builder = ResponseEntity.status(errorCode.getHttpStatus());
+        if (exception.getSupportedHttpMethods() != null) {
+            builder.header(HttpHeaders.ALLOW,
+                    String.join(", ", exception.getSupportedHttpMethods().stream().map(HttpMethod::name).toList()));
+        }
+        return builder.body(ApiResponse.error(errorCode));
+    }
+
+    /**
+     * 请求体媒体类型不支持时映射为 415/41500。
+     *
+     * @param exception 媒体类型不支持异常
+     * @return 统一媒体类型不支持响应（415）
+     */
+    @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMediaTypeNotSupported(HttpMediaTypeNotSupportedException exception) {
+        LOGGER.warn("Request media type not supported: {}", exception.getContentType());
+        ErrorCode errorCode = ErrorCode.UNSUPPORTED_MEDIA_TYPE;
+        return ResponseEntity.status(errorCode.getHttpStatus()).body(ApiResponse.error(errorCode));
     }
 
     /**
