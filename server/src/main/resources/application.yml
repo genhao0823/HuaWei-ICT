@@ -6,6 +6,12 @@ spring:
       - org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration
   profiles:
     active: ${APP_ENV:local}
+  task:
+    scheduling:
+      pool:
+        # 后端审计 #10：不配置时只有 1 个调度线程，一个阻塞的定时任务会拖住其余全部。
+        # 开启 spring.threads.virtual.enabled 后该值不生效，调度器换成无上界的 SimpleAsyncTaskScheduler。
+        size: ${TASK_SCHEDULING_POOL_SIZE:4}
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
     url: jdbc:mysql://${DB_HOST:127.0.0.1}:${DB_PORT:3306}/${DB_NAME:cloide}?useUnicode=true&characterEncoding=UTF-8&serverTimezone=${DB_TIMEZONE:Asia/Shanghai}&useSSL=${DB_USE_SSL:false}&allowPublicKeyRetrieval=true

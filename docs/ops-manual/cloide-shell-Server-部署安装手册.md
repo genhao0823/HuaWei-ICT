@@ -96,6 +96,7 @@ sudo systemctl restart cloide-server
 | `DB_USE_SSL` | 华为云 RDS 建议 `true`；本地 MySQL 无证书时保持 `false` |
 | `JWT_SECRET` / `AES_GCM_KEY` | **必须备份**（丢失 = SSH 凭据密文永久不可解密） |
 | `SERVER_ADDRESS=127.0.0.1` `SERVER_PORT=18080` | 生产仅回环监听，由 Nginx 反代 |
+| `TASK_SCHEDULING_POOL_SIZE` | 定时任务调度线程数，默认 `4`；不要开启 `spring.threads.virtual.enabled`，开启后该值不生效 |
 | `SPRING_RABBITMQ_*` | RabbitMQ 连接（host/port/virtual-host/username/password） |
 | `AGENT_TRUSTED_PROXY_CIDRS` | 反向代理信任列表（生产默认仅本机） |
 | `CORS_ALLOWED_ORIGINS` | 根据企业客户端实际 HTTPS 来源配置，纯 API 调用可留空 |
