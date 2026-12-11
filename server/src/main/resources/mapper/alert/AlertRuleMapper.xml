@@ -43,12 +43,13 @@
         ORDER BY server_id DESC, id ASC
     </select>
     <update id="updateRule">
+        <!-- 通知渠道：不传或传 null 保持原值（后端审计 #14）；传空串表示清除该渠道。 -->
         UPDATE alert_rules
         SET threshold_value = #{thresholdValue}, level = #{level}, enabled = #{enabled},
             confirm_count = COALESCE(#{confirmCount}, confirm_count),
-            notify_email = #{notifyEmail},
-            notify_dingtalk = #{notifyDingtalk},
-            notify_webhook = #{notifyWebhook}
+            notify_email = CASE WHEN #{notifyEmail} IS NULL THEN notify_email ELSE #{notifyEmail} END,
+            notify_dingtalk = CASE WHEN #{notifyDingtalk} IS NULL THEN notify_dingtalk ELSE #{notifyDingtalk} END,
+            notify_webhook = CASE WHEN #{notifyWebhook} IS NULL THEN notify_webhook ELSE #{notifyWebhook} END
         WHERE id = #{id} AND deleted = 0
     </update>
     <update id="softDeleteRule">

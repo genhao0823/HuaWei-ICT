@@ -95,6 +95,36 @@ class AlertRuleMapperMybatisTests {
         }
     }
 
+    /** 后端审计 #14：通知渠道不传（null）时保持原值。 */
+    @Test
+    void updateRuleShouldKeepNotificationChannelsWhenOmitted() {
+        AlertRuleEntity rule = insertRuleWithChannels();
+
+        try (SqlSession session = sqlSessionFactory.openSession(true)) {
+            AlertRuleMapper mapper = session.getMapper(AlertRuleMapper.class);
+            assertEquals(1, mapper.updateRule(rule.getId(), new BigDecimal("90"), "critical", true, null, null, null, null));
+            AlertRuleEntity updatedRule = mapper.selectActiveRuleById(rule.getId());
+            assertEquals("ops@example.com", updatedRule.getNotifyEmail());
+            assertEquals("https://dingtalk.example/hook", updatedRule.getNotifyDingtalk());
+            assertEquals("https://webhook.example/hook", updatedRule.getNotifyWebhook());
+        }
+    }
+
+    /** 后端审计 #14：通知渠道传空串时清除该渠道，其余渠道保持原值。 */
+    @Test
+    void updateRuleShouldClearNotificationChannelGivenEmptyString() {
+        AlertRuleEntity rule = insertRuleWithChannels();
+
+        try (SqlSession session = sqlSessionFactory.openSession(true)) {
+            AlertRuleMapper mapper = session.getMapper(AlertRuleMapper.class);
+            assertEquals(1, mapper.updateRule(rule.getId(), new BigDecimal("90"), "critical", true, null, "", null, null));
+            AlertRuleEntity updatedRule = mapper.selectActiveRuleById(rule.getId());
+            assertEquals("", updatedRule.getNotifyEmail());
+            assertEquals("https://dingtalk.example/hook", updatedRule.getNotifyDingtalk());
+            assertEquals("https://webhook.example/hook", updatedRule.getNotifyWebhook());
+        }
+    }
+
     /** DELETE 使用软删除语义，规则不再出现在未删除查询结果中。 */
     @Test
     void softDeleteRuleShouldHideRow() {
@@ -138,6 +168,18 @@ class AlertRuleMapperMybatisTests {
         rule.setConfirmCount(1);
         rule.setEnabled(true);
         rule.setCreatedBy(1L);
+        return rule;
+    }
+
+    private AlertRuleEntity insertRuleWithChannels() {
+        AlertRuleEntity rule = newRule();
+        rule.setNotifyEmail("ops@example.com");
+        rule.setNotifyDingtalk("https://dingtalk.example/hook");
+        rule.setNotifyWebhook("https://webhook.example/hook");
+        try (SqlSession session = sqlSessionFactory.openSession(true)) {
+            assertEquals(1, session.getMapper(AlertRuleMapper.class).insertRule(rule));
+        }
+        assertNotNull(rule.getId());
         return rule;
     }
 }

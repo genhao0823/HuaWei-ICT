@@ -177,7 +177,7 @@
           "alert"
         ],
         "summary": "Update alert rule",
-        "description": "Updates threshold_value, level, and enabled. Does not allow changing metric, operator, or server_id. Admin-only.",
+        "description": "Updates threshold_value, level, and enabled. Does not allow changing metric, operator, or server_id. Admin-only. Notification channels (notify_email, notify_dingtalk, notify_webhook) are kept when omitted or null; pass an empty string to clear a channel.",
         "operationId": "updateAlertRule",
         "parameters": [
           {
@@ -847,19 +847,19 @@
             "type": "string",
             "maxLength": 500,
             "nullable": true,
-            "description": "通知邮件地址（传入则更新，不传保持原值）"
+            "description": "通知邮件地址（不传或传 null 保持原值，传空串清除该渠道）"
           },
           "notify_dingtalk": {
             "type": "string",
             "maxLength": 500,
             "nullable": true,
-            "description": "钉钉机器人 Webhook URL（传入则更新，不传保持原值）"
+            "description": "钉钉机器人 Webhook URL（不传或传 null 保持原值，传空串清除该渠道）"
           },
           "notify_webhook": {
             "type": "string",
             "maxLength": 500,
             "nullable": true,
-            "description": "自定义 Webhook URL（传入则更新，不传保持原值）"
+            "description": "自定义 Webhook URL（不传或传 null 保持原值，传空串清除该渠道）"
           }
         }
       },
