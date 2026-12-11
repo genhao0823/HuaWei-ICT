@@ -17,6 +17,8 @@ A2 让一台没有任何项目源码的受管节点凭一次 API 请求取回批
 3. **短期授权**：节点用自身凭据（与制品上传相同的 `X-Agent-Token`）领取绑定 sync、节点、绑定代次与有效期的授权，服务端只保存 43 位密钥的 SHA-256；每次内容下载请求都重查撤权与期限，支持 `Range` 断点续传，日志只记授权 ID、时间与结果。
 4. **原子安装（Agent）**：按 `(project_id, repository_id, snapshot_id)` 在同步根目录分目录，临时目录完成 bundle 导入与 `rev-parse` 级核验（commit、tree、bundle SHA-256、字节数）后同文件系统原子更名。相同 syncId 且相同信封摘要的重复送达查账返回原结果；同 ID 换摘要、目录或代次记录冲突并拒绝。
 5. **独立账本**：同步账本与作业账本分开落盘，同构沿用「先写临时文件再原子改名、重启后无终态回报 uncertain」的既有模式。
+6. **后台路径不借用登录主体**（2026-11-25 补充）：定时准备任务 `prepareNext()` 运行在没有登录主体的调度线程上，不能走要求登录主体的 `snapshotRow()`，也不能给调度线程伪造一个登录主体，那会让后台代码借用某个用户身份，授权边界说不清。`SourceIdentityService` 为此拆出不碰登录主体的包私有读取 `loadSnapshot(project, snapshotId)`，`snapshotRow()` 保留给接口路径。约束：后台路径读取项目资源，要么用显式传用户 id 的 `ProjectAccess.canRun(userId, …)`，要么用像 `loadSnapshot` 这样不碰登录主体的读取；`NodeCapabilities.supportsAction()` 和 `SourceIdentityService` 的三个幂等账本方法都依赖登录主体，不要从后台路径调用。起因是审计缺陷 #01：修复前每条同步在真实 Spring 上下文里都会立即落 `failed/internal`，此前的中控侧验证要么 Mock 了 `ProjectAccess`，要么中控是测试服务模拟的，没有覆盖这条路径。
+7. **在途同步逐步复核发起人授权**（2026-11-25 审查补遗）：授权不能只在创建同步时校验一次。出包、派发、领授权、取分段四个步骤都按 `ProjectAccess` 的约定用保存的发起人调 `canRun`，不通过就把同步置 `cancelled`、`last_error` 记 `access_revoked`，并清除短期授权。节点被移出项目、发起人被移出项目或账号被拒绝审核之后，在途同步不再把源码装到节点上。边界：复核只挡住撤销之后的新分发，节点上已安装的快照不会被清除，需要清理时由管理员在节点上处理。通用规则见[项目访问范围笔记](2026-11-12-project-access-boundary.md)。
 
 设计验收口径仍是：A2-01 半包与凭据过期后同一 syncId 只留下一个 ready 目录；A2-02 丢确认与错误节点回执被拒、原节点可重放；A2-03 空间不足或损坏时没有可执行半成品，原 ready 快照仍可读。节点侧断言在无访问令牌的校验子进程内执行 `rev-parse` 与 `sha256sum` 比对。
 
@@ -42,6 +44,8 @@ sh ./mvnw -B -ntp -Pmysql-validation -Dit.test=SourceSyncMySqlValidationIT,Repos
 ```
 
 结果：`SourceSyncMySqlValidationIT` 2 项通过，`RepositorySourceIdentityMySqlValidationIT` 6 项通过，共 8 项、0 失败、0 跳过。环境约定见[数据库测试约定](../../../../.agents/skills/hwict-tests/references/java-spring.md)。过程、清理与未做的双机验收见[本次验收日志](../../../../docs/logs/20261201-A2源码同步隔离MySQL验收.md)。
+
+2026-11-25 回归（#01，H2 加回环夹具，`ProjectAccess` 用真实对象）：`SourceSyncTests.prepareShouldRunOnSchedulerThreadWithoutLoginPrincipal` 在全新线程里复现调度线程没有登录主体的条件，修复前落 `failed/internal`，修复后进入 `transferring`；`snapshotRowShouldStillRequireLoginPrincipal` 确认接口路径仍返回 `UNAUTHORIZED`。审查补遗另有 4 例覆盖出包、派发、领授权、取分段的授权复核，修复前全部失败。同时静态复核了全部 30 个 `@Scheduled` 方法（审计基线记为 29 个，漏了 `AgentConnectionRegistry.closeDisplacedSessions()` 的全限定名注解），只有 `prepareNext()` 会到达依赖登录主体的代码。验收步骤见[双机验收手册](../../../../docs/ops-manual/源码同步双机验收.md)场景 5。缺陷背景见[后端审计缺陷记录](../../../../docs/bug-fix/20261123-后端审计缺陷记录-第一轮.md) #01。
 
 ## 适用范围
 

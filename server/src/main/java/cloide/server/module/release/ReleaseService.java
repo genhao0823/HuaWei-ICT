@@ -2,6 +2,7 @@ package cloide.server.module.release;
 
 import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
+import cloide.server.config.AppProperties;
 import cloide.server.module.project.service.ProjectAccess;
 import jakarta.validation.constraints.*;
 import java.time.Clock;
@@ -14,6 +15,7 @@ import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.DataClassRowMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -38,10 +40,13 @@ public class ReleaseService {
             ON r.artifact_id=a.id AND r.project_id=a.project_id
             """;
     private static final DataClassRowMapper<Release> ROW = new DataClassRowMapper<>(Release.class);
+    private static final String APPLYING_TIMEOUT = "节点认领后超过时限仍未回报，转为待核实；节点补报可覆盖，人工核实后可作废";
+    private static final String VOID_UNCERTAIN = "人工核实后作废待核实发布";
     private final JdbcTemplate jdbc;
     private final ProjectAccess access;
     private final ArtifactService artifacts;
     private final Clock clock;
+    private final AppProperties properties;
 
     public List<Release> list(long project, String env) {
         access.requireRead(project);
@@ -162,10 +167,37 @@ public class ReleaseService {
         if (!release.sha256().equals(receipt.sha256()) || !Set.of("healthy","failed","uncertain").contains(receipt.status())) {
             throw conflict();
         }
+        // 已被人工核实并作废的待核实发布：执行器每轮先补报未确认回执，拒绝会让节点停在补报上、
+        // 不再领取新发布。状态已经定案，迟到回执只留事件。queued 时就被取消的发布从未下发，照旧拒绝。
+        if ("cancelled".equals(release.status()) && release.claimedAt() != null) {
+            event(release.id(), "late_receipt", "node", server, clip(receipt.status() + "：" + receipt.evidence()));
+            return;
+        }
         if (release.status().equals(receipt.status()) && Objects.equals(release.evidence(), receipt.evidence())) return;
-        if (!"applying".equals(release.status()) && !("uncertain".equals(release.status())
-                && !"uncertain".equals(receipt.status()))) throw conflict();
+        // uncertain 之后三种回执都收：超时扫描置为 uncertain 后，重启的节点会补报自己的 uncertain 证据。
+        if (!"applying".equals(release.status()) && !"uncertain".equals(release.status())) throw conflict();
         terminal(release, receipt.status(), "node", server, receipt.evidence());
+    }
+
+    /**
+     * 发布收敛：节点认领后崩溃、被下线或不再补报时，applying 只能靠节点回执离开，该服务的发布和
+     * 回滚会被一直拒绝。超过时限的 applying 转为 uncertain，之后节点仍可按真实回执核实，或由人工
+     * 核实后作废（见 cancel）。调度线程没有登录主体，这里不经过 ProjectAccess；时限按应用时钟的
+     * UTC 计算，不依赖数据库当前时间。
+     */
+    @Scheduled(fixedDelay = 30000)
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public int sweepStaleApplying() {
+        var stale = jdbc.queryForList("""
+                SELECT id FROM project_releases WHERE status='applying' AND claimed_at<?
+                ORDER BY claimed_at,id LIMIT 100 FOR UPDATE
+                """, String.class, now().minusMinutes(properties.getRelease().getApplyingTimeoutMinutes()));
+        for (String id : stale) {
+            jdbc.update("UPDATE project_releases SET status='uncertain',evidence=?,reported_at=? WHERE id=?",
+                    APPLYING_TIMEOUT, now(), id);
+            event(id, "uncertain", "system", null, APPLYING_TIMEOUT);
+        }
+        return stale.size();
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -174,8 +206,13 @@ public class ReleaseService {
         var release = jdbc.query(SELECT + " WHERE r.project_id=? AND r.environment=? AND r.id=? FOR UPDATE", ROW,
                 project, env, id).stream().findFirst().orElseThrow(ReleaseService::missing);
         if ("cancelled".equals(release.status())) return release;
-        if (!"queued".equals(release.status())) throw conflict();
-        terminal(release, "cancelled", "user", access.principal().id(), "用户取消尚未认领的发布");
+        if ("queued".equals(release.status())) {
+            terminal(release, "cancelled", "user", access.principal().id(), "用户取消尚未认领的发布");
+        } else if ("uncertain".equals(release.status())) {
+            // 保留节点留下的 uncertain 证据，只改状态并记事件。
+            jdbc.update("UPDATE project_releases SET status='cancelled' WHERE id=?", release.id());
+            event(release.id(), "cancelled", "user", access.principal().id(), VOID_UNCERTAIN);
+        } else throw conflict();
         return scoped(project, env, id);
     }
 
@@ -224,6 +261,8 @@ public class ReleaseService {
     }
 
     private LocalDateTime now() { return LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC); }
+    /** release_events.detail 与 project_releases.evidence 的列宽是 2048。 */
+    private static String clip(String text) { return text.length() <= 2048 ? text : text.substring(0, 2048); }
     private static BusinessException conflict() { return new BusinessException(ErrorCode.RESOURCE_CONFLICT); }
     private static BusinessException missing() { return new BusinessException(ErrorCode.RESOURCE_NOT_FOUND); }
 }

@@ -133,6 +133,7 @@ class CommandRunServiceTests {
         when(runMapper.selectRunById(100L)).thenReturn(pending);
         when(runMapper.approveRun(eq(100L), eq(ACTOR), any())).thenReturn(1);
         when(transport.send(eq(SERVER_ID), anyString())).thenReturn(false);
+        when(runMapper.markFailed(eq(100L), eq(40906), any())).thenReturn(1);
 
         BusinessException exception = assertThrows(BusinessException.class,
                 () -> service.approve(100L, ACTOR));
@@ -171,12 +172,47 @@ class CommandRunServiceTests {
         when(runMapper.selectRunById(100L)).thenReturn(pending);
         when(runMapper.autoApproveRun(100L)).thenReturn(1);
         when(transport.send(eq(SERVER_ID), anyString())).thenReturn(false);
+        when(runMapper.markFailed(eq(100L), eq(40906), any())).thenReturn(1);
 
         BusinessException exception = assertThrows(BusinessException.class,
                 () -> service.autoApprove(100L));
 
         assertEquals(ErrorCode.COMMAND_AGENT_OFFLINE, exception.getErrorCode());
         verify(runMapper).markFailed(eq(100L), eq(40906), any());
+    }
+
+    /** 下发失败时运行已被并发流转（markFailed 影响 0 行）：按状态冲突反馈，不覆盖真实终态。 */
+    @Test
+    void approveShouldReportStateConflictWhenRunSettledDuringDispatchFailure() {
+        CommandRunEntity pending = pendingRun();
+        when(runMapper.selectRunById(100L)).thenReturn(pending);
+        when(runMapper.approveRun(eq(100L), eq(ACTOR), any())).thenReturn(1);
+        when(transport.send(eq(SERVER_ID), anyString())).thenReturn(false);
+        when(runMapper.markFailed(eq(100L), eq(40906), any())).thenReturn(0);
+
+        BusinessException exception = assertThrows(BusinessException.class,
+                () -> service.approve(100L, ACTOR));
+
+        assertEquals(ErrorCode.COMMAND_RUN_STATE_CONFLICT, exception.getErrorCode());
+        verify(runMapper, never()).markExecuting(anyLong());
+    }
+
+    /** 回填影响 0 行（选取与回填之间行已被超时扫描等并发流转）：不发与落库终态不符的通知。 */
+    @Test
+    void completeShouldSkipNotificationWhenRowSettledConcurrently() throws Exception {
+        CommandRunEntity executing = pendingRun();
+        executing.setStatus(CommandRunService.STATUS_EXECUTING);
+        executing.setApprovalMode(CommandRunService.APPROVAL_MODE_AUTO);
+        when(runMapper.selectRunByExecutionId("exec-1")).thenReturn(executing);
+        when(runMapper.completeRun(eq("exec-1"), eq(CommandRunService.STATUS_SUCCEEDED),
+                any(), anyInt(), any(), anyLong(), eq(null), any())).thenReturn(0);
+
+        service.complete(objectMapper.readTree("""
+                {"execution_id":"exec-1","server_id":7,"success":true,"exit_code":0,
+                 "stdout":"ok","stderr":"","truncated":false,"duration_ms":10}
+                """));
+
+        verify(notifier, never()).notifyCompletion(any(), anyString());
     }
 
     /** 自动审批 CAS 失败（非 pending，如已被人工处理）返回状态冲突。 */

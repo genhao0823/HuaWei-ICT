@@ -5,6 +5,7 @@ import static org.mockito.Mockito.*;
 
 import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
+import cloide.server.config.AppProperties;
 import cloide.server.module.job.ProjectRun;
 import cloide.server.module.job.ProjectRunService;
 import cloide.server.module.project.service.ProjectAccess;
@@ -14,6 +15,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.HexFormat;
@@ -38,6 +40,7 @@ class ReleaseServiceTests {
     private ReleaseService releases;
     private JdbcTemplate jdbc;
     private TransactionTemplate tx;
+    private Clock clock;
     @TempDir Path storage;
 
     @BeforeEach void start() {
@@ -56,10 +59,16 @@ class ReleaseServiceTests {
         when(access.principal()).thenReturn(new AuthenticatedUser(5L,"operator","admin","approved",null,null));
         successfulRun("succeeded");
         var clock = Clock.fixed(Instant.parse("2026-11-12T11:12:13Z"), ZoneOffset.UTC);
+        this.clock = clock;
         tx = new TransactionTemplate(new DataSourceTransactionManager(source));
         tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         artifacts = new ArtifactService(jdbc, access, runs, new ArtifactFiles(storage.toString(), 100), clock);
-        releases = new ReleaseService(jdbc, access, artifacts, clock);
+        releases = sweptAfter(Duration.ZERO, new AppProperties());
+    }
+
+    /** 同一个库上换时钟和配置再装一个服务，用来把超时扫描推到“稍后”。 */
+    private ReleaseService sweptAfter(Duration later, AppProperties properties) {
+        return new ReleaseService(jdbc, access, artifacts, Clock.offset(clock, later), properties);
     }
 
     private void successfulRun(String status) {
@@ -156,5 +165,49 @@ class ReleaseServiceTests {
         assertNull(commit(() -> releases.claim(11,null,null,null)));
         assertEquals("uncertain",releases.events(1,"test",second.id()).getLast().status());
         assertThrows(BusinessException.class, () -> commit(() -> releases.deploy(1, "Prod", request(a,12))));
+    }
+
+    @Test void voidingUncertainReleaseUnblocksServiceAndLateReceiptsOnlyLeaveEvents() throws Exception {
+        var a = upload("a");
+        var stuck = commit(() -> releases.deploy(1,"test",request(a,11)));
+        commit(() -> releases.claim(11,null,null,null));
+        report(11, stuck, "uncertain");
+        assertThrows(BusinessException.class, () -> commit(() -> releases.deploy(1,"test",request(a,11))));
+        // 人工核实后作废是 uncertain 离开活跃状态的唯一出口，作废后同一服务才能再次发布。
+        assertEquals("cancelled", commit(() -> releases.cancel(1,"test",stuck.id())).status());
+        var next = commit(() -> releases.deploy(1,"test",request(a,11)));
+        assertNotEquals(stuck.id(), next.id());
+        // 执行器每轮先补报未确认回执：作废后的迟到回执必须成功，否则节点不再领取新发布。
+        report(11, stuck, "healthy");
+        assertEquals("cancelled", releases.list(1,"test").stream()
+                .filter(r -> r.id().equals(stuck.id())).findFirst().orElseThrow().status());
+        assertEquals(List.of("queued","applying","uncertain","cancelled","late_receipt"),
+                releases.events(1,"test",stuck.id()).stream().map(ReleaseService.Event::status).toList());
+        assertEquals("node", releases.events(1,"test",stuck.id()).getLast().actorType());
+    }
+
+    @Test void staleApplyingSweepMarksUncertainWithoutLoginPrincipalAndNodeEvidenceStillWins() throws Exception {
+        var a = upload("a");
+        var stale = commit(() -> releases.deploy(1,"test",request(a,11)));
+        commit(() -> releases.claim(11,null,null,null));
+        // 未到默认 30 分钟时限不动。
+        assertEquals(0, (int) commit(() -> sweptAfter(Duration.ofMinutes(29), new AppProperties()).sweepStaleApplying()));
+        assertEquals("applying", releases.list(1,"test").getFirst().status());
+        // 时限可配：调到 60 分钟后，第 31 分钟仍不动。
+        var hour = new AppProperties();
+        hour.getRelease().setApplyingTimeoutMinutes(60);
+        assertEquals(0, (int) commit(() -> sweptAfter(Duration.ofMinutes(31), hour).sweepStaleApplying()));
+        // 调度线程没有登录主体：扫描全程不得经过 ProjectAccess（#01 的同类问题）。
+        clearInvocations(access);
+        assertEquals(1, (int) commit(() -> sweptAfter(Duration.ofMinutes(31), new AppProperties()).sweepStaleApplying()));
+        verifyNoInteractions(access);
+        assertEquals("uncertain", releases.list(1,"test").getFirst().status());
+        assertEquals("system", releases.events(1,"test",stale.id()).getLast().actorType());
+        // 扫描只是把状态变成待核实，服务仍被占住；重启的节点补报自己的 uncertain 证据必须被接受。
+        assertThrows(BusinessException.class, () -> commit(() -> releases.deploy(1,"test",request(a,11))));
+        report(11, stale, "uncertain");
+        assertEquals("probe uncertain", releases.list(1,"test").getFirst().evidence());
+        assertEquals("cancelled", commit(() -> releases.cancel(1,"test",stale.id())).status());
+        assertNotEquals(stale.id(), commit(() -> releases.deploy(1,"test",request(a,11))).id());
     }
 }

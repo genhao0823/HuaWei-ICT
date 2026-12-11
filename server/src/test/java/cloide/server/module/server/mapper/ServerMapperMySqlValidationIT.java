@@ -4,9 +4,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import cloide.server.common.BusinessException;
 import cloide.server.module.server.entity.ServerEntity;
+import cloide.server.websocket.AgentAuthenticationServiceImpl;
 import java.time.LocalDateTime;
 import java.util.UUID;
 import java.util.List;
@@ -118,15 +121,84 @@ class ServerMapperMySqlValidationIT {
             assertEquals(rotatedAt, row.get("agent_token_rotated_at"));
             assertNull(row.get("agent_token_revoked_at"));
 
-            // revoke 必须同时清空宽限两列：撤销后旧 Token 立即失效。
+            // revoke 必须清空宽限两列和当前摘要：撤销后旧 Token 立即失效，也不会被后续发牌挪进宽限列。
             LocalDateTime revokedAt = rotatedAt.plusMinutes(1);
             assertEquals(1, serverMapper.revokeAgentToken(id, revokedAt));
             row = jdbcTemplate.queryForMap(
-                    "SELECT agent_token_hash_prev, agent_token_grace_until, agent_token_revoked_at"
+                    "SELECT agent_token_hash, agent_token_hash_prev, agent_token_grace_until, agent_token_revoked_at"
                             + " FROM servers WHERE id = ?", id);
+            assertNull(row.get("agent_token_hash"));
             assertNull(row.get("agent_token_hash_prev"));
             assertNull(row.get("agent_token_grace_until"));
             assertEquals(revokedAt, row.get("agent_token_revoked_at"));
+        });
+    }
+
+    /**
+     * 后端审计 #04：被撤销的 Token 不能复活。用真实认证服务走完整链路：注册、认证、撤销后旧 Token 被拒，
+     * 已撤销的节点 rotate 不落库，重新接入只能走 register，发牌后旧 Token 仍被拒。
+     */
+    @Test
+    void revokeShouldClearHashAndNeverReviveOldToken() {
+        withTestRows(() -> {
+            Long id = jdbcTemplate.queryForObject(
+                    "SELECT id FROM servers WHERE name = ?", Long.class, TEST_PREFIX + "-alpha");
+            AgentAuthenticationServiceImpl authentication = new AgentAuthenticationServiceImpl(serverMapper);
+            LocalDateTime registeredAt = LocalDateTime.of(2026, 11, 25, 10, 0);
+
+            assertEquals(1, serverMapper.registerAgentToken(id, "agent-revive", hashOf("leaked-token"), registeredAt));
+            assertEquals(id, authentication.authenticate(id, "leaked-token").getId());
+
+            LocalDateTime revokedAt = registeredAt.plusMinutes(1);
+            assertEquals(1, serverMapper.revokeAgentToken(id, revokedAt));
+            assertThrows(BusinessException.class, () -> authentication.authenticate(id, "leaked-token"));
+            Map<String, Object> revoked = tokenRow(id);
+            assertNull(revoked.get("agent_token_hash"));
+            assertNull(revoked.get("agent_token_hash_prev"));
+            assertNull(revoked.get("agent_token_grace_until"));
+            assertEquals(revokedAt, revoked.get("agent_token_revoked_at"));
+
+            // 已撤销的节点 rotate 不落库：否则旧摘要被挪进宽限列、revoked_at 被清空，泄露的 Token 会复活。
+            LocalDateTime rotateAttempt = registeredAt.plusMinutes(2);
+            assertEquals(0, serverMapper.rotateAgentToken(id, hashOf("rotated-token"), rotateAttempt,
+                    rotateAttempt.plusSeconds(300)));
+            assertEquals(revokedAt, tokenRow(id).get("agent_token_revoked_at"));
+            assertThrows(BusinessException.class, () -> authentication.authenticate(id, "leaked-token"));
+
+            assertEquals(1, serverMapper.registerAgentToken(id, "agent-revive", hashOf("new-token"),
+                    registeredAt.plusMinutes(3)));
+            assertEquals(id, authentication.authenticate(id, "new-token").getId());
+            assertThrows(BusinessException.class, () -> authentication.authenticate(id, "leaked-token"));
+            assertNull(tokenRow(id).get("agent_token_revoked_at"));
+        });
+    }
+
+    /**
+     * 升级前撤销的行仍是“摘要非空且 revoked_at 非空”。它们同样只能走 register 重新发牌，
+     * 否则升级后两个发牌入口都会对它们返回冲突，节点再也拿不到 Token。
+     */
+    @Test
+    void revokedRowLeftByEarlierVersionsShouldRegisterAgainButNotRotate() {
+        withTestRows(() -> {
+            Long id = jdbcTemplate.queryForObject(
+                    "SELECT id FROM servers WHERE name = ?", Long.class, TEST_PREFIX + "-alpha");
+            LocalDateTime revokedAt = LocalDateTime.of(2026, 11, 1, 0, 0);
+            jdbcTemplate.update(
+                    "UPDATE servers SET agent_token_hash = ?, agent_token_revoked_at = ? WHERE id = ?",
+                    hashOf("leaked-token"), revokedAt, id);
+
+            LocalDateTime rotateAttempt = revokedAt.plusDays(1);
+            assertEquals(0, serverMapper.rotateAgentToken(id, hashOf("rotated-token"), rotateAttempt,
+                    rotateAttempt.plusSeconds(300)));
+            Map<String, Object> untouched = tokenRow(id);
+            assertEquals(hashOf("leaked-token"), untouched.get("agent_token_hash"));
+            assertEquals(revokedAt, untouched.get("agent_token_revoked_at"));
+
+            assertEquals(1, serverMapper.registerAgentToken(id, "agent-revive", hashOf("new-token"),
+                    revokedAt.plusDays(2)));
+            Map<String, Object> reissued = tokenRow(id);
+            assertEquals(hashOf("new-token"), reissued.get("agent_token_hash"));
+            assertNull(reissued.get("agent_token_revoked_at"));
         });
     }
 
@@ -197,6 +269,24 @@ class ServerMapperMySqlValidationIT {
                 """, TEST_PREFIX + "-" + name, TEST_PREFIX + "-" + host, TEST_PREFIX,
                 status, host, deleted, deleted ? createdAt : null, deleted ? "j2-deleted" : "ACTIVE",
                 createdAt, updatedAt);
+    }
+
+    /** 生成与生产一致的 sha256: 前缀十六进制摘要。 */
+    private String hashOf(String token) {
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(token.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return "sha256:" + java.util.HexFormat.of().formatHex(digest);
+        } catch (java.security.NoSuchAlgorithmException exception) {
+            throw new IllegalStateException(exception);
+        }
+    }
+
+    /** 读取一行的令牌生命周期字段。 */
+    private Map<String, Object> tokenRow(Long id) {
+        return jdbcTemplate.queryForMap(
+                "SELECT agent_token_hash, agent_token_hash_prev, agent_token_grace_until, agent_token_revoked_at"
+                        + " FROM servers WHERE id = ?", id);
     }
 
     /** 按真实 Mapper 返回的主键顺序断言排序结果。 */

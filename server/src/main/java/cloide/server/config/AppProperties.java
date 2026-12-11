@@ -61,6 +61,10 @@ public class AppProperties {
     @Valid
     private final Redis redis = new Redis();
 
+    /** 发布收敛（后端审计 #06）：applying 超时扫描时限。 */
+    @Valid
+    private final Release release = new Release();
+
     /** AI 只读诊断配置，默认关闭且不影响现有监控链路。 */
     @Valid
     private final Ai ai = new Ai();
@@ -2126,6 +2130,34 @@ public class AppProperties {
         public void setTicketTtlSeconds(int ticketTtlSeconds) {
             this.ticketTtlSeconds = ticketTtlSeconds;
         }
+    }
+
+    /**
+     * 发布收敛配置：节点认领后失联时，applying 不能只靠节点回执离开，否则该服务的发布和回滚被一直拒绝。
+     *
+     * <p>超过时限仍是 applying 的发布由定时扫描转为 uncertain，之后节点补报可以覆盖，人工核实后可以作废。</p>
+     */
+    public static class Release {
+
+        /** applying 超时扫描时限（分钟）。 */
+        @Min(value = 1, message = "Release applying timeout must be at least 1 minute")
+        @Max(value = 1440, message = "Release applying timeout must not exceed 1440 minutes")
+        private int applyingTimeoutMinutes = 30;
+
+        /** 获取 applying 超时扫描时限（分钟）。 */
+        public int getApplyingTimeoutMinutes() {
+            return applyingTimeoutMinutes;
+        }
+
+        /** 设置 applying 超时扫描时限（分钟）。 */
+        public void setApplyingTimeoutMinutes(int applyingTimeoutMinutes) {
+            this.applyingTimeoutMinutes = applyingTimeoutMinutes;
+        }
+    }
+
+    /** 获取发布收敛配置。 */
+    public Release getRelease() {
+        return release;
     }
 
     /**

@@ -4,8 +4,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -69,6 +71,39 @@ class AgentTokenServiceTests {
                 BusinessException.class, () -> service.register(11L));
 
         assertEquals(ErrorCode.RESOURCE_CONFLICT, exception.getErrorCode());
+    }
+
+    /**
+     * 撤销后的节点只能走 register 重新发牌。升级前撤销的行仍带着旧摘要（摘要非空且已撤销），
+     * 不能因此把它当成“已有 Token”：register 要放行，rotate 要冲突且绝不落库，
+     * 否则被撤销的 Token 会被挪进宽限列而复活（后端审计 #04）。
+     */
+    @Test
+    void revokedServerShouldRegisterAgainButNeverRotate() {
+        ServerEntity revoked = server(hashOf("leaked-token"));
+        revoked.setAgentTokenRevokedAt(LocalDateTime.of(2026, 11, 1, 0, 0));
+        when(serverMapper.selectActiveServerAgentTokenById(11L)).thenReturn(revoked);
+        when(serverMapper.registerAgentToken(eq(11L), anyString(), anyString(), any(LocalDateTime.class)))
+                .thenReturn(1);
+
+        AgentTokenVo result = service.register(11L);
+
+        assertNotNull(result.agentToken());
+        BusinessException exception = assertThrows(BusinessException.class, () -> service.rotate(11L));
+        assertEquals(ErrorCode.RESOURCE_CONFLICT, exception.getErrorCode());
+        verify(serverMapper, never()).rotateAgentToken(anyLong(), anyString(), any(), any());
+    }
+
+    /** 撤销后摘要已清空的行，同样只能 register。 */
+    @Test
+    void revokedServerWithoutHashShouldRegisterAgain() {
+        ServerEntity revoked = server(null);
+        revoked.setAgentTokenRevokedAt(LocalDateTime.of(2026, 11, 1, 0, 0));
+        when(serverMapper.selectActiveServerAgentTokenById(11L)).thenReturn(revoked);
+        when(serverMapper.registerAgentToken(eq(11L), anyString(), anyString(), any(LocalDateTime.class)))
+                .thenReturn(1);
+
+        assertNotNull(service.register(11L).agentToken());
     }
 
     /** 验证撤销会调用数据库状态更新。 */

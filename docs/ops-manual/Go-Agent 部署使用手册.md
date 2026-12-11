@@ -104,7 +104,8 @@ curl -s -X POST "$SERVER/api/servers/$SERVER_ID/agent/register" \
 # 响应 data.agent_token 即 Agent Token,立即记下
 ```
 
-> 若该 server 已有 token，`register` 会失败，改用轮换接口 `POST /api/servers/{id}/agent/rotate`。
+> 若该 server 已有未撤销的 token，`register` 会返回 409，改用轮换接口 `POST /api/servers/{id}/agent/rotate`。
+> token 被撤销（`DELETE /api/servers/{id}/agent/revoke`）之后，重新接入仍用 `register`，此时 `rotate` 会返回 409。
 > 清空变量：`unset JWT ADMIN_PASS`。
 
 ## 五、配置 agent.env
@@ -290,7 +291,8 @@ sudo journalctl -u cloide-agent -f     # 实时日志（journald）
 tail -f /var/log/cloide/agent.log     # 实时日志（文件）
 ```
 
-- **轮换 Token**：`POST /api/servers/{id}/agent/rotate` 后，更新 `/etc/cloide/agent.env` 的 `AGENT_TOKEN`，再 `restart`。
+- **轮换 Token**：`POST /api/servers/{id}/agent/rotate` 后，更新 `/etc/cloide/agent.env` 的 `AGENT_TOKEN`，再 `restart`。旧 token 在宽限窗口内仍可握手，期满失效。
+- **撤销后重新接入**：`DELETE /api/servers/{id}/agent/revoke` 撤销后旧 Token 立即失效。需要该节点重新上线时用 `register` 重新发牌（此时 `rotate` 返回 409），再更新 `AGENT_TOKEN` 并 `restart`。
 - **改采集间隔**：改 `COLLECT_INTERVAL_SECONDS` 后 `restart`。
 - **调日志**：`LOG_LEVEL=debug` 后 `restart`，可定位上报 / 终端问题。
 
@@ -311,7 +313,7 @@ Web 终端走 WebSocket（**不是 SSH**）：客户端 `/ws/monitor` → 后端
 
 | 现象 | 原因 / 处理 |
 |------|------|
-| `connect or authenticate failed, reconnecting` | token 错或 server_id 错；确认用 `register` 首次发 token，已存在则用 `rotate` |
+| `connect or authenticate failed, reconnecting` | token 错或 server_id 错；确认用 `register` 首次发 token，已有未撤销 token 则用 `rotate`；token 已被撤销时用 `register` 重新发牌 |
 | 客户端"测试连接"按钮失败 | 这是 SSH 测试，后端主动连 `ssh_host`，对内网主机无效。Agent 模式下忽略，不影响监控/终端 |
 | 创建 server 必填 SSH | 当前 `CreateServerRequest` DTO 强制要求 SSH 字段，Agent 模式填占位值即可通过 |
 | Web 终端报终端错误（40903 等） | `TERMINAL_ENABLED=false`，设 `true` 后 `restart` |

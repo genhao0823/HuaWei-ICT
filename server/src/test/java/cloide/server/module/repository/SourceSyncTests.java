@@ -1,6 +1,7 @@
 package cloide.server.module.repository;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.*;
 
 import cloide.server.common.BusinessException;
@@ -21,7 +22,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyPairGenerator;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.*;
+import java.util.function.Supplier;
 import java.util.concurrent.atomic.AtomicReference;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.lib.ObjectId;
@@ -39,13 +42,15 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.socket.TextMessage;
 
 /**
  * A2 节点源码同步：H2 + 回环 GitHub 夹具 + 真实本地 Git 对象库，覆盖创建幂等与
  * 能力校验、受管 bundle 生成与摘要可核验、派发信封、终态裁决、短期授权、
- * source_unavailable、超时兜底，以及解绑/撤权后同步与授权立即失效。
+ * source_unavailable、超时兜底、解绑/撤权后同步与授权立即失效，调度线程没有登录主体时
+ * 准备任务仍可出包，以及发起人或节点的授权被撤销后不再出包、派发和下载。
  */
 class SourceSyncTests {
     @TempDir Path temp;
@@ -61,6 +66,10 @@ class SourceSyncTests {
     private SourceBundleStore bundleStore;
     private SourceBundleService bundles;
     private SourceSyncService service;
+    /** 调度线程与节点侧步骤的装配：ProjectAccess 用真实对象，接口路径仍走上面替身的那套。 */
+    private ProjectAccess realAccess;
+    private SourceIdentityService backgroundIdentity;
+    private SourceSyncService backgroundService;
     private RepositoryService repositories;
     private String commitSha, treeSha;
 
@@ -73,6 +82,22 @@ class SourceSyncTests {
                 new ClassPathResource("db/migration/V51__repository_source_identity.sql"),
                 new ClassPathResource("db/migration/V59__repository_entry_origin.sql"),
                 new ClassPathResource("db/migration/V53__source_syncs.sql")).execute(db);
+        // ProjectAccess.canRun 读的四张表分散在 V1、V2、V38 和后续 ALTER 里，这里只建它用到的列：
+        // 发起人 5 是项目 1 的开发者，节点 2 以 test 环境分配给项目 1。
+        jdbc.execute("CREATE TABLE users(id BIGINT PRIMARY KEY, role VARCHAR(20) NOT NULL, review_status VARCHAR(20) NOT NULL)");
+        jdbc.execute("CREATE TABLE servers(id BIGINT PRIMARY KEY, deleted TINYINT NOT NULL DEFAULT 0)");
+        jdbc.execute("""
+                CREATE TABLE project_members(project_id BIGINT NOT NULL, user_id BIGINT NOT NULL,
+                    member_role VARCHAR(20) NOT NULL, PRIMARY KEY(project_id, user_id))
+                """);
+        jdbc.execute("""
+                CREATE TABLE project_nodes(server_id BIGINT PRIMARY KEY, project_id BIGINT NOT NULL,
+                    environment VARCHAR(20) NOT NULL)
+                """);
+        jdbc.update("INSERT INTO users(id, role, review_status) VALUES (5, 'user', 'approved')");
+        jdbc.update("INSERT INTO servers(id) VALUES (2)");
+        jdbc.update("INSERT INTO project_members(project_id, user_id, member_role) VALUES (1, 5, 'developer')");
+        jdbc.update("INSERT INTO project_nodes(server_id, project_id, environment) VALUES (2, 1, 'test')");
         // 受信 Git 出口：本地对象库充当企业 GitHub（同一 JGit fetch/bundle 代码路径）。
         // 初始分支与 GitHub 夹具一致为 main，快照 pin 的即 refs/heads/main。
         Path work=temp.resolve("source/acme/orders.git");
@@ -100,11 +125,17 @@ class SourceSyncTests {
         bundles=new SourceBundleService(app,bundleStore,temp.resolve("source").toUri());
         service=new SourceSyncService(new SourceSyncStore(jdbc),identity,repositories,bundles,bundleStore,
                 capabilities,access,tx,Clock.systemUTC(),channel);
+        realAccess=new ProjectAccess(jdbc);
+        backgroundIdentity=new SourceIdentityService(jdbc,realAccess,app,repositories,json,tx,Clock.systemUTC());
+        backgroundService=new SourceSyncService(new SourceSyncStore(jdbc),backgroundIdentity,repositories,bundles,
+                bundleStore,capabilities,realAccess,tx,Clock.systemUTC(),channel);
         @SuppressWarnings("unchecked")
         ObjectProvider<SourceSyncService> syncs=mock(ObjectProvider.class);
         when(syncs.getIfAvailable()).thenAnswer(inv->service);
         repositories.attachSourceSyncs(syncs);
         when(access.principal()).thenReturn(new AuthenticatedUser(5L,"operator","admin","approved",null,null));
+        // 接口路径那套装配用的是替身，后台复核按“授权仍在”处理；复核本身由 backgroundService 用真实对象验证。
+        when(access.canRun(anyLong(),anyLong(),anyLong())).thenReturn(true);
         when(capabilities.supportsAction(1,2,"source.sync.v1")).thenReturn(true);
         link(1,8,"acme","orders","main");
     }
@@ -200,6 +231,109 @@ class SourceSyncTests {
         var resend=service.next(2).orElseThrow();
         assertEquals("source.sync",resend.type());
         assertEquals(dispatch.payload(),resend.payload());
+    }
+
+    @Test void prepareShouldRunOnSchedulerThreadWithoutLoginPrincipal() {
+        var view=createSync();
+        assertNull(onSchedulerThread(()->{backgroundService.prepareNext();return null;}),
+                "prepareNext() threw on the scheduler thread");
+        var row=jdbc.queryForMap(
+                "SELECT status,bundle_sha256,last_error FROM source_syncs WHERE sync_id=?",view.syncId());
+        assertEquals("transferring",row.get("status"),"lastError="+row.get("last_error"));
+        assertEquals(64,((String)row.get("bundle_sha256")).length());
+    }
+
+    @Test void snapshotRowShouldStillRequireLoginPrincipal() {
+        var view=createSync();
+        var failure=onSchedulerThread(()->{backgroundIdentity.snapshotRow(1,view.snapshotId());return null;});
+        assertInstanceOf(BusinessException.class,failure);
+        assertEquals(ErrorCode.UNAUTHORIZED,((BusinessException)failure).getErrorCode());
+    }
+
+    /** 授权只在登记时校验过；节点之后被移出项目，同步不能继续出包。 */
+    @Test void unassignedNodeShouldCancelSyncBeforeItIsPrepared() {
+        var view=createSync();
+        jdbc.update("DELETE FROM project_nodes WHERE server_id=2");
+
+        assertNull(onSchedulerThread(()->{backgroundService.prepareNext();return null;}),
+                "prepareNext() threw on the scheduler thread");
+
+        var row=syncRow(view.syncId());
+        assertEquals("cancelled",row.get("status"));
+        assertEquals("access_revoked",row.get("last_error"));
+        assertTrue(backgroundService.next(2).isEmpty());
+    }
+
+    /** 账号不再是通过审核的状态，同样不能出包。 */
+    @Test void rejectedRequesterShouldCancelSyncBeforeItIsPrepared() {
+        var view=createSync();
+        jdbc.update("UPDATE users SET review_status='rejected' WHERE id=5");
+
+        assertNull(onSchedulerThread(()->{backgroundService.prepareNext();return null;}),
+                "prepareNext() threw on the scheduler thread");
+
+        assertEquals("cancelled",syncRow(view.syncId()).get("status"));
+    }
+
+    /** 已出包的同步：发起人被移出项目后，节点轮询拿到的是取消而不是派发。 */
+    @Test void revokedAccessShouldSendCancelInsteadOfDispatch() {
+        var view=createSync();
+        assertNull(onSchedulerThread(()->{backgroundService.prepareNext();return null;}));
+        jdbc.update("DELETE FROM project_members WHERE user_id=5");
+
+        var dispatch=backgroundService.next(2).orElseThrow();
+
+        assertEquals("source.sync.cancel",dispatch.type());
+        var row=syncRow(view.syncId());
+        assertEquals("cancelled",row.get("status"));
+        assertEquals("access_revoked",row.get("last_error"));
+    }
+
+    /** 已领到短期授权的节点：授权被撤销后取分段被拒，同步作废，短期授权一并清除。 */
+    @Test void revokedAccessShouldStopDownloadAndCancelSync() {
+        var view=createSync();
+        assertNull(onSchedulerThread(()->{backgroundService.prepareNext();return null;}));
+        var grant=backgroundService.grant(2,view.syncId());
+        jdbc.update("DELETE FROM project_members WHERE user_id=5");
+
+        var denied=assertThrows(BusinessException.class,
+                ()->backgroundService.content(2,view.syncId(),grant.grantId(),grant.secret()));
+
+        assertEquals(ErrorCode.RESOURCE_CONFLICT,denied.getErrorCode());
+        var row=syncRow(view.syncId());
+        assertEquals("cancelled",row.get("status"));
+        assertEquals("access_revoked",row.get("last_error"));
+        // 短期授权已随作废被清除：即使密钥正确也取不到分段，也不能再领新的。
+        assertEquals(ErrorCode.UNAUTHORIZED,assertThrows(BusinessException.class,
+                ()->backgroundService.content(2,view.syncId(),grant.grantId(),grant.secret())).getErrorCode());
+        assertEquals(ErrorCode.RESOURCE_CONFLICT,assertThrows(BusinessException.class,
+                ()->backgroundService.grant(2,view.syncId())).getErrorCode());
+        assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM source_sync_grants WHERE sync_id=?",
+                Integer.class,view.syncId()));
+    }
+
+    private Map<String,Object> syncRow(String syncId) {
+        return jdbc.queryForMap("SELECT status,last_error FROM source_syncs WHERE sync_id=?",syncId);
+    }
+
+    /** 在全新线程（等同调度线程）里执行；先确认线程上没有登录主体，返回抛出的异常或 null。 */
+    private Throwable onSchedulerThread(Supplier<Object> action) {
+        var outcome=new AtomicReference<Object>();
+        Thread thread=Thread.ofPlatform().daemon(true).name("source-sync-scheduler").unstarted(() -> {
+            try {
+                outcome.set(SecurityContextHolder.getContext().getAuthentication()!=null
+                        ?new IllegalStateException("前提不成立：新线程上已有登录主体"):action.get());
+            } catch(Throwable t) {outcome.set(t);}
+        });
+        thread.start();
+        try {
+            assertTimeoutPreemptively(Duration.ofSeconds(30),() -> thread.join());
+        } finally {
+            // 断言失败或超时也要等线程结束：先中断再做有界 join，不让它去碰随后被关闭的数据库。
+            thread.interrupt();
+            assertTimeoutPreemptively(Duration.ofSeconds(5),() -> thread.join());
+        }
+        return outcome.get() instanceof Throwable t?t:null;
     }
 
     @Test void finishReadyIsUniqueAndReplayIsIdempotent() {

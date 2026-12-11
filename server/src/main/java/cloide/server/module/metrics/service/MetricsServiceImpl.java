@@ -226,6 +226,9 @@ public class MetricsServiceImpl implements MetricsService {
         validateNonNegative(payload.getNetRx());
         validateNonNegative(payload.getNetTx());
         validateNonNegative(payload.getLoadAvg());
+        // 可选温度同样按契约（最小值为 0）校验：入口放行的负值会被消费侧拒收进死信，
+        // 那台服务器上所有规则的告警评估随之静默失效（2026-11-23 后端审计 #03）。
+        validateNonNegative(payload.getTemperature());
         validateProcessTop(payload.getProcessCpuTop());
         validateProcessTop(payload.getProcessMemTop());
         if (payload.getMemoryUsed() != null && payload.getMemoryTotal() != null

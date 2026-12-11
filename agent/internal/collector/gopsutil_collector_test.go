@@ -2,6 +2,7 @@ package collector
 
 import (
 	"errors"
+	"math"
 	"testing"
 	"time"
 
@@ -59,6 +60,41 @@ func TestGopsutilCollectorOptionalMetricsMayBeNil(t *testing.T) {
 	}
 	if metrics.Temperature != nil || metrics.LoadAvg != nil {
 		t.Fatalf("optional metrics should be nil: %+v", metrics)
+	}
+}
+
+// 中控按契约拒绝带负温度的整条上报，所以不可用的传感器读数不能上报，要留 nil。
+func TestGopsutilCollectorUnusableTemperatureIsReportedAsNil(t *testing.T) {
+	tests := []struct {
+		name        string
+		temperature float64
+		wantNil     bool
+		want        float64
+	}{
+		{name: "negative reading is unavailable", temperature: -5, wantNil: true},
+		{name: "NaN is unavailable", temperature: math.NaN(), wantNil: true},
+		{name: "+Inf is unavailable", temperature: math.Inf(1), wantNil: true},
+		{name: "-Inf is unavailable", temperature: math.Inf(-1), wantNil: true},
+		{name: "zero is a valid reading", temperature: 0, want: 0},
+		{name: "positive reading is reported", temperature: 42.567, want: 42.57},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := testCollector()
+			c.sensorsTemperatures = func() ([]sensorTemperature, error) {
+				return []sensorTemperature{{Temperature: tt.temperature}}, nil
+			}
+			metrics, err := c.Collect()
+			if err != nil {
+				t.Fatalf("Collect() error = %v", err)
+			}
+			switch {
+			case tt.wantNil && metrics.Temperature != nil:
+				t.Fatalf("Temperature = %v, want nil", *metrics.Temperature)
+			case !tt.wantNil && (metrics.Temperature == nil || *metrics.Temperature != tt.want):
+				t.Fatalf("Temperature = %v, want %v", metrics.Temperature, tt.want)
+			}
+		})
 	}
 }
 

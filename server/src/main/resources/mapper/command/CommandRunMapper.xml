@@ -103,11 +103,13 @@
           AND status = 'approved'
     </update>
 
+    <!-- 只在“已审批、下发失败”时调用，所以条件是 approved。写成 pending_approval 的话永远匹配 0 行，
+         运行记录会卡在 approved，没有任何扫描能收敛（2026-11-23 后端审计 #05）。 -->
     <update id="markFailed">
         UPDATE ai_command_runs
         SET status = 'failed', error_code = #{errorCode}, completed_at = #{now}
         WHERE id = #{id}
-          AND status = 'pending_approval'
+          AND status = 'approved'
     </update>
 
     <update id="completeRun">
@@ -129,10 +131,11 @@
         LIMIT #{batchSize}
     </select>
 
+    <!-- approved 也算超时候选：审批后下发或置 executing 没走完的运行，没有别的自动收敛路径。 -->
     <select id="selectTimeoutIds" resultType="java.lang.Long">
         SELECT id
         FROM ai_command_runs
-        WHERE status = 'executing'
+        WHERE status IN ('approved', 'executing')
           AND updated_at &lt; #{threshold}
         ORDER BY id
         LIMIT #{batchSize}
@@ -159,11 +162,11 @@
         </foreach>
     </update>
 
-    <!-- 超时 CAS：仅 executing 可置 timeout，防止覆盖并发结果回填写入的真实终态。 -->
+    <!-- 超时 CAS：仅 approved/executing 可置 timeout，防止覆盖并发结果回填写入的真实终态。 -->
     <update id="markTimeoutByIds">
         UPDATE ai_command_runs
         SET status = 'timeout', error_code = #{errorCode}, completed_at = #{now}
-        WHERE status = 'executing'
+        WHERE status IN ('approved', 'executing')
           AND id IN
         <foreach collection="ids" item="id" open="(" separator="," close=")">
             #{id}

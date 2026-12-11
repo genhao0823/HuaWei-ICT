@@ -143,10 +143,7 @@ public class CommandRunService implements CommandResultHandler {
         if (runMapper.approveRun(runId, approverId, now) != 1) {
             throw new BusinessException(ErrorCode.COMMAND_RUN_STATE_CONFLICT);
         }
-        if (!dispatch(run)) {
-            runMapper.markFailed(runId, ErrorCode.COMMAND_AGENT_OFFLINE.getCode(), LocalDateTime.now(clock));
-            throw new BusinessException(ErrorCode.COMMAND_AGENT_OFFLINE);
-        }
+        failIfDispatchFails(run, runId);
         runMapper.markExecuting(runId);
         return requireRun(runId);
     }
@@ -174,10 +171,7 @@ public class CommandRunService implements CommandResultHandler {
         if (runMapper.autoApproveRun(runId) != 1) {
             throw new BusinessException(ErrorCode.COMMAND_RUN_STATE_CONFLICT);
         }
-        if (!dispatch(run)) {
-            runMapper.markFailed(runId, ErrorCode.COMMAND_AGENT_OFFLINE.getCode(), LocalDateTime.now(clock));
-            throw new BusinessException(ErrorCode.COMMAND_AGENT_OFFLINE);
-        }
+        failIfDispatchFails(run, runId);
         runMapper.markExecuting(runId);
         return requireRun(runId);
     }
@@ -202,9 +196,15 @@ public class CommandRunService implements CommandResultHandler {
         String finalStatus = success ? STATUS_SUCCEEDED
                 : ("timeout".equals(agentError) ? STATUS_TIMEOUT : STATUS_FAILED);
         String resultJson = buildResultJson(payload);
-        runMapper.completeRun(executionId, finalStatus, resultJson,
+        int stored = runMapper.completeRun(executionId, finalStatus, resultJson,
                 payload.path("exit_code").asInt(0), payload.path("truncated").asBoolean(false),
                 payload.path("duration_ms").asLong(0), null, LocalDateTime.now(clock));
+        if (stored != 1) {
+            // 选取与回填之间运行已被并发流转（超时扫描或重复回填）：落库终态不是 finalStatus，
+            // 再按它记日志、发事后通知，会和审计记录对不上。
+            log.info("command result ignored: run already settled, executionId={}", executionId);
+            return;
+        }
         log.info("command result stored, executionId={}, finalStatus={}, exitCode={}",
                 executionId, finalStatus, payload.path("exit_code").asInt(0));
         // 自动审批的事后通知（M2 收口）：终态回填后尽力而为推送；人工审批不推送。
@@ -216,7 +216,8 @@ public class CommandRunService implements CommandResultHandler {
     }
 
     /**
-     * 过期/超时双扫描：把到期 pending 置 expired、超过执行时限的 executing 置 timeout。
+     * 过期/超时双扫描：把到期 pending 置 expired，把超过执行时限的 executing 和下发后卡住的
+     * approved 置 timeout。
      *
      * <p>两次置态均为 CAS（仅原始状态可流转），与审批/结果回填并发时不覆盖真实终态；
      * timeout 的事后通知基于 CAS 后的重查结果，确保通知内容与落库终态一致。</p>
@@ -303,6 +304,24 @@ public class CommandRunService implements CommandResultHandler {
                 || STATUS_EXECUTING.equals(status) || STATUS_SUCCEEDED.equals(status)
                 || STATUS_FAILED.equals(status) || STATUS_REJECTED.equals(status)
                 || STATUS_EXPIRED.equals(status) || STATUS_TIMEOUT.equals(status);
+    }
+
+    /**
+     * 下发失败：把已审批的运行置 failed(40906)，并向调用方抛出同一错误。
+     *
+     * <p>置态影响 0 行说明运行已被并发路径流转（如结果先到），不覆盖真实终态，改按状态冲突
+     * 反馈。不检查影响行数的话，这条记录会停在 approved，只能等超时扫描兜底。</p>
+     */
+    private void failIfDispatchFails(CommandRunEntity run, Long runId) {
+        if (dispatch(run)) {
+            return;
+        }
+        int failed = runMapper.markFailed(runId, ErrorCode.COMMAND_AGENT_OFFLINE.getCode(), LocalDateTime.now(clock));
+        if (failed != 1) {
+            log.warn("command run settled by another path after dispatch failure, runId={}", runId);
+            throw new BusinessException(ErrorCode.COMMAND_RUN_STATE_CONFLICT);
+        }
+        throw new BusinessException(ErrorCode.COMMAND_AGENT_OFFLINE);
     }
 
     /** 下发 command.execute 帧；JSON 构造失败视为执行错误（不会发生：字段均受控）。 */

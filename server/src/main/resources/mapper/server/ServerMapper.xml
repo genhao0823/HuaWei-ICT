@@ -281,6 +281,8 @@
           AND deleted = 0
     </select>
 
+    <!-- 被撤销的节点也走这里重新发牌。升级前撤销的行仍保留着旧摘要（摘要非空且 revoked_at 非空），
+         所以条件不能只看摘要是否为空，否则这些节点升级后两个发牌入口都会返回冲突。 -->
     <update id="registerAgentToken">
         UPDATE servers
         SET agent_id = #{agentId},
@@ -292,9 +294,11 @@
             last_heartbeat_at = NULL
         WHERE id = #{serverId}
           AND deleted = 0
-          AND agent_token_hash IS NULL
+          AND (agent_token_hash IS NULL OR agent_token_revoked_at IS NOT NULL)
     </update>
 
+    <!-- revoked_at 条件是防御：服务层已拒绝，但只要这条语句对已撤销的行生效，
+         旧摘要就会被挪进宽限列、revoked_at 被清空，被撤销的 Token 会复活。 -->
     <update id="rotateAgentToken">
         UPDATE servers
         SET agent_token_hash_prev = agent_token_hash,
@@ -307,11 +311,14 @@
         WHERE id = #{serverId}
           AND deleted = 0
           AND agent_token_hash IS NOT NULL
+          AND agent_token_revoked_at IS NULL
     </update>
 
+    <!-- 撤销即销毁当前摘要：留着它，后续任何一次发牌都可能把它挪进宽限列。revoked_at 保留作撤销凭证。 -->
     <update id="revokeAgentToken">
         UPDATE servers
         SET agent_token_revoked_at = #{revokedAt},
+            agent_token_hash = NULL,
             agent_token_hash_prev = NULL,
             agent_token_grace_until = NULL,
             agent_status = 'offline',

@@ -2,7 +2,6 @@ package cloide.server.module.alert.service;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
@@ -124,9 +123,9 @@ class AlertEvaluationServiceTests {
                 eq(AlertResolvedEnvelopeFactory.ROUTING_KEY), any(), any());
     }
 
-    /** 记录未实际转为 resolved（已恢复/缺失）时不发恢复事件，避免重复恢复语义。 */
+    /** 记录已恢复或已被删掉时状态行仍要收口，否则该规则在这台服务器上永久静默；此时不发恢复事件。 */
     @Test
-    void resolveSkippedWhenRecordAlreadyResolved() {
+    void staleStateShouldBeDroppedWhenRecordIsAlreadyResolvedOrMissing() {
         setupService();
         AlertRuleEntity rule = rule(1L, "cpu", ">", bd("80"));
         MetricsLatestVo metrics = metrics(bd("50"));
@@ -134,12 +133,30 @@ class AlertEvaluationServiceTests {
         when(ruleMapper.selectEnabledRulesForServer(1L)).thenReturn(List.of(rule));
         when(stateMapper.selectByServerId(1L)).thenReturn(List.of(state));
         when(recordMapper.updateStatusToResolved(eq(1L), any(LocalDateTime.class))).thenReturn(0);
+        when(stateMapper.deleteState(eq(1L), eq(0))).thenReturn(1);
 
         service.evaluate(metrics);
 
-        verify(stateMapper, never()).deleteState(anyLong(), anyInt());
+        verify(stateMapper).deleteState(eq(1L), eq(0));
         verify(eventPublisher, never()).publishEvent(any());
         verify(outboxService, never()).enqueue(any(), any(), any(), any());
+    }
+
+    /** 收口陈旧状态行时的乐观锁冲突同样抛并发异常（回滚后由容器重评）。 */
+    @Test
+    void staleStateDeleteConflictShouldPropagate() {
+        setupService();
+        AlertRuleEntity rule = rule(1L, "cpu", ">", bd("80"));
+        MetricsLatestVo metrics = metrics(bd("50"));
+        AlertStateEntity state = activeState(1L, 1L, 1L);
+        when(ruleMapper.selectEnabledRulesForServer(1L)).thenReturn(List.of(rule));
+        when(stateMapper.selectByServerId(1L)).thenReturn(List.of(state));
+        when(recordMapper.updateStatusToResolved(eq(1L), any(LocalDateTime.class))).thenReturn(0);
+        when(stateMapper.deleteState(eq(1L), eq(0))).thenReturn(0);
+
+        assertThrows(ConcurrencyFailureException.class, () -> service.evaluate(metrics));
+
+        verify(eventPublisher, never()).publishEvent(any(AlertResolvedEvent.class));
     }
 
     /** 恢复后再次越界（state 为 null）应创建新 record + state。 */

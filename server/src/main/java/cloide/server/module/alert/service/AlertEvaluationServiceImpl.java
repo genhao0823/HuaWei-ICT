@@ -205,14 +205,23 @@ public class AlertEvaluationServiceImpl implements AlertEvaluationService {
      *
      * <p>与触发对称：同事务发布本地 {@link AlertResolvedEvent}（AFTER_COMMIT 推 WS）
      * 并登记 Outbox 事件 {@code alert.resolved.v1}（供消费者驱动恢复通知）。
-     * 记录未实际转为 resolved（缺失/已恢复）时不发事件，避免重复恢复语义。</p>
+     * 记录未实际转为 resolved（缺失/已恢复）时不发事件，避免重复恢复语义，
+     * 但状态行仍会删除。</p>
      */
     private void handleResolve(AlertStateEntity state) {
         LocalDateTime now = LocalDateTime.now(clock);
         int updated = recordMapper.updateStatusToResolved(state.getAlertRecordId(), now);
         if (updated == 0) {
-            log.warn("alert resolve skipped: record already resolved or missing, recordId={}",
-                    state.getAlertRecordId());
+            // 记录已恢复或已被清理（2026-11-23 后端审计 #02）：状态行必须一并收口，
+            // 否则这条规则在这台服务器上永久静默。没有记录状态变化，所以不发恢复事件。
+            log.warn("alert resolve without record transition, dropping stale state, stateId={}, recordId={}",
+                    state.getId(), state.getAlertRecordId());
+            int removed = stateMapper.deleteState(state.getId(), state.getVersion());
+            if (removed == 0) {
+                // 与下方正常恢复的删除冲突同样处理：回滚后由容器按最新状态重评。
+                throw new ConcurrencyFailureException(
+                        "alert state optimistic lock conflict during stale resolve, stateId=" + state.getId());
+            }
             return;
         }
         int deleted = stateMapper.deleteState(state.getId(), state.getVersion());

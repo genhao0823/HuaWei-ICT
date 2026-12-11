@@ -98,7 +98,11 @@ func (c *GopsutilCollector) Collect() (Metrics, error) {
 	}
 
 	if temperatures, temperatureErr := c.sensorsTemperatures(); temperatureErr == nil && len(temperatures) > 0 {
-		metrics.Temperature = float64Pointer(round(temperatures[0].Temperature))
+		// 负值或非有限读数来自不可用的传感器，按“不可用”处理不上报（留 nil）：中控会按契约
+		// 永久拒绝带负温度的整条上报，那台服务器上所有规则的告警评估会随之失效。
+		if reading := temperatures[0].Temperature; reading >= 0 && !math.IsNaN(reading) && !math.IsInf(reading, 0) {
+			metrics.Temperature = float64Pointer(round(reading))
+		}
 	}
 	if loadInfo, loadErr := c.loadAvg(); loadErr == nil && loadInfo != nil {
 		metrics.LoadAvg = float64Pointer(round(loadInfo.Load1))

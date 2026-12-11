@@ -211,6 +211,35 @@ class MetricsServiceTests {
         verify(metricsMapper, never()).insertIngestion(any());
     }
 
+    /** 负温度按契约非法：访问数据库前永久拒绝，否则消息会被消费侧拒收进死信，告警评估静默失效。 */
+    @Test
+    void negativeTemperatureShouldBeRejectedBeforeDatabaseAccess() {
+        MetricsReportPayload payload = payload(COLLECTED_AT);
+        payload.setTemperature(new BigDecimal("-5"));
+
+        MetricsRejectedException exception = assertThrows(MetricsRejectedException.class,
+                () -> service.report(SERVER_ID, UUID.randomUUID().toString(), payload));
+
+        org.junit.jupiter.api.Assertions.assertEquals(MetricsRejectionReason.INVALID_METRICS_PAYLOAD,
+                exception.getReason());
+        verify(serverService, never()).existsActiveForUpdate(eq(SERVER_ID));
+        verify(metricsMapper, never()).insertIngestion(any());
+    }
+
+    /** 温度为 0 是合法读数。 */
+    @Test
+    void zeroTemperatureShouldBeAccepted() {
+        lockActiveServer();
+        when(metricsMapper.insertIngestion(any())).thenReturn(1);
+        when(metricsMapper.insertMetric(any())).thenReturn(1);
+        MetricsReportPayload payload = payload(COLLECTED_AT);
+        payload.setTemperature(BigDecimal.ZERO);
+
+        assertDoesNotThrow(() -> service.report(SERVER_ID, UUID.randomUUID().toString(), payload));
+
+        verify(metricsMapper).insertMetric(any());
+    }
+
     /** 携带进程排行的载荷成功入库后，事件应捎带结构完整的进程快照。 */
     @Test
     void reportWithProcessTopShouldPublishSnapshotInEvent() {
