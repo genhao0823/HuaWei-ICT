@@ -49,7 +49,7 @@ final class AcceptanceFixture {
                 script("V51__repository_source_identity.sql"),
                 script("V52__project_runs_sweep_index.sql"),
                 script("V53__source_syncs.sql"),
-                script("V54__snapshot_baselines.sql"),
+                script("V54__snapshot_baselines.sql"), script("V64__project_runs_cancel_reason.sql"),
                 script("V55__coding_snapshot_baselines.sql"),
                 script("V56__workspace_snapshot_baselines.sql"),
                 script("V58__merge_build_runs.sql"),

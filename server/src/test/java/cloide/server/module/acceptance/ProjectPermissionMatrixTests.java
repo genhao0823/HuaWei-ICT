@@ -10,6 +10,7 @@ import static cloide.server.module.acceptance.AcceptanceFixture.OWNER;
 import static cloide.server.module.acceptance.AcceptanceFixture.PENDING;
 import static cloide.server.module.acceptance.AcceptanceFixture.PROD_NODE;
 import static cloide.server.module.acceptance.AcceptanceFixture.REMOTE;
+import static cloide.server.module.acceptance.AcceptanceFixture.SNAPSHOT;
 import static cloide.server.module.acceptance.AcceptanceFixture.VIEWER;
 import static cloide.server.module.acceptance.AcceptanceFixture.login;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -185,6 +186,40 @@ class ProjectPermissionMatrixTests {
         var promoted = (ReleaseService.Release) prodDeploy.call(A);
         assertEquals("queued", promoted.status());
         assertEquals(before.get("project_releases") + 1, fx.count("project_releases"));
+    }
+
+    /** 后端审计 #12：取消作业只允许发起人、项目负责人和平台管理员；其它成员被拒，被拒后作业状态不变。 */
+    @Test
+    void cancelMatrixOnlyAllowsCreatorAndOwner() {
+        String mine = queuedRun(DEVELOPER);
+        String theirs = queuedRun(OWNER);
+        String third = queuedRun(OWNER);
+
+        expect("job.cancel.own", DEVELOPER, Outcome.OK, A, p -> runs.cancel(p, mine));
+        expect("job.cancel.others", DEVELOPER, Outcome.FORBIDDEN, A, p -> runs.cancel(p, theirs));
+        expect("job.cancel", VIEWER, Outcome.FORBIDDEN, A, p -> runs.cancel(p, theirs));
+        expect("job.cancel", B_USER, Outcome.NOT_FOUND, A, p -> runs.cancel(p, mine));
+        expect("job.cancel", PENDING, Outcome.FORBIDDEN, A, p -> runs.cancel(p, mine));
+        login(OWNER);
+        assertEquals("cancelled", runs.read(A, mine).status());
+        assertEquals("queued", runs.read(A, theirs).status());
+
+        expect("job.cancel.asOwner", OWNER, Outcome.OK, A, p -> runs.cancel(p, theirs));
+        expect("job.cancel.asAdmin", ADMIN, Outcome.OK, A, p -> runs.cancel(p, third));
+        login(ADMIN);
+        assertEquals("cancelled", runs.read(A, theirs).status());
+        assertEquals("cancelled", runs.read(A, third).status());
+    }
+
+    private String queuedRun(long createdBy) {
+        String id = UUID.randomUUID().toString();
+        fx.jdbc.update("""
+                INSERT INTO project_runs
+                  (job_id,project_id,server_id,created_by,repository,commit_sha,snapshot_id,status,exit_code,output,
+                   request_id,created_at)
+                VALUES (?,50,13,?,'orders',?,?,'queued',NULL,NULL,?,CURRENT_TIMESTAMP(6))
+                """, id, createdBy, MERGE_SHA, SNAPSHOT, UUID.randomUUID().toString());
+        return id;
     }
 
     private Map<String, Integer> counts() {

@@ -33,8 +33,6 @@ public class AdminUserServiceImpl implements AdminUserService {
 
     private static final String REJECTED_STATUS = "rejected";
 
-    private static final String PENDING_STATUS = "pending";
-
     private static final String USER_ROLE = "user";
 
     private static final ZoneId APPLICATION_ZONE = ZoneOffset.UTC;
@@ -63,9 +61,10 @@ public class AdminUserServiceImpl implements AdminUserService {
     }
 
     /**
-     * 将指定待审核用户标记为已审核状态，并记录审核人和审核时间。
+     * 将用户标记为已审核状态，并记录审核人和审核时间。待审核和已被拒绝的用户都可以通过审核，
+     * 被拒绝的用户由此重新获得访问权（后端审计 #08）。
      *
-     * @param userId         待审核用户 ID
+     * @param userId         目标用户 ID
      * @param operatorUserId 审核管理员 ID
      * @return 审核后的用户公开信息
      */
@@ -75,9 +74,10 @@ public class AdminUserServiceImpl implements AdminUserService {
     }
 
     /**
-     * 将指定待审核用户标记为已拒绝状态，并记录审核人和审核时间。
+     * 将用户标记为已拒绝状态，并记录审核人和审核时间。待审核和已通过审核的用户都可以被拒绝。
+     * 拒绝一个已通过审核的用户就是停用：过滤器每个请求都回查审核状态，该用户的令牌随即失效（后端审计 #08）。
      *
-     * @param userId         待审核用户 ID
+     * @param userId         目标用户 ID
      * @param operatorUserId 审核管理员 ID
      * @return 审核后的用户公开信息
      */
@@ -88,8 +88,9 @@ public class AdminUserServiceImpl implements AdminUserService {
 
     /**
      * 批量审核：逐 id 原子审核，单个失败累计到 failed/failedIds 不整体回滚，便于前端展示部分成功。
+     * 单个用户的流转规则与单个审核相同。
      *
-     * @param userIds        待审核用户 ID 列表
+     * @param userIds        目标用户 ID 列表
      * @param targetStatus   目标审核状态（approved/rejected）
      * @param operatorUserId 审核管理员 ID
      * @return 处理统计（成功数 / 失败数 / 失败 ID 列表）
@@ -126,9 +127,11 @@ public class AdminUserServiceImpl implements AdminUserService {
     }
 
     /**
-     * 按用户 ID 查询最新数据库状态，仅允许将待审核用户转换为 approved 或 rejected。
+     * 按用户 ID 查询最新数据库状态，只对普通用户做审核流转（后端审计 #08）。
+     * approve 接受 pending、rejected，reject 接受 pending、approved，所以审核可以撤回。
+     * 目标状态与当前状态相同、目标是管理员、或并发条件下更新未命中时返回冲突。
      *
-     * @param userId         待审核用户 ID
+     * @param userId         目标用户 ID
      * @param operatorUserId 审核管理员 ID
      * @param targetStatus   目标审核状态
      * @return 审核后的用户公开信息
@@ -141,7 +144,7 @@ public class AdminUserServiceImpl implements AdminUserService {
         if (userEntity == null) {
             throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
         }
-        if (!USER_ROLE.equals(userEntity.getRole()) || !PENDING_STATUS.equals(userEntity.getReviewStatus())) {
+        if (!USER_ROLE.equals(userEntity.getRole()) || targetStatus.equals(userEntity.getReviewStatus())) {
             throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
         }
         LocalDateTime reviewedAt = LocalDateTime.now(ZoneOffset.UTC);

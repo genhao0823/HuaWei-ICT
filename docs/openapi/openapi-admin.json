@@ -28,8 +28,8 @@
         "tags": [
           "admin"
         ],
-        "summary": "Approve a pending user",
-        "description": "Transitions the target user from 'pending' to 'approved'. Returns the updated user snapshot. Admin only.",
+        "summary": "Approve a user",
+        "description": "Transitions the target user from 'pending' or 'rejected' to 'approved'. Returns the updated user snapshot. Admin only.",
         "operationId": "approveUser",
         "parameters": [
           {
@@ -89,8 +89,8 @@
         "tags": [
           "admin"
         ],
-        "summary": "Reject a pending user",
-        "description": "Transitions the target user from 'pending' to 'rejected'. Returns the updated user snapshot. Admin only.",
+        "summary": "Reject a user",
+        "description": "Transitions the target user from 'pending' or 'approved' to 'rejected'. Rejecting an approved user disables them: every request re-checks the review status, so all their tokens stop working immediately. Returns the updated user snapshot. Admin only.",
         "operationId": "rejectUser",
         "parameters": [
           {
@@ -150,8 +150,8 @@
         "tags": [
           "admin"
         ],
-        "summary": "Batch approve pending users",
-        "description": "批量approve待审核用户，逐 id 原子审核，single failure 不影响其余项。Admin only.",
+        "summary": "Batch approve users",
+        "description": "批量approve用户：pending 或 rejected 流转为 approved，已是 approved 的计入失败。逐 id 原子审核，single failure 不影响其余项。Admin only.",
         "operationId": "batchApproveUsers",
         "requestBody": {
           "required": true,
@@ -199,8 +199,8 @@
         "tags": [
           "admin"
         ],
-        "summary": "Batch reject pending users",
-        "description": "批量reject待审核用户，逐 id 原子审核，single failure 不影响其余项。Admin only.",
+        "summary": "Batch reject users",
+        "description": "批量reject用户：pending 或 approved 流转为 rejected，已是 rejected 的计入失败。逐 id 原子审核，single failure 不影响其余项。Admin only.",
         "operationId": "batchRejectUsers",
         "requestBody": {
           "required": true,
@@ -264,7 +264,7 @@
                 "rejected"
               ]
             },
-            "description": "审核状态筛选（可选，缺省不过滤）"
+            "description": "审核状态筛选（可选，缺省不过滤；rejected 同时表示已停用）"
           },
           {
             "name": "keyword",
@@ -511,7 +511,8 @@
               "pending",
               "approved",
               "rejected"
-            ]
+            ],
+            "description": "审核状态。rejected 同时表示已停用：平台没有单独的禁用状态，管理员把已通过审核的用户改回 rejected 就是停用，该用户的所有令牌立即失效；重新通过审核后恢复。"
           },
           "reviewedAt": {
             "type": "string",
@@ -669,7 +670,8 @@
               "pending",
               "approved",
               "rejected"
-            ]
+            ],
+            "description": "审核状态。rejected 同时表示已停用：平台没有单独的禁用状态，管理员把已通过审核的用户改回 rejected 就是停用，该用户的所有令牌立即失效；重新通过审核后恢复。"
           },
           "createdAt": {
             "type": "string",

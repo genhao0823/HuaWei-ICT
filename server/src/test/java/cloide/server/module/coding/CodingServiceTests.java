@@ -51,6 +51,15 @@ class CodingServiceTests {
         return commit(()->service.record(4,new CodingNodeController.Receipt(worker,id,seq,json.valueToTree(event))));
     }
 
+    /** 后端审计 #11：同一 requestId 重放时，带 FOR UPDATE 的读取返回已有任务；参数不同时返回冲突。 */
+    @Test void replayingTheSameRequestReadsBackTheExistingTask() {
+        CodingService.Task first = commit(()->service.create(2,request));
+        assertEquals(first.taskId(),commit(()->service.create(2,request)).taskId());
+        var different = new CodingController.Create(request.requestId(),4,"orders","a".repeat(40),"另一个需求",null,false,null);
+        assertThrows(BusinessException.class,()->commit(()->service.create(2,different)));
+        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM project_coding_tasks WHERE project_id=?",Integer.class,2));
+    }
+
     @Test void onceOnlyDispatchAndApprovalBoundToContent() {
         assertEquals(id.toString(),commit(()->service.create(2,request)).taskId());
         assertEquals("start",poll(null).get("action"));

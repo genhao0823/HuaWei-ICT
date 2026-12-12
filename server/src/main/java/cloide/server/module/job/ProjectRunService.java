@@ -6,7 +6,6 @@ import cloide.server.module.project.service.ProjectAccess;
 import cloide.server.module.repository.MergeBuildService;
 import cloide.server.module.repository.SourceBaselineService;
 import java.time.Clock;
-import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -99,11 +98,16 @@ public class ProjectRunService {
         return store.logs(jobId, after);
     }
 
+    /**
+     * 取消作业。与编码任务的 {@code CodingService.manageable()} 同口径：调用者须能在目标节点上运行，
+     * 且只有发起人、项目负责人和平台管理员可以取消，其它开发者返回 403（后端审计 #12）。
+     */
     @Transactional
     public ProjectRun cancel(long projectId, String jobId) {
         access.requireRead(projectId);
         ProjectRun run = store.lockForProject(projectId, jobId);
         access.requireRun(projectId, run.serverId());
+        if (run.createdBy() != access.principal().id()) access.requireOwner(projectId);
         if (Set.of("queued", "dispatched", "running").contains(run.status())) {
             store.status(jobId, run.status().equals("queued") ? "cancelled" : "cancelling");
             wakeups.ifAvailable(events -> events.enqueue(run));
@@ -123,14 +127,19 @@ public class ProjectRunService {
         if (run.status().equals("cancelling")) {
             return Optional.of(new Dispatch("job.cancel", Map.of("job_id", run.jobId())));
         }
-        var deadline = run.createdAt().plusMinutes(30).toInstant();
-        if (!deadline.isAfter(clock.instant()) || !access.canRun(run.createdBy(), run.projectId(), serverId)) {
+        var deadline = run.createdAt().plus(ProjectRun.DEADLINE).toInstant();
+        boolean expired = !deadline.isAfter(clock.instant());
+        if (expired || !access.canRun(run.createdBy(), run.projectId(), serverId)) {
             // 从未派发的作业可立即取消；曾派发的只能请求节点核实最终效果。
+            String reason = expired ? ProjectRun.CANCEL_DEADLINE_EXCEEDED : ProjectRun.CANCEL_AUTHORIZATION_REVOKED;
             if (run.status().equals("queued")) {
-                store.status(run.jobId(), "cancelled");
+                store.status(run.jobId(), "cancelled", reason);
                 return Optional.empty();
             }
-            store.status(run.jobId(), "cancelling");
+            // 已经在取消中的作业保留原有的原因，可能来自用户，不覆盖。
+            if (!"cancelling".equals(run.status())) {
+                store.status(run.jobId(), "cancelling", reason);
+            }
             return Optional.of(new Dispatch("job.cancel", Map.of("job_id", run.jobId())));
         }
         if (run.status().equals("queued")) {
@@ -163,13 +172,19 @@ public class ProjectRunService {
     }
 
     /**
-     * 超时终态兜底：deadline（创建后 30 分钟）加 5 分钟宽限后仍未收到节点回执的作业落
-     * uncertain。节点永久离线时这是 dispatched/running/cancelling 唯一的收敛路径
-     * （next() 依赖目标节点的活会话）；节点回归后 finish() 仍可按真实回执覆盖核实。
+     * 超时兜底，每 30 秒一轮。
+     *
+     * <p>排队作业过了截止时间（创建后 30 分钟）直接取消并记录原因。截止时间此前只在 next() 里判定，
+     * 而 next() 依赖节点来取作业，节点离线期间创建的作业会一直排在队列里（后端审计 #18）。</p>
+     *
+     * <p>deadline 加 5 分钟宽限后仍未收到节点回执的活跃作业落 uncertain。节点永久离线时这是
+     * dispatched/running/cancelling 唯一的收敛路径；节点回归后 finish() 仍可按真实回执覆盖核实。</p>
      */
     @Scheduled(fixedDelay=30000)
     public void expireStaleRuns() {
-        store.expireStale(LocalDateTime.ofInstant(clock.instant().minus(Duration.ofMinutes(35)), ZoneOffset.UTC));
+        LocalDateTime now = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
+        store.cancelExpiredQueued(now.minus(ProjectRun.DEADLINE));
+        store.expireStale(now.minus(ProjectRun.DEADLINE).minus(ProjectRun.GRACE));
         notifyMergeBuilds(null, null, null);
     }
 

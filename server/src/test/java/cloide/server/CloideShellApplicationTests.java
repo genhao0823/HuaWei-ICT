@@ -2,6 +2,8 @@ package cloide.server;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 
 import cloide.server.module.auth.mapper.AuthBootstrapStateMapper;
 import cloide.server.module.auth.mapper.UserMapper;
@@ -123,5 +125,23 @@ class CloideShellApplicationTests {
     void schedulerUsesTheConfiguredPoolInsteadOfASingleThread() {
         assertInstanceOf(org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler.class, taskScheduler);
         assertEquals(4, ((org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler) taskScheduler).getPoolSize());
+    }
+
+    @Autowired
+    private cloide.server.websocket.AgentConnectionRegistry agentConnectionRegistry;
+
+    @Autowired
+    private cloide.server.websocket.TerminalRelayLifecycleService terminalRelayLifecycleService;
+
+    /** 后端审计 #13：注册表靠延迟注入拿到终端收口服务，撤销令牌时才会收口终端会话。 */
+    @Test
+    @SuppressWarnings("unchecked")
+    void agentConnectionRegistryShouldBeWiredToTerminalLifecycle() {
+        org.springframework.beans.factory.ObjectProvider<cloide.server.websocket.TerminalRelayLifecycleService> provider =
+                (org.springframework.beans.factory.ObjectProvider<cloide.server.websocket.TerminalRelayLifecycleService>)
+                        org.springframework.test.util.ReflectionTestUtils.getField(agentConnectionRegistry, "terminalLifecycle");
+
+        assertNotNull(provider);
+        assertSame(terminalRelayLifecycleService, provider.getIfAvailable());
     }
 }

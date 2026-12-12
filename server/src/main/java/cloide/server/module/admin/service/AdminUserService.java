@@ -23,11 +23,11 @@ public interface AdminUserService {
     PageResult<AdminUserVo> pageUsers(String status, String keyword, int page, int pageSize);
 
     /**
-     * 批量审核待审核用户（approve/reject）。
+     * 批量审核用户（approve/reject），单个用户的流转规则与单个审核相同。
      *
      * <p>逐 id 原子审核：单个失败不影响其余项，返回处理统计与失败明细。</p>
      *
-     * @param userIds        待审核用户 ID 列表（非空）
+     * @param userIds        目标用户 ID 列表（非空）
      * @param targetStatus   目标审核状态（approved/rejected）
      * @param operatorUserId 审核管理员 ID
      * @return 处理统计（processed/failed/failedIds）
@@ -35,18 +35,19 @@ public interface AdminUserService {
     BatchReviewResult batchUpdateReviewStatus(List<Long> userIds, String targetStatus, Long operatorUserId);
 
     /**
-     * 审核通过待审核用户。
+     * 审核通过用户。待审核和已被拒绝的用户都可以通过审核。
      *
-     * @param userId 待审核用户 ID
+     * @param userId 目标用户 ID
      * @param operatorUserId 审核管理员 ID
      * @return 审核后的用户公开信息
      */
     CurrentUserVo approveUser(Long userId, Long operatorUserId);
 
     /**
-     * 拒绝待审核用户。
+     * 拒绝用户。待审核和已通过审核的用户都可以被拒绝；拒绝已通过审核的用户等于停用，
+     * 该用户的令牌随即失效。
      *
-     * @param userId 待审核用户 ID
+     * @param userId 目标用户 ID
      * @param operatorUserId 审核管理员 ID
      * @return 审核后的用户公开信息
      */

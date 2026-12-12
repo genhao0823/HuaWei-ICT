@@ -47,13 +47,21 @@ class ProjectRunServiceTests {
         new ResourceDatabasePopulator(
                 new ClassPathResource("db/migration/V39__create_project_runs.sql"),
                 new ClassPathResource("db/migration/V52__project_runs_sweep_index.sql"),
-                new ClassPathResource("db/migration/V54__snapshot_baselines.sql")).execute(db);
+                new ClassPathResource("db/migration/V54__snapshot_baselines.sql"),
+                new ClassPathResource("db/migration/V64__project_runs_cancel_reason.sql")).execute(db);
         jdbc = new JdbcTemplate(db);
         tx = new TransactionTemplate(new DataSourceTransactionManager(db));
         service = new ProjectRunService(new ProjectRunStore(jdbc), access,
                 new SourceBaselineService(jdbc, access, new SourceSyncStore(jdbc)), clock,
                 new DefaultListableBeanFactory().getBeanProvider(RunWakeupEvents.class));
         when(access.canRun(USER, PROJECT, NODE)).thenReturn(true);
+        login(USER);
+    }
+
+    /** 让替身返回当前登录用户；取消作业要拿它和作业发起人比较。 */
+    private void login(long userId) {
+        when(access.principal()).thenReturn(
+                new cloide.server.security.AuthenticatedUser(userId, "user-" + userId, "user", "approved", null, null));
     }
 
     @org.junit.jupiter.api.AfterEach
@@ -110,6 +118,8 @@ class ProjectRunServiceTests {
         when(access.canRun(USER, PROJECT, NODE)).thenReturn(false);
         assertTrue(committed(() -> service.next(NODE)).isEmpty());
         assertEquals("cancelled", service.read(PROJECT, id).status());
+        // 后端审计 #18：因发起人失去派发权限而取消的作业记录原因。
+        assertEquals("authorization_revoked", service.read(PROJECT, id).cancelReason());
         var second = new RunRequest(NODE, "orders", request.commitSha(), UUID.randomUUID(), null);
         var dispatched = committed(() -> service.create(PROJECT, USER, second));
         when(access.canRun(USER, PROJECT, NODE)).thenReturn(true);
@@ -117,6 +127,7 @@ class ProjectRunServiceTests {
         when(access.canRun(USER, PROJECT, NODE)).thenReturn(false);
         assertEquals("job.cancel", committed(() -> service.next(NODE)).orElseThrow().type());
         assertEquals("cancelling", service.read(PROJECT, dispatched.jobId()).status());
+        assertEquals("authorization_revoked", service.read(PROJECT, dispatched.jobId()).cancelReason());
         service.finish(NODE, dispatched.jobId(), "succeeded", 0, "completed before cancellation");
         assertEquals("succeeded", service.read(PROJECT, dispatched.jobId()).status());
     }
@@ -125,12 +136,98 @@ class ProjectRunServiceTests {
     void cancellationBeforeDispatchAndExpiredQueueNeverStartAProcess() {
         String id = enqueue();
         assertEquals("cancelled", committed(() -> service.cancel(PROJECT, id)).status());
+        // 用户取消的作业不带服务端的取消原因。
+        assertNull(service.read(PROJECT, id).cancelReason());
         assertTrue(committed(() -> service.next(NODE)).isEmpty());
         var next = new RunRequest(NODE, "orders", request.commitSha(), UUID.randomUUID(), null);
         String expired = committed(() -> service.create(PROJECT, USER, next)).jobId();
         jdbc.update("UPDATE project_runs SET created_at = ? WHERE job_id = ?", LocalDateTime.now(clock).minusMinutes(31), expired);
         assertTrue(committed(() -> service.next(NODE)).isEmpty());
         assertEquals("cancelled", service.read(PROJECT, expired).status());
+        // 节点来取作业时发现过了截止时间：与超时扫描同一个原因。
+        assertEquals("deadline_exceeded", service.read(PROJECT, expired).cancelReason());
+    }
+
+    /** 后端审计 #18 场景一：节点一直不来取作业，超时扫描在截止时间后直接取消排队作业并记录原因。 */
+    @Test
+    void staleQueuedRunsAreCancelledByTheSweepWithoutTheNodeComingBack() {
+        String expired = enqueue();
+        // 卡片是把时钟拨快 3 小时；这里用固定时钟，改为把创建时间拨回 3 小时。
+        jdbc.update("UPDATE project_runs SET created_at = ? WHERE job_id = ?",
+                LocalDateTime.now(clock).minusHours(3), expired);
+        String fresh = enqueueOther();
+
+        service.expireStaleRuns();
+
+        var run = service.read(PROJECT, expired);
+        assertEquals("cancelled", run.status());
+        assertEquals("deadline_exceeded", run.cancelReason());
+        // 队首取消之后，排在后面的作业照常派发，不会跟着卡 30 分钟。
+        assertEquals("job.execute", committed(() -> service.next(NODE)).orElseThrow().type());
+        assertEquals(fresh, service.read(PROJECT, fresh).jobId());
+        assertEquals("dispatched", service.read(PROJECT, fresh).status());
+        assertNull(service.read(PROJECT, fresh).cancelReason());
+    }
+
+    /** 还没到截止时间的排队作业不会被扫描动到，留给节点来取。 */
+    @Test
+    void queuedRunsBeforeTheDeadlineAreLeftAloneByTheSweep() {
+        String id = enqueue();
+        jdbc.update("UPDATE project_runs SET created_at = ? WHERE job_id = ?",
+                LocalDateTime.now(clock).minusMinutes(29), id);
+
+        service.expireStaleRuns();
+
+        assertEquals("queued", service.read(PROJECT, id).status());
+        assertNull(service.read(PROJECT, id).cancelReason());
+    }
+
+    /** 已在取消中的作业保留原来的原因：用户发起的取消不会在截止后被改写成服务端原因。 */
+    @Test
+    void cancellingJobKeepsItsReasonWhenTheDeadlinePassesLater() {
+        String id = enqueue();
+        committed(() -> service.next(NODE));
+        assertEquals("cancelling", committed(() -> service.cancel(PROJECT, id)).status());
+        jdbc.update("UPDATE project_runs SET created_at = ? WHERE job_id = ?",
+                LocalDateTime.now(clock).minusMinutes(31), id);
+
+        assertEquals("job.cancel", committed(() -> service.next(NODE)).orElseThrow().type());
+
+        var run = service.read(PROJECT, id);
+        assertEquals("cancelling", run.status());
+        assertNull(run.cancelReason());
+    }
+
+    /** 后端审计 #12：不是发起人的开发者取消作业时必须通过项目负责人校验，校验不过返回 403，作业不变。 */
+    @Test
+    void cancellingSomeoneElsesJobRequiresProjectOwner() {
+        String id = enqueue();
+        login(5L);
+        doThrow(new BusinessException(ErrorCode.FORBIDDEN)).when(access).requireOwner(PROJECT);
+
+        assertEquals(ErrorCode.FORBIDDEN, assertThrows(BusinessException.class,
+                () -> committed(() -> service.cancel(PROJECT, id))).getErrorCode());
+        assertEquals("queued", service.read(PROJECT, id).status());
+        verify(access).requireOwner(PROJECT);
+    }
+
+    /** 后端审计 #12：发起人取消自己的作业不触发负责人校验，其它成员取消时才走这项校验。 */
+    @Test
+    void creatorCancelsWithoutOwnerCheckAndOthersGoThroughIt() {
+        String id = enqueue();
+        assertEquals("cancelled", committed(() -> service.cancel(PROJECT, id)).status());
+        verify(access, never()).requireOwner(anyLong());
+
+        String other = enqueueOther();
+        login(5L);
+        assertEquals("cancelled", committed(() -> service.cancel(PROJECT, other)).status());
+        verify(access).requireOwner(PROJECT);
+    }
+
+    private String enqueueOther() {
+        login(USER);
+        var second = new RunRequest(NODE, "orders", request.commitSha(), UUID.randomUUID(), null);
+        return committed(() -> service.create(PROJECT, USER, second)).jobId();
     }
 
     @Test

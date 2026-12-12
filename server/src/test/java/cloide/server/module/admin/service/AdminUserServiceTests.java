@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import cloide.server.common.BusinessException;
@@ -137,15 +138,58 @@ class AdminUserServiceTests {
         assertEquals(ErrorCode.RESOURCE_NOT_FOUND, exception.getErrorCode());
     }
 
-    // 验证已审核用户返回冲突。
+    // 后端审计 #08：拒绝一个已通过审核的普通用户就是停用，返回 rejected。
     @Test
-    void reviewedUserShouldReturnConflict() {
+    void rejectingApprovedUserShouldSucceed() {
         when(userService.getReviewUserById(2L)).thenReturn(user("approved", "user"));
+        when(userService.updateReviewStatus(any(), anyString(), any(), any())).thenReturn(true);
+
+        assertEquals("rejected", adminUserService.rejectUser(2L, 1L).getReviewStatus());
+    }
+
+    // 后端审计 #08：被拒绝的用户可以重新通过审核。
+    @Test
+    void approvingRejectedUserShouldSucceed() {
+        when(userService.getReviewUserById(2L)).thenReturn(user("rejected", "user"));
+        when(userService.updateReviewStatus(any(), anyString(), any(), any())).thenReturn(true);
+
+        assertEquals("approved", adminUserService.approveUser(2L, 1L).getReviewStatus());
+        verify(userService).updateReviewStatus(eq(2L), eq("approved"), eq(1L), any(LocalDateTime.class));
+    }
+
+    // 验证目标状态与当前状态相同时返回冲突：已通过审核的用户再次通过审核。
+    @Test
+    void approvingApprovedUserShouldReturnConflict() {
+        when(userService.getReviewUserById(2L)).thenReturn(user("approved", "user"));
+
+        BusinessException exception = assertThrows(BusinessException.class,
+                () -> adminUserService.approveUser(2L, 1L));
+
+        assertEquals(ErrorCode.RESOURCE_CONFLICT, exception.getErrorCode());
+    }
+
+    // 验证目标状态与当前状态相同时返回冲突：已被拒绝的用户再次被拒绝。
+    @Test
+    void rejectingRejectedUserShouldReturnConflict() {
+        when(userService.getReviewUserById(2L)).thenReturn(user("rejected", "user"));
 
         BusinessException exception = assertThrows(BusinessException.class,
                 () -> adminUserService.rejectUser(2L, 1L));
 
         assertEquals(ErrorCode.RESOURCE_CONFLICT, exception.getErrorCode());
+    }
+
+    // 后端审计 #08：批量拒绝可以一次停用多个已通过审核的用户，已是 rejected 的计入失败。
+    @Test
+    void batchRejectShouldDisableApprovedUsers() {
+        when(userService.getReviewUserById(2L)).thenReturn(user("approved", "user"));
+        when(userService.getReviewUserById(3L)).thenReturn(user("rejected", "user"));
+        when(userService.updateReviewStatus(eq(2L), any(), any(), any())).thenReturn(true);
+
+        BatchReviewResult result = adminUserService.batchUpdateReviewStatus(List.of(2L, 3L), "rejected", 1L);
+
+        assertEquals(1, result.getProcessed());
+        assertEquals(List.of(3L), result.getFailedIds());
     }
 
     // 验证管理员目标返回冲突。

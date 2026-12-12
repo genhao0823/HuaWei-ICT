@@ -18,6 +18,6 @@ public class BatchReviewRequest {
 
     @NotEmpty(message = "user_ids must not be empty")
     @JsonProperty("user_ids")
-    @Schema(description = "待审核用户 ID 列表（非空）")
+    @Schema(description = "目标用户 ID 列表（非空）")
     private List<Long> userIds;
 }

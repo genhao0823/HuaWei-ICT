@@ -35,6 +35,7 @@ class ReleaseProvenanceTests {
                 new ClassPathResource("db/migration/V50__artifact_build_origin.sql"),
                 new ClassPathResource("db/migration/V52__project_runs_sweep_index.sql"),
                 new ClassPathResource("db/migration/V54__snapshot_baselines.sql"),
+                new ClassPathResource("db/migration/V64__project_runs_cancel_reason.sql"),
                 new ClassPathResource("db/migration/V58__merge_build_runs.sql")).execute(db);
         jdbc = new JdbcTemplate(db);
         var factory = new DefaultListableBeanFactory();

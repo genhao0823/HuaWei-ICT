@@ -233,6 +233,23 @@ class JwtAuthenticationFilterTests {
     }
 
     /**
+     * 后端审计 #08：已通过审核的用户被管理员拒绝（停用）后，手里还没过期的 Token 同样返回 401。
+     */
+    @Test
+    void rejectedUserShouldInvalidateExistingToken() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.addHeader("Authorization", "Bearer valid-token");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        when(jwtTokenService.parseToken("valid-token"))
+                .thenReturn(new JwtTokenService.ParsedToken(1L, "alice", "token-id", Instant.parse("2026-08-18T00:00:00Z")));
+        when(userMapper.selectAuthenticationUserById(1L)).thenReturn(user("rejected", "user"));
+
+        filter.doFilter(request, response, (servletRequest, servletResponse) -> { });
+
+        assertEquals(401, response.getStatus());
+    }
+
+    /**
      * 验证认证成功后的下游异常不会被过滤器误转换为 JWT 内部错误。
      */
     @Test

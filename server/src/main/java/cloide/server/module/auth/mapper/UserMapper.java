@@ -55,13 +55,13 @@ public interface UserMapper extends BaseMapper<UserEntity> {
             @Param("keyword") String keyword);
 
     /**
-     * 仅当目标仍是待审核普通用户时原子更新审核结果。
+     * 目标是普通用户、且目标状态与当前状态不同时，原子更新审核结果。
      *
      * @param userId       用户 ID
      * @param reviewStatus 目标审核状态
      * @param reviewedBy   审核人 ID
      * @param reviewedAt   审核时间
-     * @return 更新行数（0 表示状态已变化或行不存在）
+     * @return 更新行数（0 表示状态没变化或行不存在）
      */
     int updateReviewStatus(
             @Param("userId") Long userId,
