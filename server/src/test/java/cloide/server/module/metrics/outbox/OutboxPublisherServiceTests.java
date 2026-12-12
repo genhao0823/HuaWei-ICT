@@ -11,6 +11,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import cloide.server.config.AppProperties;
+import cloide.server.config.RabbitMqTopologyConfig;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
@@ -37,7 +38,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 class OutboxPublisherServiceTests {
 
     private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-07-31T10:00:00Z"), ZoneOffset.UTC);
-    private static final String EXCHANGE = "cloide.events";
+    // 后端审计 #22：交换机名取拓扑常量，与拓扑声明和监听器绑定一致。
+    private static final String EXCHANGE = RabbitMqTopologyConfig.EVENTS_EXCHANGE;
     private static final String ROUTING_KEY = "metrics.reported.v1";
 
     @Mock
@@ -53,11 +55,21 @@ class OutboxPublisherServiceTests {
     @BeforeEach
     void setUp() {
         properties = new AppProperties();
-        properties.getRabbitmq().setExchange(EXCHANGE);
         properties.getRabbitmq().setBatchSize(100);
         properties.getRabbitmq().setPublishTimeoutMs(1000);
         properties.getRabbitmq().setMaxBackoffSeconds(300);
         service = new OutboxPublisherServiceImpl(outboxMapper, rabbitTemplate, transactionTemplate, properties, CLOCK);
+    }
+
+    /** 后端审计 #22：发布器把消息发到拓扑声明的那个交换机，不读配置项。 */
+    @Test
+    void publishesToTheExchangeDeclaredByTheTopology() {
+        stubRows(row(1L, 0));
+        confirmWith(true);
+
+        service.publishOnce();
+
+        verify(rabbitTemplate).convertAndSend(eq("cloide.events"), eq(ROUTING_KEY), eq("{}"), any(CorrelationData.class));
     }
 
     private void stubRows(OutboxEntity... rows) {

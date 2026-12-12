@@ -1239,9 +1239,6 @@ public class AppProperties {
         /** 是否启用 Outbox 发布与 RabbitMQ 就绪检查。 */
         private boolean enabled = true;
 
-        /** 冻结的 Topic Exchange 名（rabbitmq-topology-v1.md §二）。 */
-        private String exchange = "cloide.events";
-
         /** 发布器轮询间隔（毫秒）。 */
         @Min(value = 100, message = "Outbox poll interval must be at least 100 ms")
         @Max(value = 60000, message = "Outbox poll interval must not exceed 60000 ms")
@@ -1340,24 +1337,6 @@ public class AppProperties {
          */
         public void setEnabled(boolean enabled) {
             this.enabled = enabled;
-        }
-
-        /**
-         * 获取 Topic Exchange 名称。
-         *
-         * @return Exchange 名称
-         */
-        public String getExchange() {
-            return exchange;
-        }
-
-        /**
-         * 设置 Topic Exchange 名称。
-         *
-         * @param exchange Exchange 名称
-         */
-        public void setExchange(String exchange) {
-            this.exchange = exchange;
         }
 
         /**

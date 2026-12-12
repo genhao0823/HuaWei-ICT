@@ -295,7 +295,6 @@ cloide:
     monitor-buffer-size-bytes: ${TERMINAL_MONITOR_BUFFER_SIZE_BYTES:262144}
   rabbitmq:
     enabled: ${OUTBOX_ENABLED:true}
-    exchange: ${OUTBOX_EXCHANGE:cloide.events}
     poll-interval-ms: ${OUTBOX_POLL_INTERVAL_MS:200}
     batch-size: ${OUTBOX_BATCH_SIZE:100}
     publish-timeout-ms: ${OUTBOX_PUBLISH_TIMEOUT_MS:5000}
