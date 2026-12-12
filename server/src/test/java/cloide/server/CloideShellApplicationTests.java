@@ -1,5 +1,8 @@
 package cloide.server;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+
 import cloide.server.module.auth.mapper.AuthBootstrapStateMapper;
 import cloide.server.module.auth.mapper.UserMapper;
 import cloide.server.module.server.mapper.ServerMapper;
@@ -19,6 +22,7 @@ import cloide.server.module.alert.mapper.AlertRecordCleanupMapper;
 import cloide.server.module.alert.mapper.AlertStateMapper;
 import cloide.server.module.terminal.mapper.TerminalSessionMapper;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -33,6 +37,8 @@ import javax.sql.DataSource;
                 + "org.springframework.boot.autoconfigure.flyway.FlywayAutoConfiguration"
 })
 @MockitoBean(types = org.springframework.jdbc.core.JdbcTemplate.class)
+// 没有数据库：数据库时区自检（后端审计 #09）的结果用替身代替。
+@MockitoBean(types = cloide.server.config.DatabaseTimeZoneGuard.Verified.class)
 class CloideShellApplicationTests {
 
     @MockitoBean
@@ -107,5 +113,15 @@ class CloideShellApplicationTests {
     @Test
     void contextLoads() {
         // Verifies that the Spring application context can start.
+    }
+
+    @Autowired
+    private org.springframework.scheduling.TaskScheduler taskScheduler;
+
+    /** 后端审计 #10：调度器必须是按配置建池的线程池调度器，不能退回只有 1 个线程的默认值。 */
+    @Test
+    void schedulerUsesTheConfiguredPoolInsteadOfASingleThread() {
+        assertInstanceOf(org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler.class, taskScheduler);
+        assertEquals(4, ((org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler) taskScheduler).getPoolSize());
     }
 }

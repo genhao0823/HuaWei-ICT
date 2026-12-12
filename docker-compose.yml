@@ -69,6 +69,8 @@ services:
       DB_USE_SSL: ${DB_USE_SSL:-false}
       SERVER_ADDRESS: 0.0.0.0
       SERVER_PORT: 18080
+      # 定时任务调度线程数（后端审计 #10）；不传时 application.yml 默认 4。
+      TASK_SCHEDULING_POOL_SIZE: ${TASK_SCHEDULING_POOL_SIZE:-4}
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
       AES_GCM_KEY: ${AES_GCM_KEY:?set AES_GCM_KEY in .env}
       AUTH_BOOTSTRAP_TOKEN: ${AUTH_BOOTSTRAP_TOKEN:-}

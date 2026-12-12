@@ -11,6 +11,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import cloide.server.config.AppProperties;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -22,6 +23,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.amqp.AmqpException;
+import org.springframework.amqp.core.Message;
+import org.springframework.amqp.core.ReturnedMessage;
 import org.springframework.amqp.rabbit.connection.CorrelationData;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -106,6 +109,27 @@ class OutboxPublisherServiceTests {
         verify(outboxMapper, never()).markPublished(any(), any());
         verify(outboxMapper).markRetry(eq(1L), eq(1),
                 eq(LocalDateTime.of(2026, 7, 31, 10, 0, 2)), eq("broker nack"));
+    }
+
+    /** 已确认但被退回（交换机没有匹配绑定）时走退避重试，不能记成已发布。 */
+    @Test
+    void returnedMessageShouldScheduleRetryEvenWhenAcked() {
+        stubRows(row(1L, 0));
+        doAnswer(invocation -> {
+            CorrelationData correlationData = invocation.getArgument(3);
+            // Broker 对无匹配绑定的强制消息先退回、再确认。
+            correlationData.setReturned(new ReturnedMessage(
+                    new Message("{}".getBytes(StandardCharsets.UTF_8)), 312, "NO_ROUTE", EXCHANGE, ROUTING_KEY));
+            correlationData.getFuture().complete(new CorrelationData.Confirm(true, null));
+            return null;
+        }).when(rabbitTemplate).convertAndSend(eq(EXCHANGE), anyString(), anyString(), any(CorrelationData.class));
+
+        int published = service.publishOnce();
+
+        assertEquals(0, published);
+        verify(outboxMapper, never()).markPublished(any(), any());
+        verify(outboxMapper).markRetry(eq(1L), eq(1),
+                eq(LocalDateTime.of(2026, 7, 31, 10, 0, 2)), eq("unroutable: NO_ROUTE"));
     }
 
     /** Confirm 超时（future 未完成）时同样回写退避，不抛异常。 */

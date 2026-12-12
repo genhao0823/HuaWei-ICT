@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.AmqpException;
+import org.springframework.amqp.core.ReturnedMessage;
 import org.springframework.amqp.rabbit.connection.CorrelationData;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.stereotype.Service;
@@ -78,6 +79,13 @@ public class OutboxPublisherServiceImpl implements OutboxPublisherService {
                     row.getPayload(), correlationData);
             boolean ack = correlationData.getFuture()
                     .get(properties.getPublishTimeoutMs(), TimeUnit.MILLISECONDS).isAck();
+            // 强制路由下，交换机没有匹配绑定时 Broker 先退回、再确认：只看 isAck() 会把退回的消息
+            // 记成已发布，事件永久丢失，不重试也不进死信。退回优先于确认结果。
+            ReturnedMessage returned = correlationData.getReturned();
+            if (returned != null) {
+                markRetry(row, unroutableError(returned));
+                return false;
+            }
             if (ack) {
                 outboxMapper.markPublished(row.getId(), LocalDateTime.now(clock));
                 return true;
@@ -122,5 +130,11 @@ public class OutboxPublisherServiceImpl implements OutboxPublisherService {
         String message = exception.getMessage() == null ? exception.getClass().getSimpleName()
                 : exception.getMessage();
         return message.length() <= 500 ? message : message.substring(0, 500);
+    }
+
+    /** 退回原因只记 Broker 的应答文本（last_error 上限 500），不落消息内容。 */
+    private String unroutableError(ReturnedMessage returned) {
+        String error = "unroutable: " + (returned.getReplyText() == null ? "" : returned.getReplyText());
+        return error.length() <= 500 ? error : error.substring(0, 500);
     }
 }

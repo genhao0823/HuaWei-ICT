@@ -15,8 +15,10 @@ import java.security.*;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.time.*;
 import java.util.*;
+import java.util.concurrent.*;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -30,11 +32,21 @@ public class GitHubApp {
     private final URI origin;
     private final String appId, keyFile, webhookSecret, owner, template;
     private final long installation;
+    /** 读响应体的总时限，从收到响应头算起。 */
+    private final Duration readTimeout;
 
+    // 有两个构造器时必须显式标出注入用的那个，否则 Spring 找不到默认构造器。
+    @Autowired
     public GitHubApp(ObjectMapper json, Clock clock, @Value("${cloide.github.api:https://api.github.com}") URI origin,
             @Value("${cloide.github.app-id:}") String appId, @Value("${cloide.github.private-key-file:}") String keyFile,
             @Value("${cloide.github.installation-id:0}") long installation, @Value("${cloide.github.owner:}") String owner,
             @Value("${cloide.github.template:}") String template, @Value("${cloide.github.webhook-secret:}") String webhookSecret) {
+        this(json, clock, origin, appId, keyFile, installation, owner, template, webhookSecret, Duration.ofSeconds(15));
+    }
+
+    /** 测试用：可缩短读响应体的时限。 */
+    GitHubApp(ObjectMapper json, Clock clock, URI origin, String appId, String keyFile, long installation,
+            String owner, String template, String webhookSecret, Duration readTimeout) {
         boolean local = "http".equals(origin.getScheme()) && "127.0.0.1".equals(origin.getHost());
         if ((!local && !"https".equals(origin.getScheme())) || origin.getHost() == null
                 || origin.getUserInfo()!=null || origin.getQuery()!=null || origin.getFragment()!=null) {
@@ -42,6 +54,7 @@ public class GitHubApp {
         }
         this.json=json; this.clock=clock; this.origin=origin; this.appId=appId; this.keyFile=keyFile;
         this.installation=installation; this.owner=owner; this.template=template; this.webhookSecret=webhookSecret;
+        this.readTimeout=Objects.requireNonNull(readTimeout);
     }
 
     long installation() { return installation; }
@@ -93,7 +106,7 @@ public class GitHubApp {
                             ? ErrorCode.GITHUB_API_UNAVAILABLE : ErrorCode.RESOURCE_CONFLICT);
                 }
                 if (result.statusCode()==404) return json.nullNode();
-                byte[] bytes = input.readNBytes(2*1024*1024+1);
+                byte[] bytes = readBody(input);
                 if (bytes.length>2*1024*1024) throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
                 return json.readTree(bytes);
             }
@@ -102,6 +115,32 @@ public class GitHubApp {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
+        }
+    }
+
+    /**
+     * 读响应体，带总时限。JDK HttpClient 的请求超时只覆盖到收到响应头，之后读流没有时限：
+     * 上游发完响应头后挂起，调用线程会一直阻塞在这里。
+     *
+     * <p>读流放在虚拟线程里等待，超时后取消并由调用方的 try-with-resources 关闭响应流，
+     * 读线程随之中断，不会留在连接上。超时按 GITHUB_API_UNAVAILABLE 上抛，调用方可以重试。</p>
+     */
+    private byte[] readBody(java.io.InputStream input) throws IOException, InterruptedException {
+        var executor = Executors.newVirtualThreadPerTaskExecutor();
+        try {
+            var future = executor.submit(() -> input.readNBytes(2*1024*1024+1));
+            try {
+                return future.get(readTimeout.toMillis(), TimeUnit.MILLISECONDS);
+            } catch (TimeoutException e) {
+                future.cancel(true);
+                throw new BusinessException(ErrorCode.GITHUB_API_UNAVAILABLE);
+            } catch (ExecutionException e) {
+                if (e.getCause() instanceof IOException io) throw io;
+                if (e.getCause() instanceof RuntimeException runtime) throw runtime;
+                throw new IOException(e.getCause());
+            }
+        } finally {
+            executor.shutdownNow();
         }
     }
 

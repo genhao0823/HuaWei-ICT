@@ -6,6 +6,7 @@ import cloide.server.module.ai.service.AiDiagnosisAuditCleanupService;
 import cloide.server.module.ai.service.AiHealthReportCleanupService;
 import cloide.server.module.ai.service.AiQaAuditCleanupService;
 import cloide.server.module.alert.consume.ConsumeRecordCleanupService;
+import cloide.server.module.alert.service.AlertEvaluationService;
 import cloide.server.module.alert.service.AlertNotificationCleanupService;
 import cloide.server.module.alert.service.AlertRecordCleanupService;
 import cloide.server.module.command.CommandAuditCleanupService;
@@ -35,6 +36,9 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 public class DataCleanupSchedules {
 
+    /** 每轮告警状态对账最多处理的状态行数，超出的留到下一轮。 */
+    private static final int ALERT_STATE_RECONCILE_LIMIT = 1000;
+
     private final ObjectProvider<MetricsCleanupService> metricsCleanup;
     private final ObjectProvider<IngestionCleanupService> ingestionCleanup;
     private final ObjectProvider<AlertRecordCleanupService> alertRecordCleanup;
@@ -47,6 +51,9 @@ public class DataCleanupSchedules {
     private final ObjectProvider<AiQaAuditCleanupService> aiQaAuditCleanup;
     private final ObjectProvider<CommandAuditCleanupService> commandAuditCleanup;
     private final ObjectProvider<AiHealthReportCleanupService> aiHealthReportCleanup;
+
+    /** 告警评估服务不经开关装配，这里沿用懒获取，与本类其余协作者的取法一致。 */
+    private final ObjectProvider<AlertEvaluationService> alertEvaluation;
 
     /** 触发 Metrics 过期清理。 */
     @Scheduled(cron = "${cloide.metrics.cleanup-cron:0 0 3 * * ?}")
@@ -66,9 +73,21 @@ public class DataCleanupSchedules {
         }
     }
 
-    /** 触发告警记录过期清理。 */
+    /** 触发告警记录过期清理；同一次扫描先对账收口「规则已删除或停用」的状态行（后端审计 #17）。 */
     @Scheduled(cron = "${cloide.alert.record-cleanup-cron:0 0 3 * * ?}")
     public void cleanupExpiredAlertRecords() {
+        AlertEvaluationService evaluation = alertEvaluation.getIfAvailable();
+        if (evaluation != null) {
+            try {
+                int closed = evaluation.reconcileStatesOfInactiveRules(ALERT_STATE_RECONCILE_LIMIT);
+                if (closed > 0) {
+                    log.info("Alert state reconcile closed {} state(s) of deleted or disabled rules", closed);
+                }
+            } catch (RuntimeException exception) {
+                // 对账失败不影响保留期清理，也不让本轮调度中断：记录后下一轮重试。
+                log.warn("Alert state reconcile failed", exception);
+            }
+        }
         AlertRecordCleanupService service = alertRecordCleanup.getIfAvailable();
         if (service != null) {
             run("Alert record cleanup", service::cleanupExpiredAlertRecords);

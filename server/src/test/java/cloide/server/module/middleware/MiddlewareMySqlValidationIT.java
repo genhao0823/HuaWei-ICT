@@ -292,17 +292,34 @@ class MiddlewareMySqlValidationIT {
         assertEquals(deadline, jdbcTemplate.queryForObject("""
                 SELECT deadline FROM project_middleware_operations WHERE operation_id=?
                 """, LocalDateTime.class, row.operationId()));
-        // 既有映射（getTimestamp → toLocalDateTime → toString）也必须保留微秒。该映射按 JVM 默认时区还原，
-        // 只有 JVM 时区与连接参数 serverTimezone（DB_TIMEZONE）一致时才等于写入值——部署同样依赖这一点。
-        var dbZone = java.time.ZoneId.of(System.getenv().getOrDefault("DB_TIMEZONE", "Asia/Shanghai"));
-        assertEquals(dbZone.getRules(), java.time.ZoneId.systemDefault().getRules(),
-                "运行本 IT 时 JVM 时区须与 DB_TIMEZONE 一致，例如 TZ=UTC 且 DB_TIMEZONE=UTC");
+        // 读取按字面量（后端审计 #09）：不再经过 getTimestamp().toLocalDateTime()，结果与 JVM 默认时区、
+        // MySQL 服务器时区都无关，微秒保留。
         assertEquals("2099-01-01T11:00:00.654321", store.read(PROJECT, row.operationId()).deadline());
         store.insertInstance(PROJECT, MISC_SERVER, "pg-micros", "postgres", "/srv/cloide/pg-micros", null, ACTOR,
                 created);
         assertEquals(created, jdbcTemplate.queryForObject("""
                 SELECT created_at FROM project_middleware_instances WHERE project_id=? AND name=?
                 """, LocalDateTime.class, PROJECT, "pg-micros"));
+    }
+
+    /**
+     * 后端审计 #09：reported_at 由数据库生成（CURRENT_TIMESTAMP）。连接把会话时区固定为 UTC、读取按字面量，
+     * 所以它等于 UTC 当前时间，与 MySQL 服务器时区和 JVM 时区无关。
+     */
+    @Test
+    void nodeCapabilitiesReportedAtIsUtcRegardlessOfServerAndJvmTimeZone() throws Exception {
+        seedServiceFixtures();
+        login(ACTOR);
+        var access = new ProjectAccess(jdbcTemplate);
+        var capabilities = new NodeCapabilities(jdbcTemplate, json, access);
+
+        capabilities.record(NODE, json.readTree(
+                "{\"os\":\"linux\",\"arch\":\"amd64\",\"cpus\":4,\"toolchains\":[\"git\"],\"repositories\":[]}"));
+
+        LocalDateTime reportedAt = capabilities.get(PROJECT, NODE).reportedAt();
+        LocalDateTime utcNow = LocalDateTime.now(ZoneOffset.UTC);
+        assertTrue(reportedAt.isAfter(utcNow.minusMinutes(1)) && reportedAt.isBefore(utcNow.plusMinutes(1)),
+                "reportedAt=" + reportedAt + "，UTC 当前时间=" + utcNow);
     }
 
     /** 主路径：register → create(backup) → next(poll) → accepted → finish → 幂等重放，全部走真实 MySQL。 */

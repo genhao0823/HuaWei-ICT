@@ -21,6 +21,24 @@
         SELECT <include refid="StateColumns"/> FROM alert_states
         WHERE server_id = #{serverId}
     </select>
+    <!-- 收口用（后端审计 #17）：锁定读。拿到的是最新已提交的版本号并锁住这些行，
+         否则按快照读到的旧版本去删，会与并发的评估写入（每次持续越界都 version+1）冲突。 -->
+    <select id="selectByRuleId" resultMap="AlertStateResultMap">
+        SELECT <include refid="StateColumns"/> FROM alert_states
+        WHERE rule_id = #{ruleId}
+        ORDER BY id
+        FOR UPDATE
+    </select>
+    <!-- 对账（后端审计 #17）：规则已不存在、已软删或已停用，却仍留着状态行。 -->
+    <select id="selectStatesOfInactiveRules" resultMap="AlertStateResultMap">
+        SELECT s.id, s.rule_id, s.server_id, s.active, s.breach_count, s.alert_record_id, s.first_triggered_at,
+            s.last_triggered_at, s.resolved_at, s.version, s.created_at, s.updated_at
+        FROM alert_states s
+        LEFT JOIN alert_rules r ON r.id = s.rule_id
+        WHERE r.id IS NULL OR r.deleted = 1 OR r.enabled = 0
+        ORDER BY s.id
+        LIMIT #{limit}
+    </select>
     <insert id="insertState" useGeneratedKeys="true" keyProperty="state.id">
         INSERT INTO alert_states (rule_id, server_id, active, breach_count, alert_record_id, first_triggered_at, last_triggered_at, version)
         VALUES (#{state.ruleId}, #{state.serverId}, #{state.active}, #{state.breachCount}, #{state.alertRecordId},

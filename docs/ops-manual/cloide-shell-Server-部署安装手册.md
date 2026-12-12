@@ -31,7 +31,7 @@ Go Agent（部署到被监控服务器）
 | 组件 | 版本要求 | 说明 |
 |---|---|---|
 | JDK | 21 LTS | 后端编译与运行 |
-| MySQL | 8.4（本地）；华为云 RDS 8.0 | Flyway V1-V37；`utf8mb4`；专用账号最小权限 |
+| MySQL | 8.4（本地）；华为云 RDS 8.0 | Flyway V1-V37；`utf8mb4`；专用账号最小权限。服务器时区不限，应用连接固定按 UTC，启动时自检 |
 | RabbitMQ | 4.3.x + Erlang 27.x | RabbitMQ 4.3 与 Erlang 29 不兼容（horus），按官方支持矩阵选 Erlang 27 |
 | Nginx | 1.24+ | 反代 REST/WS；不再需要 SPA fallback |
 | Node.js | 不需要 | Java 中控无需 Node.js；选装 Pi 编码节点需要 Node.js 24 |
@@ -48,6 +48,8 @@ FLUSH PRIVILEGES;
 ```
 
 > 账号仅限 `localhost`；数据库密码通过 `server.env` 注入，不入库、不落日志。
+>
+> 时区：不需要为 MySQL 设置时区，也不要求它装载时区表。应用把连接的会话时区固定为 UTC，启动时校验（2026-12-12 起）。老部署升级上来的，见《升级与回滚手册》第五节。
 
 ### 3.2 RabbitMQ vhost 与用户
 
@@ -94,8 +96,10 @@ sudo systemctl restart cloide-server
 |---|---|
 | `DB_HOST/DB_PORT/DB_NAME/DB_USER/DB_PASSWORD` | 数据库连接 |
 | `DB_USE_SSL` | 华为云 RDS 建议 `true`；本地 MySQL 无证书时保持 `false` |
+| `DB_TIMEZONE` | 已删除（2026-12-12）。数据库时区不需要配置，连接固定按 UTC，启动时自检；旧 `server.env` 里留着也不再生效 |
 | `JWT_SECRET` / `AES_GCM_KEY` | **必须备份**（丢失 = SSH 凭据密文永久不可解密） |
 | `SERVER_ADDRESS=127.0.0.1` `SERVER_PORT=18080` | 生产仅回环监听，由 Nginx 反代 |
+| `TASK_SCHEDULING_POOL_SIZE` | 定时任务调度线程数，默认 `4`；不要开启 `spring.threads.virtual.enabled`，开启后该值不生效 |
 | `SPRING_RABBITMQ_*` | RabbitMQ 连接（host/port/virtual-host/username/password） |
 | `AGENT_TRUSTED_PROXY_CIDRS` | 反向代理信任列表（生产默认仅本机） |
 | `CORS_ALLOWED_ORIGINS` | 根据企业客户端实际 HTTPS 来源配置，纯 API 调用可留空 |

@@ -162,6 +162,8 @@ AI 错误码已由 Java 主线定稿（`ErrorCode.java`）：`42906` AI 限流�
 | 40001 | invalid username or password | 登录凭据错误 |
 | 40002 | invalid request parameter | 请求参数/字段校验失败 |
 | 40003 | terminal invalid payload | 终端消息载荷非法 |
+| 40500 | method not allowed | 请求方法不支持（HTTP 405，带 Allow 头） |
+| 41500 | unsupported media type | 请求体媒体类型不支持（HTTP 415） |
 | 40100 | unauthorized | 未鉴权或 JWT 失效 |
 | 40300 | forbidden | 已认证但权限不足 / 待审核用户登录 |
 | 40301 | ssh target forbidden | SSH 出站策略不允许 |

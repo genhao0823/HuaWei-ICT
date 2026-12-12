@@ -21,6 +21,19 @@ public interface AlertStateMapper {
      */
     List<AlertStateEntity> selectByServerId(@Param("serverId") Long serverId);
 
+    /**
+     * 查询某条规则的全部状态行（活跃告警与逃逸窗口计数行），按 id 升序。
+     * 锁定读（FOR UPDATE）：读最新已提交的版本号并锁住这些行直到事务结束，
+     * 只在收口规则的调用方事务里使用。
+     */
+    List<AlertStateEntity> selectByRuleId(@Param("ruleId") Long ruleId);
+
+    /**
+     * 对账用（后端审计 #17）：规则已不存在、已软删或已停用，却仍留着状态行的，
+     * 按 id 升序最多取 limit 条。
+     */
+    List<AlertStateEntity> selectStatesOfInactiveRules(@Param("limit") int limit);
+
     /** 插入新状态行，回写主键。 */
     int insertState(@Param("state") AlertStateEntity state);
 

@@ -1,15 +1,21 @@
 package cloide.server.scheduler;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import cloide.server.module.alert.service.AlertEvaluationService;
 import cloide.server.module.alert.service.AlertNotificationCleanupService;
+import cloide.server.module.alert.service.AlertRecordCleanupService;
 import cloide.server.module.metrics.outbox.OutboxCleanupService;
 import cloide.server.module.metrics.service.MetricsCleanupService;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 import org.mockito.Mockito;
 import org.springframework.beans.factory.ObjectProvider;
 
@@ -30,7 +36,7 @@ class DataCleanupSchedulesTests {
         DataCleanupSchedules schedules = new DataCleanupSchedules(
                 provider(metrics), provider(null), provider(null), provider(null), provider(null),
                 provider(outbox), provider(null), provider(null), provider(null), provider(null),
-                provider(null), provider(null));
+                provider(null), provider(null), provider(null));
 
         schedules.cleanupExpiredMetrics();
         schedules.cleanupExpiredPublishedOutbox();
@@ -48,7 +54,7 @@ class DataCleanupSchedulesTests {
         DataCleanupSchedules schedules = new DataCleanupSchedules(
                 provider(null), provider(null), provider(null), provider(service), provider(null),
                 provider(null), provider(null), provider(null), provider(null), provider(null),
-                provider(null), provider(null));
+                provider(null), provider(null), provider(null));
 
         schedules.cleanupExpiredNotifications();
 
@@ -63,11 +69,62 @@ class DataCleanupSchedulesTests {
         DataCleanupSchedules schedules = new DataCleanupSchedules(
                 provider(null), provider(null), provider(null), provider(null), provider(null),
                 provider(null), provider(null), provider(null), provider(null), provider(null),
-                provider(null), provider(null));
+                provider(null), provider(null), provider(null));
 
         schedules.cleanupExpiredMetrics();
 
         verifyNoInteractions(service);
+    }
+
+    /** 后端审计 #17：告警清理这一轮先对账收口「规则已删除或停用」的状态行，再做保留期清理。 */
+    @Test
+    void alertCleanupShouldReconcileStatesOfInactiveRulesBeforeCleanup() {
+        AlertEvaluationService evaluation = Mockito.mock(AlertEvaluationService.class);
+        AlertRecordCleanupService cleanup = Mockito.mock(AlertRecordCleanupService.class);
+        when(cleanup.cleanupExpiredAlertRecords()).thenReturn(Optional.empty());
+
+        DataCleanupSchedules schedules = alertCleanupSchedules(evaluation, cleanup);
+
+        schedules.cleanupExpiredAlertRecords();
+
+        InOrder order = inOrder(evaluation, cleanup);
+        order.verify(evaluation).reconcileStatesOfInactiveRules(1000);
+        order.verify(cleanup).cleanupExpiredAlertRecords();
+    }
+
+    /** 对账失败只影响这一步：同一轮的保留期清理照常执行，对账留到下一轮重试。 */
+    @Test
+    void reconcileFailureShouldNotBlockAlertRecordCleanup() {
+        AlertEvaluationService evaluation = Mockito.mock(AlertEvaluationService.class);
+        when(evaluation.reconcileStatesOfInactiveRules(anyInt())).thenThrow(new IllegalStateException("lock wait timeout"));
+        AlertRecordCleanupService cleanup = Mockito.mock(AlertRecordCleanupService.class);
+        when(cleanup.cleanupExpiredAlertRecords()).thenReturn(Optional.empty());
+
+        DataCleanupSchedules schedules = alertCleanupSchedules(evaluation, cleanup);
+
+        assertDoesNotThrow(schedules::cleanupExpiredAlertRecords);
+
+        verify(cleanup).cleanupExpiredAlertRecords();
+    }
+
+    /** 保留期清理关闭（服务 Bean 未装配）时对账照常执行：它修的是状态，不是保留期。 */
+    @Test
+    void reconcileShouldRunEvenWhenAlertRecordCleanupIsAbsent() {
+        AlertEvaluationService evaluation = Mockito.mock(AlertEvaluationService.class);
+
+        DataCleanupSchedules schedules = alertCleanupSchedules(evaluation, null);
+
+        schedules.cleanupExpiredAlertRecords();
+
+        verify(evaluation).reconcileStatesOfInactiveRules(1000);
+    }
+
+    private DataCleanupSchedules alertCleanupSchedules(AlertEvaluationService evaluation,
+            AlertRecordCleanupService cleanup) {
+        return new DataCleanupSchedules(
+                provider(null), provider(null), provider(cleanup), provider(null), provider(null),
+                provider(null), provider(null), provider(null), provider(null), provider(null),
+                provider(null), provider(null), provider(evaluation));
     }
 
     /** 构造返回固定 Bean 的 ObjectProvider 桩；null 表示 Bean 未装配。 */

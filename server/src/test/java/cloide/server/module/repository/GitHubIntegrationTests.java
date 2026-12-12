@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 import cloide.server.common.BusinessException;
+import cloide.server.common.ErrorCode;
 import cloide.server.module.coding.CodingService;
 import cloide.server.module.project.service.ProjectAccess;
 import cloide.server.security.AuthenticatedUser;
@@ -16,6 +17,8 @@ import java.nio.file.*;
 import java.security.*;
 import java.time.*;
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -163,6 +166,27 @@ class GitHubIntegrationTests {
         service.webhook(delivery,"pull_request",sig,bytes);
         assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM github_deliveries",Integer.class));
         assertEquals("merged",service.pulls(1,8).getFirst().prState());
+    }
+
+    @Test void stalledResponseBodyFailsWithinTheReadDeadline() {
+        var stall=new CountDownLatch(1);
+        // 发完响应头和首字节后挂起，直到测试结束才放行：请求超时只覆盖到响应头，不会触发。
+        server.createContext("/stall",exchange -> {
+            try {
+                exchange.sendResponseHeaders(200,0);
+                exchange.getResponseBody().write('{');
+                exchange.getResponseBody().flush();
+                stall.await(10,TimeUnit.SECONDS);
+            } catch (Exception ignored) {
+            } finally { exchange.close(); }
+        });
+        var app=new GitHubApp(json,Clock.systemUTC(),URI.create("http://127.0.0.1:"+server.getAddress().getPort()),
+                "91","unused.pem",17,"acme","acme/template","fixture-secret",Duration.ofMillis(300));
+        try {
+            BusinessException error=assertTimeoutPreemptively(Duration.ofSeconds(5),
+                    () -> assertThrows(BusinessException.class,()->app.call("GET","/stall","token",null,200)));
+            assertEquals(ErrorCode.GITHUB_API_UNAVAILABLE,error.getErrorCode());
+        } finally { stall.countDown(); }
     }
 
     @Test void webhookRevocationsSoftDeleteGenerationsAndActiveRows() throws Exception {

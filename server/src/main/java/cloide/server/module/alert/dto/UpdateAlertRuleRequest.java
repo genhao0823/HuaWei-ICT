@@ -35,14 +35,14 @@ public class UpdateAlertRuleRequest {
     private Integer confirmCount;
     @Size(max = 500, message = "notify email must be at most 500 characters")
     @JsonProperty("notify_email")
-    @Schema(description = "通知邮件地址（传入则更新，不传保持原值）", maxLength = 500)
+    @Schema(description = "通知邮件地址（不传或传 null 保持原值，传空串清除该渠道）", maxLength = 500)
     private String notifyEmail;
     @Size(max = 500, message = "notify dingtalk must be at most 500 characters")
     @JsonProperty("notify_dingtalk")
-    @Schema(description = "钉钉机器人 Webhook URL（传入则更新，不传保持原值）", maxLength = 500)
+    @Schema(description = "钉钉机器人 Webhook URL（不传或传 null 保持原值，传空串清除该渠道）", maxLength = 500)
     private String notifyDingtalk;
     @Size(max = 500, message = "notify webhook must be at most 500 characters")
     @JsonProperty("notify_webhook")
-    @Schema(description = "自定义 Webhook URL（传入则更新，不传保持原值）", maxLength = 500)
+    @Schema(description = "自定义 Webhook URL（不传或传 null 保持原值，传空串清除该渠道）", maxLength = 500)
     private String notifyWebhook;
 }

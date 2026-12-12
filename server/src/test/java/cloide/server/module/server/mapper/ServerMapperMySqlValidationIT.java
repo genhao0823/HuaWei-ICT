@@ -239,15 +239,24 @@ class ServerMapperMySqlValidationIT {
         });
     }
 
-    /** 在事务中准备测试数据，测试结束回滚，避免残留业务记录。 */
+    /**
+     * 准备测试数据、执行断言，结束后清理。清理按名称前缀物理删除，不依赖事务回滚：
+     * 这里没有 Spring 事务，START TRANSACTION 和后面的语句可能被连接池分到不同连接，
+     * 插入被自动提交后 ROLLBACK 不起作用，残留行会让后面的用例撞唯一键。
+     */
     private void withTestRows(Runnable assertion) {
-        jdbcTemplate.execute("START TRANSACTION");
+        deleteTestRows();
         try {
             insertRows();
             assertion.run();
         } finally {
-            jdbcTemplate.execute("ROLLBACK");
+            deleteTestRows();
         }
+    }
+
+    /** 只删除本类的夹具行；上一个用例若在清理前中断，这里一并清掉。 */
+    private void deleteTestRows() {
+        jdbcTemplate.update("DELETE FROM servers WHERE name LIKE ?", TEST_PREFIX + "-%");
     }
 
     /** 插入三条有效记录和一条软删除记录，字段顺序故意交叉。 */
