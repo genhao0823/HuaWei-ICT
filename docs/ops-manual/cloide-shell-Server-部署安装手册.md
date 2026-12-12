@@ -102,6 +102,7 @@ sudo systemctl restart cloide-server
 | `TASK_SCHEDULING_POOL_SIZE` | 定时任务调度线程数，默认 `4`；不要开启 `spring.threads.virtual.enabled`，开启后该值不生效 |
 | `SPRING_RABBITMQ_*` | RabbitMQ 连接（host/port/virtual-host/username/password） |
 | `AGENT_TRUSTED_PROXY_CIDRS` | 反向代理信任列表（生产默认仅本机） |
+| `SSH_ALLOWED_CIDRS` | SSH 出站白名单，逗号分隔的数字 CIDR。**留空时任何地址都被拒绝**，SSH 连接测试和主机密钥登记返回 `403 / 40301 ssh target forbidden`，启动日志有一条 WARN。用法见 §3.5 |
 | `CORS_ALLOWED_ORIGINS` | 根据企业客户端实际 HTTPS 来源配置，纯 API 调用可留空 |
 | `ALERT_NOTIFICATION_ENABLED` | 告警外部通知总开关，默认 `false` |
 | `MAIL_*` / `ALERT_MAIL_FROM` | 邮件告警 SMTP（不配置则邮件通道自动跳过） |
@@ -109,7 +110,27 @@ sudo systemctl restart cloide-server
 
 > 完整环境变量清单以 `server/src/main/resources/application.yml` 为准。
 
-### 3.5 Nginx 合并
+### 3.5 SSH 出站白名单
+
+服务端主动发起的 SSH 连接（SSH 连接测试、主机密钥登记）只连显式允许的地址。默认拒绝是安全设计，**不配置时这组功能开箱即用不可用**：
+
+- `SSH_ALLOWED_CIDRS` 留空时，任何地址都被拒绝，接口返回 `403 / 40301 ssh target forbidden`。
+- 启动日志里有一条 WARN：`SSH_ALLOWED_CIDRS is empty: every outbound SSH target is denied`。
+- 随后调用 SSH 测试会返回 `409 / 40901`，原因是主机密钥尚未确认。
+
+打开方式：在 `/etc/cloide/server.env` 填被纳管服务器所在网段，多个用逗号分隔，只支持数字 CIDR（不接受主机名，解析配置时不访问 DNS）。
+
+```bash
+# 例：内网 10.0.0.0/8 与一个 /24 网段
+SSH_ALLOWED_CIDRS=10.0.0.0/8,192.168.1.0/24
+sudo systemctl restart cloide-server
+```
+
+以下地址即使落在白名单网段内也始终被拒绝：环回、未指定、链路本地、组播地址，以及云元数据地址（`169.254.169.254` 等）。端口另有 `SSH_ALLOWED_PORTS` 白名单，默认 `22`。
+
+Docker Compose 部署时填在 `.env` 里，`docker-compose.yml` 会传给服务端容器。
+
+### 3.6 Nginx 合并
 
 按 `deploy/server/nginx.conf.example` 合并到站点 server 块：
 - `/api/` 反代 `127.0.0.1:18080`；

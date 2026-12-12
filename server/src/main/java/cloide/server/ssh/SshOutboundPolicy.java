@@ -7,6 +7,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 /**
@@ -14,6 +16,8 @@ import org.springframework.stereotype.Component;
  */
 @Component
 public class SshOutboundPolicy {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(SshOutboundPolicy.class);
 
     private static final Set<String> CLOUD_METADATA_ADDRESSES = Set.of(
             "169.254.169.254", "169.254.170.2", "100.100.100.200",
@@ -38,6 +42,13 @@ public class SshOutboundPolicy {
         this.maxResolvedAddresses = ssh.getMaxResolvedAddresses();
         if (allowedPorts.stream().anyMatch(port -> port == null || port < 1 || port > 65535)) {
             throw new IllegalArgumentException("SSH allowed ports contain an invalid value");
+        }
+        if (allowedRanges.isEmpty()) {
+            // 后端审计 #19：默认拒绝是有意的，但部署模板和手册此前都没有这个变量，SSH 连接测试和
+            // 主机密钥登记会开箱即用返回 403，且没有地方告诉运维怎么打开。启动时说明一次。
+            LOGGER.warn("SSH_ALLOWED_CIDRS is empty: every outbound SSH target is denied. "
+                    + "SSH connection tests and host-key registration will return 403 until it is set "
+                    + "to the CIDR ranges of the managed servers.");
         }
     }
 

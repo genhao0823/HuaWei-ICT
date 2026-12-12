@@ -2,11 +2,17 @@ package cloide.server.ssh;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import cloide.server.config.AppProperties;
 import java.net.InetAddress;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 /**
  * 验证 SSH 出站端口、CIDR 和云元数据地址安全边界。
@@ -112,6 +118,44 @@ class SshOutboundPolicyTests {
 
         assertCategory(SshConnectionException.Category.TARGET_FORBIDDEN,
                 () -> policy.resolveAndValidate("fd00:ec2::254", ALLOWED_PORT));
+    }
+
+    /** 后端审计 #19：白名单为空时启动日志给出 WARN，说明 SSH 功能不可用以及怎么打开。 */
+    @Test
+    void emptyAllowedCidrsShouldWarnAtStartup() {
+        Logger logger = (Logger) LoggerFactory.getLogger(SshOutboundPolicy.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            policy(List.of(ALLOWED_PORT), List.of());
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
+
+        ILoggingEvent warning = appender.list.stream()
+                .filter(event -> event.getLevel() == Level.WARN)
+                .findFirst().orElseThrow();
+        assertTrue(warning.getFormattedMessage().contains("SSH_ALLOWED_CIDRS is empty"));
+        assertTrue(warning.getFormattedMessage().contains("403"));
+    }
+
+    /** 白名单非空时不产生 WARN，避免运维误以为功能没打开。 */
+    @Test
+    void configuredAllowedCidrsShouldNotWarn() {
+        Logger logger = (Logger) LoggerFactory.getLogger(SshOutboundPolicy.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            policy(List.of(ALLOWED_PORT), List.of("192.0.2.0/24"));
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
+
+        assertTrue(appender.list.stream().noneMatch(event -> event.getLevel() == Level.WARN));
     }
 
     /** 使用指定端口和 CIDR 创建不依赖 Spring 上下文的出站策略。 */
