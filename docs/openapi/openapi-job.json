@@ -375,6 +375,11 @@
             "format": "uuid",
             "nullable": true,
             "description": "创建时绑定的快照；旧路径创建的作业为 null。"
+          },
+          "cancel_reason": {
+            "type": "string",
+            "nullable": true,
+            "description": "服务端自动请求取消的原因。deadline_exceeded 表示超过了创建后 30 分钟的截止时间，authorization_revoked 表示发起人已不能在目标节点上运行。用户取消或正常结束时为 null。排队作业过了截止时间，即使节点一直离线，也会在 30 秒内被取消并带上原因。"
           }
         },
         "required": [

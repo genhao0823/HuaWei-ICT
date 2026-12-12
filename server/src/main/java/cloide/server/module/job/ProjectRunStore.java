@@ -17,14 +17,15 @@ class ProjectRunStore {
     private final JdbcTemplate jdbc;
     private static final String COLUMNS = """
             SELECT job_id, project_id, server_id, created_by, repository, commit_sha, snapshot_id,
-                   status, exit_code, output, created_at FROM project_runs
+                   status, exit_code, output, created_at, cancel_reason FROM project_runs
             """;
     private static final RowMapper<ProjectRun> ROW = (rs, row) -> new ProjectRun(
             rs.getString("job_id"), rs.getLong("project_id"), rs.getLong("server_id"),
             rs.getLong("created_by"), rs.getString("repository"), rs.getString("commit_sha"),
             rs.getString("snapshot_id"),
             rs.getString("status"), rs.getObject("exit_code", Integer.class), rs.getString("output"),
-            rs.getObject("created_at", LocalDateTime.class).atOffset(ZoneOffset.UTC));
+            rs.getObject("created_at", LocalDateTime.class).atOffset(ZoneOffset.UTC),
+            rs.getString("cancel_reason"));
 
     ProjectRun insertOrRead(String jobId, long projectId, long operatorId, RunRequest request, LocalDateTime now) {
         jdbc.update("""
@@ -63,6 +64,24 @@ class ProjectRunStore {
 
     void status(String jobId, String status) {
         jdbc.update("UPDATE project_runs SET status = ? WHERE job_id = ?", status, jobId);
+    }
+
+    /** 服务端自动请求取消时连同原因一起写入；用户取消走不带原因的重载。 */
+    void status(String jobId, String status, String cancelReason) {
+        jdbc.update("UPDATE project_runs SET status = ?, cancel_reason = ? WHERE job_id = ?",
+                status, cancelReason, jobId);
+    }
+
+    /**
+     * 取消过了截止时间仍未派发的排队作业。节点离线时 next() 不会运行，这些作业没有别的路径收敛。
+     * 从未派发的作业不可能已经启动进程，所以到截止时间就可以直接取消。
+     * 语句按当前读判定状态：与 next() 的行锁撞上时，等对方提交后看到它已派发，就不会再取消。
+     */
+    void cancelExpiredQueued(LocalDateTime deadline) {
+        jdbc.update("""
+                UPDATE project_runs SET status = 'cancelled', cancel_reason = ?
+                WHERE status = 'queued' AND created_at <= ?
+                """, ProjectRun.CANCEL_DEADLINE_EXCEEDED, deadline);
     }
 
     void complete(String jobId, String status, int exitCode, String output) {

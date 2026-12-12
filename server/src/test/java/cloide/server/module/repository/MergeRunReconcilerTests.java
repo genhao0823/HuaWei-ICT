@@ -67,6 +67,7 @@ class MergeRunReconcilerTests {
                 script("V39__create_project_runs.sql"), script("V44__project_github_repositories.sql"),
                 script("V51__repository_source_identity.sql"), script("V52__project_runs_sweep_index.sql"),
                 script("V53__source_syncs.sql"), script("V54__snapshot_baselines.sql"),
+                script("V64__project_runs_cancel_reason.sql"),
                 script("V58__merge_build_runs.sql"), script("V59__repository_entry_origin.sql"),
                 script("V63__merge_run_reconcile.sql")).execute(db);
         jdbc = new JdbcTemplate(db);
