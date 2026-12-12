@@ -9,6 +9,9 @@
   门控与 `@ActiveProfiles("test")`；直连隔离 MySQL 验证 DDL、时间列、索引
   与分批清理等方言行为（骨架建立后新增的 `*MySqlValidationIT` 应校验
   `flyway_schema_history` 与 `information_schema`，而非只断言 Mapper 返回值）。
+- MySQL 集成测试用的一次性实例带 `TZ=Asia/Shanghai` 启动，不设 `DB_TIMEZONE`
+  （该变量已删除）。应用连接固定按 UTC，实例默认时区与它不同才是真实的缺陷
+  环境；`DatabaseTimeZoneMySqlValidationIT` 会校验这个前提，实例是 UTC 时整类失败。
 
 ## 有界等待
 

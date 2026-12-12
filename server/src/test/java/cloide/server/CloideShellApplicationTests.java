@@ -37,6 +37,8 @@ import javax.sql.DataSource;
                 + "org.springframework.boot.autoconfigure.flyway.FlywayAutoConfiguration"
 })
 @MockitoBean(types = org.springframework.jdbc.core.JdbcTemplate.class)
+// 没有数据库：数据库时区自检（后端审计 #09）的结果用替身代替。
+@MockitoBean(types = cloide.server.config.DatabaseTimeZoneGuard.Verified.class)
 class CloideShellApplicationTests {
 
     @MockitoBean

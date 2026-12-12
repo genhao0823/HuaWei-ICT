@@ -86,8 +86,10 @@ public class NodeCapabilities {
                         for(var repo:data.path("repositories")) {
                             if(repo.path("project_id").longValue()==project) repositories.add(repo.path("name").textValue());
                         }
+                        // reported_at 由数据库生成（CURRENT_TIMESTAMP），按字面量读，不经过 JVM 默认时区（后端审计 #09）。
                         return new Snapshot(data.path("os").textValue(),data.path("arch").textValue(),data.path("cpus").intValue(),
-                                size(data.get("disk_free")),size(data.get("memory_available")),labels,repositories,rs.getTimestamp(2).toLocalDateTime());
+                                size(data.get("disk_free")),size(data.get("memory_available")),labels,repositories,
+                                rs.getObject(2, LocalDateTime.class));
                     } catch(JsonProcessingException e) { throw new IllegalStateException("无效的节点能力记录",e); }
                 },project,server).stream().findFirst().orElseThrow(()->new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     }

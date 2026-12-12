@@ -161,8 +161,10 @@ class MiddlewareStore {
     }
 
     private static String stringify(ResultSet rs, String column) throws SQLException {
-        var value = rs.getTimestamp(column);
-        return value == null ? null : value.toLocalDateTime().toString();
+        // 按字面量读（后端审计 #09）：DATETIME 一律是 UTC 字面量。
+        // getTimestamp().toLocalDateTime() 会把字面量当成连接时区的时间，再按 JVM 默认时区还原，两者不一致时整体偏移。
+        LocalDateTime value = rs.getObject(column, LocalDateTime.class);
+        return value == null ? null : value.toString();
     }
 
     record MiddlewareOperationRow(String operationId, String requestId, long projectId, long serverId, long instanceId,
