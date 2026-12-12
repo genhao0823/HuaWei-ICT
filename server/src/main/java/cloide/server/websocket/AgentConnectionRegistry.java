@@ -15,6 +15,9 @@ import org.springframework.stereotype.Component;
 @Component
 public class AgentConnectionRegistry {
 
+    private static final org.slf4j.Logger LOGGER =
+            org.slf4j.LoggerFactory.getLogger(AgentConnectionRegistry.class);
+
     private final ConcurrentMap<String, AgentWebSocketSession> sessions = new ConcurrentHashMap<>();
     private final ConcurrentMap<Long, String> serverSessions = new ConcurrentHashMap<>();
 
@@ -22,6 +25,15 @@ public class AgentConnectionRegistry {
 
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     void configureCluster(AgentConnectionOwnership ownership) { this.ownership = ownership; }
+
+    private org.springframework.beans.factory.ObjectProvider<TerminalRelayLifecycleService> terminalLifecycle;
+
+    /** 终端收口服务依赖本注册表，这里用延迟注入取它，避免构造环。 */
+    @org.springframework.beans.factory.annotation.Autowired
+    void configureTerminalLifecycle(
+            org.springframework.beans.factory.ObjectProvider<TerminalRelayLifecycleService> terminalLifecycle) {
+        this.terminalLifecycle = terminalLifecycle;
+    }
 
     public boolean clustered() { return ownership != null; }
 
@@ -100,11 +112,7 @@ public class AgentConnectionRegistry {
                 new org.springframework.transaction.support.TransactionSynchronization() {
                     @Override public void afterCommit() {
                         if (!serverSessions.remove(serverId,old)) return;
-                        var removed = sessions.remove(old);
-                        if (removed != null) {
-                            try { removed.socketSession().close(CloseStatus.POLICY_VIOLATION); }
-                            catch (IOException ignored) { /* 网络已断开 */ }
-                        }
+                        closeRemoved(serverId, sessions.remove(old), CloseStatus.POLICY_VIOLATION);
                     }
                 });
     }
@@ -116,7 +124,28 @@ public class AgentConnectionRegistry {
         if (sessionId == null) {
             return;
         }
-        AgentWebSocketSession session = sessions.remove(sessionId);
+        closeRemoved(serverId, sessions.remove(sessionId), closeStatus);
+    }
+
+    /**
+     * 连接已从注册表摘除后的收尾：先收口该节点的终端会话，再关闭 socket。
+     *
+     * <p>收口不能留给断连回调。那时连接已不在注册表里，回调里的 isCurrent 判定不成立，
+     * 浏览器收不到 terminal.closed，会话也一直停在 open（后端审计 #13）。先摘除再收口，
+     * 收口期间新开的终端找不到在线 Agent，会被拒绝，而不是绑到一条正在关闭的连接上。</p>
+     */
+    private void closeRemoved(long serverId, AgentWebSocketSession session, CloseStatus closeStatus) {
+        TerminalRelayLifecycleService lifecycle =
+                terminalLifecycle == null ? null : terminalLifecycle.getIfAvailable();
+        if (lifecycle != null) {
+            try {
+                lifecycle.closeServerSessions(serverId);
+            } catch (RuntimeException exception) {
+                // 收口失败也必须继续关闭连接：令牌已撤销，连接不能留。没收口的会话由每小时的清理任务处理。
+                LOGGER.warn("terminal sessions of server {} not closed on disconnect: {}",
+                        serverId, exception.toString());
+            }
+        }
         if (session != null && session.socketSession().isOpen()) {
             try {
                 session.socketSession().close(closeStatus);

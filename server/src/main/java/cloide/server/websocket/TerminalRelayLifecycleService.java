@@ -50,7 +50,19 @@ public class TerminalRelayLifecycleService {
         if (!agentRegistry.isCurrent(agentSession)) {
             return;
         }
-        for (TerminalRelayRegistry.TerminalRelayBinding binding : relayRegistry.removeByServerId(agentSession.serverId())) {
+        closeServerSessions(agentSession.serverId());
+    }
+
+    /**
+     * 收口指定节点的全部终端会话：通知浏览器并落库关闭，不要求连接仍是注册表里的当前连接。
+     *
+     * <p>令牌被撤销、节点被删除时，注册表在摘除连接之后才关闭 socket，断连回调里的
+     * isCurrent 判定不会通过，所以由注册表在摘除后直接调用这里（后端审计 #13）。</p>
+     *
+     * @param serverId 节点 ID
+     */
+    public void closeServerSessions(Long serverId) {
+        for (TerminalRelayRegistry.TerminalRelayBinding binding : relayRegistry.removeByServerId(serverId)) {
             sendClosedToMonitor(binding);
             closeBinding(binding, TerminalSessionStatus.ERROR.value(), "agent_disconnected");
         }
