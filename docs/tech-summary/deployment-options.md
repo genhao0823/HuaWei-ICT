@@ -39,6 +39,7 @@
 - 作用：承载平台全部元数据（当前 Flyway 至 V53）。
 - 接入方式：目标实例需兼容 MySQL 8.0+；`DB_HOST/DB_NAME/DB_USER` 指向该实例，SSL 按需设置 `DB_USE_SSL`。仓库日常开发与 Compose 基线以 8.4 为准。
 - 验收：空库执行 Flyway 全量迁移；按需运行 `RepositorySourceIdentityMySqlValidationIT` 等门控 IT，并跑 `./mvnw test`。
+- 门禁：`Verify Server (MySQL validation)` 在 MySQL 8.4 服务容器上跑全部 `*MySqlValidationIT`（`./mvnw -Pmysql-validation verify`），迁移脚本和方言回归由 CI 兜底。
 
 ### 3.3 缓存与多实例票据
 

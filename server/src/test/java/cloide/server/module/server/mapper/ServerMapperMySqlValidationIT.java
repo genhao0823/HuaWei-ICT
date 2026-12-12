@@ -25,7 +25,7 @@ import org.springframework.test.context.ContextConfiguration;
 /**
  * 在显式隔离 MySQL 下执行 ServerMapper XML，验证排序、分页和软删除过滤的真实数据库行为。
  */
-@ActiveProfiles("metrics-validation")
+@ActiveProfiles("test")
 @SpringBootTest
 @ContextConfiguration(initializers = ServerMapperMySqlValidationIT.TargetDatabaseGuard.class)
 @EnabledIfEnvironmentVariable(named = "RUN_MYSQL_VALIDATION_TESTS", matches = "true")

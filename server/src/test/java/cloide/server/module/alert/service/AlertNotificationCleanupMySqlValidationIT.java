@@ -21,7 +21,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 /**
  * 在显式隔离 MySQL 配置下验证通知投递清理 cutoff 边界、V27 索引与真实 Mapper SQL。
  */
-@ActiveProfiles("metrics-validation")
+@ActiveProfiles("test")
 @SpringBootTest
 @ContextConfiguration(initializers = AlertNotificationCleanupMySqlValidationIT.TargetDatabaseGuard.class)
 @EnabledIfEnvironmentVariable(named = "RUN_MYSQL_VALIDATION_TESTS", matches = "true")

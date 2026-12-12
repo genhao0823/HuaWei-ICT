@@ -24,6 +24,16 @@ src/main/resources/
 ./mvnw spring-boot:run      # 需要 MySQL + RabbitMQ；见下
 ```
 
+MySQL 集成测试（`*MySqlValidationIT`）验证迁移脚本和 MySQL 方言，单测不覆盖：
+
+```bash
+RUN_MYSQL_VALIDATION_TESTS=true \
+DB_HOST=127.0.0.1 DB_PORT=3306 DB_NAME=cloide_validation_local DB_USER=cloide DB_PASSWORD=<口令> \
+./mvnw -B -ntp -Pmysql-validation verify
+```
+
+库名必须含 `validation` 且只连回环地址，测试里的守卫才会放行。实例带 `TZ=Asia/Shanghai` 启动，不设 `DB_TIMEZONE`（该变量已删除）。密钥用测试配置 `application-test.yml` 里的值，不需要 `JWT_SECRET` / `AES_GCM_KEY` 环境变量。CI 的 `Verify Server (MySQL validation)` job 用同样的命令。
+
 > 确认 `JAVA_HOME` 指向 JDK 21；JDK 25 下 Mockito inline mock 会失败
 > （`Mockito cannot mock this class`）。默认 `java` 不是 21 时，显式
 > `JAVA_HOME=<JDK21 路径> ./mvnw test`。
