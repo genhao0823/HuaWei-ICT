@@ -31,6 +31,8 @@ public class AppProperties {
     @Valid
     private final Security security = new Security();
 
+    // 递归校验 Agent 连接数、速率和心跳超时配置（后端审计 #24：此前没有 @Valid，这些约束启动时不生效）。
+    @Valid
     private final Agent agent = new Agent();
 
     // 递归校验 SSH 出站访问、超时和并发限制配置。

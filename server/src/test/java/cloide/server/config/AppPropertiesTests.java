@@ -168,6 +168,53 @@ class AppPropertiesTests {
         assertFalse(validator.validate(properties).isEmpty());
     }
 
+    /** 后端审计 #24：Agent 配置段加 @Valid 后，默认值必须全部满足约束。 */
+    @Test
+    void defaultAgentConfigurationShouldPassValidation() {
+        AppProperties properties = properties(VALID_TEST_SECRET, 24);
+
+        assertTrue(validator.validate(properties).isEmpty());
+    }
+
+    /** 后端审计 #24：连接数上限为 0 不能通过配置校验。 */
+    @Test
+    void nonPositiveAgentMaxConnectionsShouldFailValidation() {
+        AppProperties properties = properties(VALID_TEST_SECRET, 24);
+        properties.getAgent().setMaxConnections(0);
+
+        assertFalse(validator.validate(properties).isEmpty());
+    }
+
+    /** 后端审计 #24：负数心跳超时不能通过配置校验。 */
+    @Test
+    void negativeAgentHeartbeatTimeoutShouldFailValidation() {
+        AppProperties properties = properties(VALID_TEST_SECRET, 24);
+        properties.getAgent().setHeartbeatTimeoutSeconds(-1);
+
+        assertFalse(validator.validate(properties).isEmpty());
+    }
+
+    /** 后端审计 #24：超过上限的令牌宽限期不能通过配置校验。 */
+    @Test
+    void tooLargeAgentTokenGraceShouldFailValidation() {
+        AppProperties properties = properties(VALID_TEST_SECRET, 24);
+        properties.getAgent().setTokenGraceSeconds(86401);
+
+        assertFalse(validator.validate(properties).isEmpty());
+    }
+
+    /** 后端审计 #24：违规项的提示指明是哪个 Agent 配置项。 */
+    @Test
+    void agentViolationShouldNameTheProperty() {
+        AppProperties properties = properties(VALID_TEST_SECRET, 24);
+        properties.getAgent().setMaxUnauthenticatedConnections(0);
+
+        var violations = validator.validate(properties);
+
+        assertTrue(violations.stream().anyMatch(violation -> violation.getPropertyPath().toString().equals("agent.maxUnauthenticatedConnections")
+                && violation.getMessage().equals("Agent unauthenticated connection limit must be at least one")));
+    }
+
     /**
      * 创建测试所需的应用配置。
      *
