@@ -191,6 +191,14 @@ public class CommandRunService implements CommandResultHandler {
             log.warn("command.result ignored: unknown or settled execution_id={}", executionId);
             return;
         }
+        // 归属校验（后端审计 #21）：回执只能回填本节点上的运行。入口已校验载荷里的 server_id 等于发送连接的节点，
+        // 这里再核对运行记录确实属于那个节点。否则知道 execution_id 的另一个节点就能改写这条运行的结果。
+        long reporter = payload.path("server_id").asLong(-1);
+        if (run.getServerId() == null || run.getServerId() != reporter) {
+            log.warn("command.result ignored: execution_id={} belongs to server {}, reported by server {}",
+                    executionId, run.getServerId(), reporter);
+            return;
+        }
         boolean success = payload.path("success").asBoolean(false);
         String agentError = payload.path("error").asText(null);
         String finalStatus = success ? STATUS_SUCCEEDED

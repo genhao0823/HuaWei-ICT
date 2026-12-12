@@ -131,6 +131,40 @@ class CommandRunMapperMybatisTests {
         assertEquals("succeeded", status(executing));
     }
 
+    /**
+     * 后端审计 #21：节点 7 的回执能回填节点 7 的运行；带着节点 42 的回执不能。
+     * 走真实 Mapper XML 和真实 CommandRunService，不 Mock Mapper。
+     */
+    @Test
+    void completeShouldOnlyAcceptReceiptsFromTheRunsOwnServer() throws Exception {
+        CommandRunEntity executing = run("executing");
+        var properties = new cloide.server.config.AppProperties();
+        properties.getAi().getCommand().setEnabled(true);
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        var service = new cloide.server.module.command.CommandRunService(mapper,
+                new cloide.server.module.command.CommandTemplateRegistry(),
+                org.mockito.Mockito.mock(cloide.server.module.command.CommandTransport.class),
+                org.mockito.Mockito.mock(cloide.server.module.server.service.ServerService.class),
+                properties, json, java.time.Clock.systemUTC(),
+                new org.springframework.beans.factory.support.DefaultListableBeanFactory()
+                        .getBeanProvider(cloide.server.module.command.CommandAutoApprovalNotifier.class),
+                Runnable::run);
+
+        // 另一个节点的回执：状态不变。
+        service.complete(json.readTree("""
+                {"execution_id":"%s","server_id":42,"success":true,"exit_code":0,
+                 "stdout":"ok","stderr":"","truncated":false,"duration_ms":10}
+                """.formatted(executing.getExecutionId())));
+        assertEquals("executing", status(executing));
+
+        // 运行所属节点自己的回执：正常落终态。
+        service.complete(json.readTree("""
+                {"execution_id":"%s","server_id":7,"success":true,"exit_code":0,
+                 "stdout":"ok","stderr":"","truncated":false,"duration_ms":10}
+                """.formatted(executing.getExecutionId())));
+        assertEquals("succeeded", status(executing));
+    }
+
     /** 插入一条运行记录，并把 updated_at 固定到 NOW，避免库时间混进超时判断。 */
     private CommandRunEntity run(String status) throws Exception {
         CommandRunEntity run = new CommandRunEntity();

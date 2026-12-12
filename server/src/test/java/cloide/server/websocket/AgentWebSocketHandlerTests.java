@@ -417,6 +417,40 @@ class AgentWebSocketHandlerTests {
         verify(rejectedSocket).close(CloseStatus.POLICY_VIOLATION);
     }
 
+    /** 后端审计 #21：command.result 载荷里的 server_id 不是本连接的节点时拒绝，不交给命令域。 */
+    @Test
+    void commandResultFromAnotherServerShouldBeRejected() throws Exception {
+        MutableClock clock = new MutableClock(CONNECTED_AT);
+        WebSocketSession socket = socket("agent-command-result");
+        AgentAuthenticationService authenticationService = mock(AgentAuthenticationService.class);
+        AgentHeartbeatService heartbeatService = mock(AgentHeartbeatService.class);
+        AgentConnectionRegistry registry = mock(AgentConnectionRegistry.class);
+        when(registry.replace(any())).thenReturn(java.util.Optional.empty());
+        ServerEntity server = new ServerEntity();
+        server.setId(9009L);
+        when(authenticationService.authenticate(9009L, "test-token")).thenReturn(server);
+        cloide.server.module.command.CommandResultHandler commandResultHandler =
+                mock(cloide.server.module.command.CommandResultHandler.class);
+        AgentWebSocketHandler handler = new AgentWebSocketHandler(new ObjectMapper(), authenticationService,
+                heartbeatService, registry, mock(MetricsService.class), clock, null, null, null, null, null,
+                commandResultHandler);
+        handler.afterConnectionEstablished(socket);
+        handler.handleTextMessage(socket, new TextMessage(
+                "{\"type\":\"agent.authenticate\",\"payload\":{\"server_id\":9009,\"token\":\"test-token\"}}"));
+        org.mockito.Mockito.clearInvocations(socket);
+
+        handler.handleTextMessage(socket, new TextMessage("""
+                {"type":"command.result","message_id":"cr-1","payload":{"server_id":4242,"execution_id":"exec-1","success":true}}
+                """));
+
+        org.mockito.ArgumentCaptor<TextMessage> captor = org.mockito.ArgumentCaptor.forClass(TextMessage.class);
+        verify(socket).sendMessage(captor.capture());
+        JsonNode response = new ObjectMapper().readTree(captor.getValue().getPayload());
+        assertEquals("error", response.get("type").asText());
+        assertEquals(ErrorCode.INVALID_REQUEST_PARAMETER.getCode(), response.get("payload").get("code").asInt());
+        verifyNoInteractions(commandResultHandler);
+    }
+
     private AgentWebSocketHandler handler(Clock clock) {
         return new AgentWebSocketHandler(new ObjectMapper(), mock(AgentAuthenticationService.class),
                 mock(AgentHeartbeatService.class), mock(AgentConnectionRegistry.class),
