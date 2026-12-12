@@ -44,6 +44,8 @@ install -d -o root -g root -m 0755 "$RELEASES_DIR/$RELEASE_ID"
 install -d -o root -g root -m 0755 "$SERVER_DIR"
 install -d -o root -g root -m 0700 /etc/cloide
 install -d -o cloide -g cloide -m 0700 /var/lib/cloide
+# 源码同步的 bundle 目录（后端审计 #25）：单元文件把它设为 SOURCE_BUNDLE_DIRECTORY，这里预先建好并交给进程用户。
+install -d -o cloide -g cloide -m 0700 /var/lib/cloide/source-bundles
 
 install -m 0644 -o root -g root "$SCRIPT_DIR/cloide-server.service" /etc/systemd/system/cloide-server.service
 if [ ! -f "$ENV_FILE" ]; then

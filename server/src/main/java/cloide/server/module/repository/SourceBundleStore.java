@@ -13,6 +13,11 @@ import org.springframework.stereotype.Component;
 /**
  * 源码 bundle 的 SHA-256 寻址存储。受管同步进程在根目录下的临时镜像完成生成，
  * 落位与读取都只经同文件系统原子移动，节点按摘要取回且可按 Range 复用分段。
+ *
+ * <p>根目录取 {@code cloide.source-sync.directory}（环境变量 {@code SOURCE_BUNDLE_DIRECTORY}）。
+ * 默认值是相对路径，按进程工作目录解析；官方部署（Docker 镜像和 systemd 单元）都把
+ * 工作目录放在进程用户不可写的位置，并显式把它设为 {@code /var/lib/cloide/source-bundles}。
+ * 存储类不在这里校验可写性：目录只在第一次同步时才创建，配置错会在那次同步时失败。</p>
  */
 @Component
 public class SourceBundleStore {

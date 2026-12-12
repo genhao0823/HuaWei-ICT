@@ -85,6 +85,11 @@ cloide:
   engineering:
     recovery: ${ENGINEERING_RECOVERY_MODE:false}
     cluster-connections: ${ENGINEERING_CLUSTER_CONNECTIONS:false}
+  # 源码同步的 bundle 存储（后端审计 #25）。进程用户必须能写这个目录；两种官方部署都把它放在
+  # /var/lib/cloide 下，那里归进程用户所有。相对路径按进程工作目录解析，工作目录只读时不可用。
+  source-sync:
+    directory: ${SOURCE_BUNDLE_DIRECTORY:./data/source-bundles}
+    max-bytes: ${SOURCE_BUNDLE_MAX_BYTES:134217728}
   artifacts:
     # 制品内容寻址存储：默认 local（本地持久目录）；多实例或云端托管可切换为 s3（兼容华为云 OBS、MinIO、AWS S3）。
     storage: ${CLOIDE_ARTIFACTS_STORAGE:local}

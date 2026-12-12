@@ -103,6 +103,7 @@ sudo systemctl restart cloide-server
 | `SPRING_RABBITMQ_*` | RabbitMQ 连接（host/port/virtual-host/username/password） |
 | `AGENT_TRUSTED_PROXY_CIDRS` | 反向代理信任列表（生产默认仅本机） |
 | `SSH_ALLOWED_CIDRS` | SSH 出站白名单，逗号分隔的数字 CIDR。**留空时任何地址都被拒绝**，SSH 连接测试和主机密钥登记返回 `403 / 40301 ssh target forbidden`，启动日志有一条 WARN。用法见 §3.5 |
+| `SSH_ALLOWED_PORTS` | SSH 出站端口白名单，逗号分隔，默认 `22`。节点用非 22 端口时必须一起填，否则同样返回 `403 / 40301`，且没有启动 WARN |
 | `CORS_ALLOWED_ORIGINS` | 根据企业客户端实际 HTTPS 来源配置，纯 API 调用可留空 |
 | `ALERT_NOTIFICATION_ENABLED` | 告警外部通知总开关，默认 `false` |
 | `MAIL_*` / `ALERT_MAIL_FROM` | 邮件告警 SMTP（不配置则邮件通道自动跳过） |
@@ -123,10 +124,14 @@ sudo systemctl restart cloide-server
 ```bash
 # 例：内网 10.0.0.0/8 与一个 /24 网段
 SSH_ALLOWED_CIDRS=10.0.0.0/8,192.168.1.0/24
+# 节点 SSH 不在 22 端口时必须一起填，否则地址在白名单里也会返回 403
+SSH_ALLOWED_PORTS=22,2222
 sudo systemctl restart cloide-server
 ```
 
-以下地址即使落在白名单网段内也始终被拒绝：环回、未指定、链路本地、组播地址，以及云元数据地址（`169.254.169.254` 等）。端口另有 `SSH_ALLOWED_PORTS` 白名单，默认 `22`。
+以下地址即使落在白名单网段内也始终被拒绝：环回、未指定、链路本地、组播地址，以及云元数据地址（`169.254.169.254` 等）。
+
+端口单独有 `SSH_ALLOWED_PORTS` 白名单，默认只允许 `22`。白名单为空时启动日志有 WARN；端口不匹配时没有 WARN，表现为 `403 / 40301`。
 
 Docker Compose 部署时填在 `.env` 里，`docker-compose.yml` 会传给服务端容器。
 
