@@ -355,8 +355,6 @@ public class AppProperties {
             tokenGraceSeconds = value;
         }
 
-        private String registerKey;
-
         /** 限制单 JVM 已接纳的 Agent WebSocket 总连接数，防止异常建连耗尽内存。 */
         @Min(value = 1, message = "Agent connection limit must be at least one")
         @Max(value = 1024, message = "Agent connection limit must not exceed 1024")
@@ -404,24 +402,6 @@ public class AppProperties {
 
         /** 仅信任列表内反向代理转发的客户端 IP，空列表时始终使用 TCP peer IP。 */
         private List<String> trustedProxyCidrs = new ArrayList<>();
-
-        /**
-         * 获取 Agent 注册密钥。
-         *
-         * @return Agent 注册密钥
-         */
-        public String getRegisterKey() {
-            return registerKey;
-        }
-
-        /**
-         * 设置 Agent 注册密钥。
-         *
-         * @param registerKey Agent 注册密钥
-         */
-        public void setRegisterKey(String registerKey) {
-            this.registerKey = registerKey;
-        }
 
         /**
          * 获取单 JVM 最大 Agent 连接数。

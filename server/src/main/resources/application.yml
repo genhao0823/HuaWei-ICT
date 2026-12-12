@@ -245,7 +245,6 @@ cloide:
     # 令牌消费后立即失效，已初始化实例不再读取本配置。
     bootstrap-token: ${AUTH_BOOTSTRAP_TOKEN:}
   agent:
-    register-key: ${AGENT_REGISTER_KEY:}
     max-connections: ${AGENT_MAX_CONNECTIONS:128}
     max-unauthenticated-connections: ${AGENT_MAX_UNAUTHENTICATED_CONNECTIONS:32}
     max-tracked-client-ips: ${AGENT_MAX_TRACKED_CLIENT_IPS:4096}
