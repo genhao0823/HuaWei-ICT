@@ -44,7 +44,7 @@ python3 control_backup.py restore-new --mysql-options /secure/recovery-admin.cnf
 | `database-name` | 标识本次创建的唯一恢复库，可用于检查失败现场和后续清理 |
 | `artifacts/` | 恢复后的内容寻址目录，布局与 `CLOIDE_ARTIFACTS_DIRECTORY` 一致 |
 | `key-material/` 与 `source-env.material` | 原始受保护材料。后者仅作离线核对，包含旧生产连接参数 |
-| `recovery.env` | 保留 AES/JWT 和适用的节点注册密钥，指向新目录和库名，仅绑定回环，开启项目隔离与 `ENGINEERING_RECOVERY_MODE`。DB 主机、端口、应用账户和密码预留为空，部署者填写新库的受限身份 |
+| `recovery.env` | 保留 AES/JWT 密钥，指向新目录和库名，仅绑定回环，开启项目隔离与 `ENGINEERING_RECOVERY_MODE`。DB 主机、端口、应用账户和密码预留为空，部署者填写新库的受限身份 |
 | `reconciliation.json` | 记录快照、目标库、节点及制品数量、凭据信封解密数量、附加密钥数量与节点 Token 抽样结果 |
 
 目标端逐项对账节点登记、凭据状态、节点对项目的分配、制品元数据和实际对象摘要。若 SQL 导入、抽样或对账失败，新库会留下现场，两种状态可通过 `database-name` 和 `reconciliation.json` 区分。重试使用另一新目录。脚本不会启动中控。DB 以外的 RabbitMQ、Redis、GitHub、模型请求和工作区入口需要在恢复网络中单独隔离。恢复阶段仅允许恢复管理员访问，核对节点连接、实际应用版本、未完成作业与发布回执、缓存中的撤权记录和备份后产生的变更。企业确认后再恢复外部连接与派发。

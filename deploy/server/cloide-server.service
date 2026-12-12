@@ -9,6 +9,8 @@ User=cloide
 Group=cloide
 WorkingDirectory=/opt/cloide/server
 Environment=CLOIDE_ARTIFACTS_DIRECTORY=/var/lib/cloide/artifacts
+# 源码同步的 bundle 目录（后端审计 #25）。工作目录 /opt/cloide/server 归 root，相对路径不可写。
+Environment=SOURCE_BUNDLE_DIRECTORY=/var/lib/cloide/source-bundles
 EnvironmentFile=/etc/cloide/server.env
 Environment="JAVA_TOOL_OPTIONS=-Xms256m -Xmx768m -Dfile.encoding=UTF-8"
 ExecStart=/usr/bin/java -jar /opt/cloide/server/cloide-server.jar

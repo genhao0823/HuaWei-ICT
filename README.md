@@ -127,6 +127,7 @@ docker compose up -d
 - 决策笔记：PR 上由 CI 自动校验
 - 代码 PR：每个 PR 都触发 `Verify Server` / `Verify Agent` / `Verify Android` / `Verify Web`，按改动路径再加 `Verify Coding Worker` 与 `Verify workspace gateway and middleware recovery`
   （目录不存在时跳过；加入分支保护后作为合并门禁）
+- 迁移脚本和 MySQL 方言：每个 PR 都触发 `Verify Server (MySQL validation)`，在 MySQL 8.4 服务容器上跑 `./mvnw -Pmysql-validation verify`（后端审计 #26）。单测排除 Flyway，迁移写错只有连真实 MySQL 启动才暴露。
 - 文档引用：`node .agents/skills/hwict-docs/scripts/check-docs-links.mjs`
 - OpenAPI 契约：`node scripts/check-openapi.mjs`
 

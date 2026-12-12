@@ -15,6 +15,7 @@
 | 检查 | 命令 | 结果 |
 |---|---|---|
 | <!-- 例：后端测试 --> | <!-- `./mvnw test` --> | <!-- 通过 / 未运行（原因） --> |
+| <!-- 改了迁移脚本或 MySQL 方言的 SQL：MySQL 集成测试 --> | <!-- `./mvnw -Pmysql-validation verify`，CI 的 Verify Server (MySQL validation) --> | <!-- 通过 / 未运行（原因） --> |
 
 <!-- 未运行的检查必须写原因，不得留空后声称通过。 -->
 

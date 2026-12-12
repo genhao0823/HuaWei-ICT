@@ -32,12 +32,13 @@
 
 - 收益：SQL 条件写错、影响行数被丢弃这类问题在单测阶段就会暴露。
 - 代价：这类用例比替身用例慢，建表代码更多。H2 与 MySQL 的方言差异仍然存在，关键语句要另做 MySQL 集成验证。
-- 尚未完成：CI 还不执行 MySQL 集成测试，迁移脚本也没有自动门禁，见[后端审计缺陷记录](../../../../docs/bug-fix/20261123-后端审计缺陷记录-第一轮.md) #26。
+- CI 门禁（2026-12-12 补，后端审计 #26）：`verify-server.yml` 增加 `Verify Server (MySQL validation)` job，在 MySQL 8.4 服务容器上跑 `./mvnw -Pmysql-validation verify`。单测排除 Flyway，迁移脚本写错或方言用错此前只有连真实 MySQL 启动才暴露，现在每个 PR 都会跑。
+- 门禁的口径：服务容器只绑回环、口令是临时值、库名含 `validation`；实例带 `TZ=Asia/Shanghai`，JVM 也是 `Asia/Shanghai`，应用连接固定按 UTC，两者不同才是真实的缺陷环境。密钥用测试配置 `application-test.yml` 里的值，job 不传 `JWT_SECRET` / `AES_GCM_KEY`。
 
 ## 验证
 
 - `./mvnw test -Dtest='SourceSyncTests,AlertRecordLifecycleMybatisTests,AlertRecordCleanupMapperMybatisTests,CommandRunMapperMybatisTests'`
-- `./mvnw -Pmysql-validation verify`（需要隔离的 MySQL 和环境变量门控，见 `hwict-tests` 的 `references/java-spring.md`）
+- `./mvnw -Pmysql-validation verify`（需要隔离的 MySQL 和环境变量门控，见 `hwict-tests` 的 `references/java-spring.md`；命令与 CI 的 `Verify Server (MySQL validation)` job 相同）
 
 ## 适用范围
 

@@ -21,7 +21,7 @@ import cloide.server.config.AppProperties;
 /**
  * 在显式隔离 MySQL 配置下验证 Metrics 清理 cutoff 边界和真实 Mapper SQL。
  */
-@ActiveProfiles("metrics-validation")
+@ActiveProfiles("test")
 @SpringBootTest
 @ContextConfiguration(initializers = MetricsCleanupMySqlValidationIT.TargetDatabaseGuard.class)
 @EnabledIfEnvironmentVariable(named = "RUN_MYSQL_VALIDATION_TESTS", matches = "true")

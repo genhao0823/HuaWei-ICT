@@ -1,6 +1,8 @@
 # 代码 PR 的后端卡点：server/ 尚未建立时跳过，建立后跑 Maven 测试。
 # 刻意不加 paths 过滤：本工作流成为 required check 后，任何 PR 都必须上报状态，
 # 否则不碰后端的 PR 会永远停在 Expected。
+# mysql-validation job 是迁移脚本和 MySQL 方言的门禁（后端审计 #26）：单测排除 Flyway，
+# 迁移写错只有连真实 MySQL 启动才暴露。
 name: Verify Server
 
 on:
@@ -49,3 +51,64 @@ jobs:
         run: |
           chmod +x mvnw
           ./mvnw -B -ntp test
+
+  mysql-validation:
+    name: Verify Server (MySQL validation)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # 服务容器只绑回环、口令是临时值，PR 结束后即销毁；库名含 validation，测试里的 TargetDatabaseGuard 才会放行。
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          TZ: Asia/Shanghai
+          MYSQL_ROOT_PASSWORD: cloide-ci-root
+          MYSQL_DATABASE: cloide_validation_ci
+          MYSQL_USER: cloide
+          MYSQL_PASSWORD: cloide-ci-app
+        ports:
+          - 127.0.0.1:3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Detect server module
+        id: detect
+        shell: bash
+        run: |
+          if [ -f server/pom.xml ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "server/pom.xml not found; skipping MySQL validation."
+          fi
+
+      - name: Set up Java
+        if: steps.detect.outputs.exists == 'true'
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Run MySQL integration tests
+        if: steps.detect.outputs.exists == 'true'
+        working-directory: server
+        shell: bash
+        env:
+          RUN_MYSQL_VALIDATION_TESTS: 'true'
+          DB_HOST: 127.0.0.1
+          DB_PORT: '3306'
+          DB_NAME: cloide_validation_ci
+          DB_USER: cloide
+          DB_PASSWORD: cloide-ci-app
+          # 实例是 Asia/Shanghai，应用连接固定按 UTC；JVM 也用 Asia/Shanghai 才是真实的缺陷环境。
+          TZ: Asia/Shanghai
+        run: |
+          chmod +x mvnw
+          ./mvnw -B -ntp -Pmysql-validation verify

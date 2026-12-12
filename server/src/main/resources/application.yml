@@ -85,6 +85,11 @@ cloide:
   engineering:
     recovery: ${ENGINEERING_RECOVERY_MODE:false}
     cluster-connections: ${ENGINEERING_CLUSTER_CONNECTIONS:false}
+  # 源码同步的 bundle 存储（后端审计 #25）。进程用户必须能写这个目录；两种官方部署都把它放在
+  # /var/lib/cloide 下，那里归进程用户所有。相对路径按进程工作目录解析，工作目录只读时不可用。
+  source-sync:
+    directory: ${SOURCE_BUNDLE_DIRECTORY:./data/source-bundles}
+    max-bytes: ${SOURCE_BUNDLE_MAX_BYTES:134217728}
   artifacts:
     # 制品内容寻址存储：默认 local（本地持久目录）；多实例或云端托管可切换为 s3（兼容华为云 OBS、MinIO、AWS S3）。
     storage: ${CLOIDE_ARTIFACTS_STORAGE:local}
@@ -245,7 +250,6 @@ cloide:
     # 令牌消费后立即失效，已初始化实例不再读取本配置。
     bootstrap-token: ${AUTH_BOOTSTRAP_TOKEN:}
   agent:
-    register-key: ${AGENT_REGISTER_KEY:}
     max-connections: ${AGENT_MAX_CONNECTIONS:128}
     max-unauthenticated-connections: ${AGENT_MAX_UNAUTHENTICATED_CONNECTIONS:32}
     max-tracked-client-ips: ${AGENT_MAX_TRACKED_CLIENT_IPS:4096}
@@ -296,7 +300,6 @@ cloide:
     monitor-buffer-size-bytes: ${TERMINAL_MONITOR_BUFFER_SIZE_BYTES:262144}
   rabbitmq:
     enabled: ${OUTBOX_ENABLED:true}
-    exchange: ${OUTBOX_EXCHANGE:cloide.events}
     poll-interval-ms: ${OUTBOX_POLL_INTERVAL_MS:200}
     batch-size: ${OUTBOX_BATCH_SIZE:100}
     publish-timeout-ms: ${OUTBOX_PUBLISH_TIMEOUT_MS:5000}

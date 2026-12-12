@@ -13,9 +13,13 @@ RUN mvn -q -B package -DskipTests
 
 # 运行阶段
 FROM eclipse-temurin:21-jre-alpine
+# /var/lib/cloide 归进程用户所有：制品目录和源码同步的 bundle 目录（后端审计 #25）都在它下面。
 RUN addgroup -S cloide && adduser -S -G cloide cloide \
-    && mkdir -p /var/lib/cloide/artifacts && chown -R cloide:cloide /var/lib/cloide
+    && mkdir -p /var/lib/cloide/artifacts /var/lib/cloide/source-bundles \
+    && chown -R cloide:cloide /var/lib/cloide
 WORKDIR /app
+# 源码同步的 bundle 目录。相对路径会落到 /app 下，那里只读；镜像里的默认值是绝对路径。
+ENV SOURCE_BUNDLE_DIRECTORY=/var/lib/cloide/source-bundles
 # 通配符只匹配 fat jar（spring-boot 的 .jar.original 不满足 *.jar），解除 jar 名与版本的锁步。
 COPY --from=builder /build/target/*.jar app.jar
 USER cloide

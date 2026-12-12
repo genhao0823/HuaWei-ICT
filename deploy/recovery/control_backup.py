@@ -258,7 +258,7 @@ def restore(mysql, archive, target, key, token_file):
         isolated = ["SERVER_ADDRESS=127.0.0.1", "PROJECT_ISOLATION_ENABLED=true", "ENGINEERING_RECOVERY_MODE=true",
                     "DB_NAME="+db, "DB_HOST=", "DB_PORT=", "DB_USER=", "DB_PASSWORD=",
                     "CLOIDE_ARTIFACTS_DIRECTORY="+str(target/"artifacts")]
-        isolated.extend(k+"="+values[k] for k in ("AES_GCM_KEY","JWT_SECRET","AGENT_REGISTER_KEY") if values.get(k))
+        isolated.extend(k+"="+values[k] for k in ("AES_GCM_KEY","JWT_SECRET") if values.get(k))
         save(target/"recovery.env", ("\n".join(isolated)+"\n").encode())
         result = {"snapshot":uid, "database":db, "state":"reconciled_offline", "nodes":meta["index"]["nodes"],
                   "artifactRows":meta["index"]["artifactRows"], "objects":len(meta["index"]["blobs"]),

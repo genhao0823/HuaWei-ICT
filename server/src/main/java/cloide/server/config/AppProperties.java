@@ -31,6 +31,8 @@ public class AppProperties {
     @Valid
     private final Security security = new Security();
 
+    // 递归校验 Agent 连接数、速率和心跳超时配置（后端审计 #24：此前没有 @Valid，这些约束启动时不生效）。
+    @Valid
     private final Agent agent = new Agent();
 
     // 递归校验 SSH 出站访问、超时和并发限制配置。
@@ -353,8 +355,6 @@ public class AppProperties {
             tokenGraceSeconds = value;
         }
 
-        private String registerKey;
-
         /** 限制单 JVM 已接纳的 Agent WebSocket 总连接数，防止异常建连耗尽内存。 */
         @Min(value = 1, message = "Agent connection limit must be at least one")
         @Max(value = 1024, message = "Agent connection limit must not exceed 1024")
@@ -402,24 +402,6 @@ public class AppProperties {
 
         /** 仅信任列表内反向代理转发的客户端 IP，空列表时始终使用 TCP peer IP。 */
         private List<String> trustedProxyCidrs = new ArrayList<>();
-
-        /**
-         * 获取 Agent 注册密钥。
-         *
-         * @return Agent 注册密钥
-         */
-        public String getRegisterKey() {
-            return registerKey;
-        }
-
-        /**
-         * 设置 Agent 注册密钥。
-         *
-         * @param registerKey Agent 注册密钥
-         */
-        public void setRegisterKey(String registerKey) {
-            this.registerKey = registerKey;
-        }
 
         /**
          * 获取单 JVM 最大 Agent 连接数。
@@ -1257,9 +1239,6 @@ public class AppProperties {
         /** 是否启用 Outbox 发布与 RabbitMQ 就绪检查。 */
         private boolean enabled = true;
 
-        /** 冻结的 Topic Exchange 名（rabbitmq-topology-v1.md §二）。 */
-        private String exchange = "cloide.events";
-
         /** 发布器轮询间隔（毫秒）。 */
         @Min(value = 100, message = "Outbox poll interval must be at least 100 ms")
         @Max(value = 60000, message = "Outbox poll interval must not exceed 60000 ms")
@@ -1358,24 +1337,6 @@ public class AppProperties {
          */
         public void setEnabled(boolean enabled) {
             this.enabled = enabled;
-        }
-
-        /**
-         * 获取 Topic Exchange 名称。
-         *
-         * @return Exchange 名称
-         */
-        public String getExchange() {
-            return exchange;
-        }
-
-        /**
-         * 设置 Topic Exchange 名称。
-         *
-         * @param exchange Exchange 名称
-         */
-        public void setExchange(String exchange) {
-            this.exchange = exchange;
         }
 
         /**

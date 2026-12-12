@@ -1,6 +1,7 @@
 package cloide.server.module.metrics.outbox;
 
 import cloide.server.config.AppProperties;
+import cloide.server.config.RabbitMqTopologyConfig;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -75,7 +76,9 @@ public class OutboxPublisherServiceImpl implements OutboxPublisherService {
     private boolean publishRow(OutboxEntity row) {
         try {
             CorrelationData correlationData = new CorrelationData(row.getId().toString());
-            rabbitTemplate.convertAndSend(properties.getExchange(), row.getRoutingKey(),
+            // 交换机名取拓扑常量，不读配置（后端审计 #22）：拓扑声明和全部监听器都用这个常量，
+            // 单独改配置只会把消息发到一个没有绑定的交换机。
+            rabbitTemplate.convertAndSend(RabbitMqTopologyConfig.EVENTS_EXCHANGE, row.getRoutingKey(),
                     row.getPayload(), correlationData);
             boolean ack = correlationData.getFuture()
                     .get(properties.getPublishTimeoutMs(), TimeUnit.MILLISECONDS).isAck();
