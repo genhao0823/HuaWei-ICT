@@ -88,7 +88,9 @@ public class CodingService {
             VALUES (?,?,?,?,?,?,?,?,?,?,'queued',?) ON DUPLICATE KEY UPDATE request_id=request_id
             """,UUID.randomUUID().toString(),body.requestId().toString(),projectId,body.serverId(),user,baseline.repository(),
                 baseline.commitSha(),body.prompt(),mode,body.plan(),baseline.snapshotId());
-        Task saved = rows("project_id=? AND created_by=? AND request_id=?",projectId,user,body.requestId().toString()).get(0).task();
+        // upsert 之后必须用 FOR UPDATE 读（后端审计 #11）：同一 requestId 并发重放时，输家的 INSERT 等赢家提交后
+        // 退化为空操作，而事务开头的 requireRun() 已经建立了 REPEATABLE READ 的读视图，普通 SELECT 看不到赢家刚提交的行。
+        Task saved = rows("project_id=? AND created_by=? AND request_id=? FOR UPDATE",projectId,user,body.requestId().toString()).get(0).task();
         if (saved.serverId()!=body.serverId() || !saved.repository().equals(baseline.repository()) ||
                 !saved.baseSha().equals(baseline.commitSha()) || !saved.prompt().equals(body.prompt()) ||
                 !saved.mode().equals(mode) || saved.plan()!=body.plan()
