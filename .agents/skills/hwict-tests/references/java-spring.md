@@ -12,6 +12,9 @@
 - MySQL 集成测试用的一次性实例带 `TZ=Asia/Shanghai` 启动，不设 `DB_TIMEZONE`
   （该变量已删除）。应用连接固定按 UTC，实例默认时区与它不同才是真实的缺陷
   环境；`DatabaseTimeZoneMySqlValidationIT` 会校验这个前提，实例是 UTC 时整类失败。
+- 夹具不靠裸的 `START TRANSACTION` / `ROLLBACK` 清理：没有 Spring 事务时，连接池
+  可能把语句分到不同连接，回滚不起作用。按唯一前缀在用例前后删除，或用
+  `TransactionTemplate`。
 
 ## 有界等待
 
