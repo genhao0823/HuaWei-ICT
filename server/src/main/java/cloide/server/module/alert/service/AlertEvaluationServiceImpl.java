@@ -79,6 +79,48 @@ public class AlertEvaluationServiceImpl implements AlertEvaluationService {
     }
 
     /**
+     * 收口某条规则遗留的全部状态行（后端审计 #17）。规则被删除或停用时由规则服务在同一事务内调用，
+     * 恢复事件与 Outbox 事件随之同事务提交。
+     */
+    @Override
+    @Transactional
+    public void resolveStatesForRule(Long ruleId) {
+        for (AlertStateEntity state : stateMapper.selectByRuleId(ruleId)) {
+            closeState(state);
+        }
+    }
+
+    /**
+     * 对账收口「规则已删除或停用」的状态行（后端审计 #17）：处理存量孤儿和并发窗口留下的行。
+     * 由告警清理扫描每轮调用，limit 之外的行留到下一轮。
+     */
+    @Override
+    @Transactional
+    public int reconcileStatesOfInactiveRules(int limit) {
+        List<AlertStateEntity> orphaned = stateMapper.selectStatesOfInactiveRules(limit);
+        for (AlertStateEntity state : orphaned) {
+            closeState(state);
+        }
+        return orphaned.size();
+    }
+
+    /**
+     * 收口一条状态行：绑定了告警记录的按恢复处理，逃逸窗口计数行直接删除。
+     * 乐观锁冲突上抛，由调用方事务回滚后重试，不吞异常。
+     */
+    private void closeState(AlertStateEntity state) {
+        if (state.getAlertRecordId() == null) {
+            int removed = stateMapper.deleteState(state.getId(), state.getVersion());
+            if (removed == 0) {
+                throw new ConcurrencyFailureException(
+                        "alert state optimistic lock conflict during rule close, stateId=" + state.getId());
+            }
+            return;
+        }
+        handleResolve(state);
+    }
+
+    /**
      * 评估单条规则，根据状态机决策执行对应操作。
      */
     private void evaluateRule(AlertRuleEntity rule, MetricsLatestVo metrics, AlertStateEntity state) {

@@ -30,6 +30,7 @@ public class AlertRuleServiceImpl implements AlertRuleService {
 
     private final AlertRuleMapper ruleMapper;
     private final Clock clock;
+    private final AlertEvaluationService evaluationService;
 
     /** 创建告警规则，校验 metric/operator/level 合法性。 */
     @Transactional
@@ -66,10 +67,15 @@ public class AlertRuleServiceImpl implements AlertRuleService {
         ensureNoActiveRuleWithSameSignature(entity.getServerId(), entity.getMetric(), entity.getOperator(),
                 request.getThresholdValue(), request.getLevel(), ruleId);
         updateRuleWithConflictTranslation(ruleId, request);
+        // 后端审计 #17：停用规则后评估器不再加载它，遗留的活跃告警永远不会恢复，
+        // 在同一事务里收口该规则的状态行。
+        if (Boolean.TRUE.equals(entity.getEnabled()) && !Boolean.TRUE.equals(request.getEnabled())) {
+            evaluationService.resolveStatesForRule(ruleId);
+        }
         return toVo(ruleMapper.selectActiveRuleById(ruleId), true);
     }
 
-    /** 软删除规则，标记 deleted=1。 */
+    /** 软删除规则，标记 deleted=1，并收口该规则遗留的状态行（后端审计 #17）。 */
     @Transactional
     public void deleteRule(Long ruleId) {
         AlertRuleEntity entity = ruleMapper.selectActiveRuleById(ruleId);
@@ -77,6 +83,7 @@ public class AlertRuleServiceImpl implements AlertRuleService {
             throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
         }
         ruleMapper.softDeleteRule(ruleId, LocalDateTime.now(clock));
+        evaluationService.resolveStatesForRule(ruleId);
     }
 
     /** 查询所有未删除规则；非 admin（exposeNotify=false）时脱敏通知渠道详情。 */

@@ -1,5 +1,6 @@
 package cloide.server.module.alert.service;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -429,6 +430,70 @@ class AlertEvaluationServiceTests {
 
         verify(stateMapper).deleteState(eq(1L), eq(0));
         verify(recordMapper, never()).insertRecord(any());
+    }
+
+    // ---- 规则删除或停用后的收口（后端审计 #17）----
+
+    /** 按规则收口：活跃告警置为已恢复、删状态行，并发恢复事件与 Outbox 登记。 */
+    @Test
+    void resolveStatesForRuleShouldRecoverActiveAlerts() {
+        setupService();
+        when(stateMapper.selectByRuleId(1L)).thenReturn(List.of(activeState(1L, 1L, 1L)));
+        when(recordMapper.updateStatusToResolved(eq(1L), any(LocalDateTime.class))).thenReturn(1);
+        when(stateMapper.deleteState(eq(1L), eq(0))).thenReturn(1);
+        when(recordMapper.selectRecordById(1L)).thenReturn(resolvedRecord(1L));
+
+        service.resolveStatesForRule(1L);
+
+        verify(recordMapper).updateStatusToResolved(eq(1L), any(LocalDateTime.class));
+        verify(stateMapper).deleteState(eq(1L), eq(0));
+        verify(eventPublisher).publishEvent(any(AlertResolvedEvent.class));
+        verify(outboxService).enqueue(eq(AlertResolvedEnvelopeFactory.EVENT_TYPE),
+                eq(AlertResolvedEnvelopeFactory.ROUTING_KEY), any(), any());
+    }
+
+    /** 按规则收口：还没触发告警的逃逸窗口计数行直接删除，不发事件。 */
+    @Test
+    void resolveStatesForRuleShouldDropCountingRowsWithoutEvents() {
+        setupService();
+        when(stateMapper.selectByRuleId(1L)).thenReturn(List.of(countingState(1L, 1L)));
+        when(stateMapper.deleteState(eq(1L), eq(0))).thenReturn(1);
+
+        service.resolveStatesForRule(1L);
+
+        verify(stateMapper).deleteState(eq(1L), eq(0));
+        verify(recordMapper, never()).updateStatusToResolved(anyLong(), any());
+        verify(eventPublisher, never()).publishEvent(any());
+        verify(outboxService, never()).enqueue(any(), any(), any(), any());
+    }
+
+    /** 对账只收口查回来的行，并返回收口的条数。 */
+    @Test
+    void reconcileShouldCloseOnlyStatesOfInactiveRules() {
+        setupService();
+        when(stateMapper.selectStatesOfInactiveRules(1000))
+                .thenReturn(List.of(countingState(1L, 1L), countingState(2L, 2L)));
+        when(stateMapper.deleteState(anyLong(), eq(0))).thenReturn(1);
+
+        int closed = service.reconcileStatesOfInactiveRules(1000);
+
+        assertEquals(2, closed);
+        verify(stateMapper).deleteState(eq(1L), eq(0));
+        verify(stateMapper).deleteState(eq(2L), eq(0));
+        verify(stateMapper, never()).selectByRuleId(anyLong());
+        verify(stateMapper, never()).selectByServerId(anyLong());
+    }
+
+    /** 收口计数行时的乐观锁冲突同样上抛，由调用方的事务回滚。 */
+    @Test
+    void closingCountingRowConflictShouldPropagate() {
+        setupService();
+        when(stateMapper.selectByRuleId(1L)).thenReturn(List.of(countingState(1L, 1L)));
+        when(stateMapper.deleteState(eq(1L), eq(0))).thenReturn(0);
+
+        assertThrows(ConcurrencyFailureException.class, () -> service.resolveStatesForRule(1L));
+
+        verify(eventPublisher, never()).publishEvent(any());
     }
 
     private AlertRuleEntity rule(Long id, String metric, String operator, BigDecimal threshold) {
