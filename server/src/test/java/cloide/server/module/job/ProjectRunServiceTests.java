@@ -54,6 +54,13 @@ class ProjectRunServiceTests {
                 new SourceBaselineService(jdbc, access, new SourceSyncStore(jdbc)), clock,
                 new DefaultListableBeanFactory().getBeanProvider(RunWakeupEvents.class));
         when(access.canRun(USER, PROJECT, NODE)).thenReturn(true);
+        login(USER);
+    }
+
+    /** 让替身返回当前登录用户；取消作业要拿它和作业发起人比较。 */
+    private void login(long userId) {
+        when(access.principal()).thenReturn(
+                new cloide.server.security.AuthenticatedUser(userId, "user-" + userId, "user", "approved", null, null));
     }
 
     @org.junit.jupiter.api.AfterEach
@@ -131,6 +138,38 @@ class ProjectRunServiceTests {
         jdbc.update("UPDATE project_runs SET created_at = ? WHERE job_id = ?", LocalDateTime.now(clock).minusMinutes(31), expired);
         assertTrue(committed(() -> service.next(NODE)).isEmpty());
         assertEquals("cancelled", service.read(PROJECT, expired).status());
+    }
+
+    /** 后端审计 #12：不是发起人的开发者取消作业时必须通过项目负责人校验，校验不过返回 403，作业不变。 */
+    @Test
+    void cancellingSomeoneElsesJobRequiresProjectOwner() {
+        String id = enqueue();
+        login(5L);
+        doThrow(new BusinessException(ErrorCode.FORBIDDEN)).when(access).requireOwner(PROJECT);
+
+        assertEquals(ErrorCode.FORBIDDEN, assertThrows(BusinessException.class,
+                () -> committed(() -> service.cancel(PROJECT, id))).getErrorCode());
+        assertEquals("queued", service.read(PROJECT, id).status());
+        verify(access).requireOwner(PROJECT);
+    }
+
+    /** 后端审计 #12：发起人取消自己的作业不触发负责人校验，其它成员取消时才走这项校验。 */
+    @Test
+    void creatorCancelsWithoutOwnerCheckAndOthersGoThroughIt() {
+        String id = enqueue();
+        assertEquals("cancelled", committed(() -> service.cancel(PROJECT, id)).status());
+        verify(access, never()).requireOwner(anyLong());
+
+        String other = enqueueOther();
+        login(5L);
+        assertEquals("cancelled", committed(() -> service.cancel(PROJECT, other)).status());
+        verify(access).requireOwner(PROJECT);
+    }
+
+    private String enqueueOther() {
+        login(USER);
+        var second = new RunRequest(NODE, "orders", request.commitSha(), UUID.randomUUID(), null);
+        return committed(() -> service.create(PROJECT, USER, second)).jobId();
     }
 
     @Test

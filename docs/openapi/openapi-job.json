@@ -227,6 +227,7 @@
       "post": {
         "operationId": "cancelProjectRun",
         "summary": "取消待派发作业或请求节点结束执行",
+        "description": "只有作业发起人、项目负责人和平台管理员可以取消，其它成员返回 403（40300），与编码任务的取消同口径。",
         "parameters": [
           {
             "name": "projectId",
@@ -265,7 +266,7 @@
             "description": "需要登录"
           },
           "403": {
-            "description": "当前用户无项目或节点授权"
+            "description": "当前用户无项目或节点授权，或不是作业发起人且不是项目负责人"
           },
           "404": {
             "description": "该项目资源不存在"

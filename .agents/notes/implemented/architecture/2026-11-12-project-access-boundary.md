@@ -20,6 +20,8 @@
 
 审核可以撤回，停用复用审核状态。管理员可以把已通过审核的普通用户改回已拒绝，被拒绝的用户也可以重新通过审核；目标状态与当前状态相同时返回冲突。过滤器每个请求都回查审核状态，所以撤销审核立即让该用户的所有令牌失效，不需要新增字段或接口。平台没有单独的禁用状态，界面上的「已拒绝」同时表示「待审核被拒」和「已停用」。
 
+取消作业和取消编码任务只给发起人、项目负责人和平台管理员，两个模块用同一个口径（`ProjectRunService.cancel()` 对照 `CodingService.manageable()`）。能在节点上派发决定谁可以发起，不决定谁可以取消。其它开发者取消别人的作业或任务返回 403。
+
 ## 考虑过的备选方案
 
 自动依据节点名称推断项目会把历史机器错误授权给成员。直接移除旧入口会破坏仍依赖全局监控的既有客户端。
@@ -32,9 +34,11 @@
 
 停用生效靠每个请求回查数据库，不依赖令牌是否过期或登出。未启用 Redis 时登出不吊销令牌，所以管理员要让某个用户手里的令牌失效，目前只有撤销审核这一条途径。系统仍然没有删除用户、改密、改角色的接口。
 
+开发者不能互相取消作业。合并构建替执行人创建的作业，取消权归执行人、项目负责人和平台管理员。发布的取消沿用发布权限，没有发起人校验。
+
 ## 验证
 
-ProjectFlowTests 覆盖成员权限和节点归属，ProjectIsolationMonitorTests 核对旧订阅权限，[双机验收](../../../../docs/logs/20261112-中控与内网节点作业双机验收.md)覆盖一次性节点登记及测试节点分配。`SourceSyncTests` 覆盖节点被移出项目、发起人被移出项目、账号被拒绝审核之后同步被作废，以及调度线程上没有登录主体时准备任务仍可出包。`AdminUserReviewFlowTests` 用真实过滤器、控制器、服务和 Mapper XML 覆盖两种审核流转、停用后令牌返回 401 和批量拒绝；`AdminUserServiceTests` 覆盖流转规则；`UserMapperMybatisTests` 覆盖 `updateReviewStatus` 的 SQL 条件。
+ProjectFlowTests 覆盖成员权限和节点归属，ProjectIsolationMonitorTests 核对旧订阅权限，[双机验收](../../../../docs/logs/20261112-中控与内网节点作业双机验收.md)覆盖一次性节点登记及测试节点分配。`SourceSyncTests` 覆盖节点被移出项目、发起人被移出项目、账号被拒绝审核之后同步被作废，以及调度线程上没有登录主体时准备任务仍可出包。`AdminUserReviewFlowTests` 用真实过滤器、控制器、服务和 Mapper XML 覆盖两种审核流转、停用后令牌返回 401 和批量拒绝；`AdminUserServiceTests` 覆盖流转规则；`UserMapperMybatisTests` 覆盖 `updateReviewStatus` 的 SQL 条件。`ProjectPermissionMatrixTests` 用真实的 `ProjectAccess` 按角色核对取消作业的结果，`ProjectRunServiceTests` 覆盖服务在什么情况下做负责人校验。
 
 ## 适用范围
 
@@ -45,3 +49,4 @@ ProjectFlowTests 覆盖成员权限和节点归属，ProjectIsolationMonitorTest
 - `server/src/main/java/cloide/server/module/repository/SourceIdentityService.java`
 - `server/src/main/java/cloide/server/module/admin/service/AdminUserServiceImpl.java`
 - `server/src/main/resources/mapper/auth/UserMapper.xml`
+- `server/src/main/java/cloide/server/module/job/ProjectRunService.java`

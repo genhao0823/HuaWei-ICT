@@ -99,11 +99,16 @@ public class ProjectRunService {
         return store.logs(jobId, after);
     }
 
+    /**
+     * 取消作业。与编码任务的 {@code CodingService.manageable()} 同口径：调用者须能在目标节点上运行，
+     * 且只有发起人、项目负责人和平台管理员可以取消，其它开发者返回 403（后端审计 #12）。
+     */
     @Transactional
     public ProjectRun cancel(long projectId, String jobId) {
         access.requireRead(projectId);
         ProjectRun run = store.lockForProject(projectId, jobId);
         access.requireRun(projectId, run.serverId());
+        if (run.createdBy() != access.principal().id()) access.requireOwner(projectId);
         if (Set.of("queued", "dispatched", "running").contains(run.status())) {
             store.status(jobId, run.status().equals("queued") ? "cancelled" : "cancelling");
             wakeups.ifAvailable(events -> events.enqueue(run));
