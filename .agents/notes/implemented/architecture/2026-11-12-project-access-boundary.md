@@ -18,6 +18,8 @@
 
 不要在后台线程上调用 `requireRead` 这类从登录态取当前用户的方法，它在那里必然返回未授权。没有发起人概念的纯读取，用不依赖登录主体的包私有方法，例如 `SourceIdentityService.loadSnapshot`。
 
+审核可以撤回，停用复用审核状态。管理员可以把已通过审核的普通用户改回已拒绝，被拒绝的用户也可以重新通过审核；目标状态与当前状态相同时返回冲突。过滤器每个请求都回查审核状态，所以撤销审核立即让该用户的所有令牌失效，不需要新增字段或接口。平台没有单独的禁用状态，界面上的「已拒绝」同时表示「待审核被拒」和「已停用」。
+
 ## 考虑过的备选方案
 
 自动依据节点名称推断项目会把历史机器错误授权给成员。直接移除旧入口会破坏仍依赖全局监控的既有客户端。
@@ -28,9 +30,11 @@
 
 授权被撤销只挡住之后的新动作，已经下发到节点的内容不会因此回收。
 
+停用生效靠每个请求回查数据库，不依赖令牌是否过期或登出。未启用 Redis 时登出不吊销令牌，所以管理员要让某个用户手里的令牌失效，目前只有撤销审核这一条途径。系统仍然没有删除用户、改密、改角色的接口。
+
 ## 验证
 
-ProjectFlowTests 覆盖成员权限和节点归属，ProjectIsolationMonitorTests 核对旧订阅权限，[双机验收](../../../../docs/logs/20261112-中控与内网节点作业双机验收.md)覆盖一次性节点登记及测试节点分配。`SourceSyncTests` 覆盖节点被移出项目、发起人被移出项目、账号被拒绝审核之后同步被作废，以及调度线程上没有登录主体时准备任务仍可出包。
+ProjectFlowTests 覆盖成员权限和节点归属，ProjectIsolationMonitorTests 核对旧订阅权限，[双机验收](../../../../docs/logs/20261112-中控与内网节点作业双机验收.md)覆盖一次性节点登记及测试节点分配。`SourceSyncTests` 覆盖节点被移出项目、发起人被移出项目、账号被拒绝审核之后同步被作废，以及调度线程上没有登录主体时准备任务仍可出包。`AdminUserReviewFlowTests` 用真实过滤器、控制器、服务和 Mapper XML 覆盖两种审核流转、停用后令牌返回 401 和批量拒绝；`AdminUserServiceTests` 覆盖流转规则；`UserMapperMybatisTests` 覆盖 `updateReviewStatus` 的 SQL 条件。
 
 ## 适用范围
 
@@ -39,3 +43,5 @@ ProjectFlowTests 覆盖成员权限和节点归属，ProjectIsolationMonitorTest
 - `server/src/main/java/cloide/server/module/project/service/ProjectAccess.java`
 - `server/src/main/java/cloide/server/module/repository/SourceSyncService.java`
 - `server/src/main/java/cloide/server/module/repository/SourceIdentityService.java`
+- `server/src/main/java/cloide/server/module/admin/service/AdminUserServiceImpl.java`
+- `server/src/main/resources/mapper/auth/UserMapper.xml`

@@ -1,13 +1,23 @@
 package cloide.server.module.auth.mapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import com.baomidou.mybatisplus.annotation.DbType;
 import com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor;
 import com.baomidou.mybatisplus.extension.plugins.inner.PaginationInnerInterceptor;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import cloide.server.security.JwtAuthenticationFilter;
+import cloide.server.security.JwtTokenService;
+import cloide.server.security.RedisTokenBlacklist;
+import cloide.server.security.SecurityErrorHandler;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.sql.Connection;
 import java.sql.Statement;
+import java.time.Instant;
+import java.time.LocalDateTime;
 import java.util.List;
 import org.apache.ibatis.datasource.pooled.PooledDataSource;
 import org.apache.ibatis.io.Resources;
@@ -19,12 +29,18 @@ import org.apache.ibatis.session.SqlSessionFactoryBuilder;
 import org.apache.ibatis.transaction.jdbc.JdbcTransactionFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 /**
- * 验证待审核用户分页/搜索 Mapper 的真实参数绑定：keyword 模糊过滤 +
+ * 验证待审核用户分页/搜索、审核流转 Mapper 的真实参数绑定：keyword 模糊过滤 +
  * MyBatis-Plus 分页拦截器的 COUNT/LIMIT。
  */
 class UserMapperMybatisTests {
+
+    private static final LocalDateTime REVIEWED_AT = LocalDateTime.of(2026, 1, 1, 0, 0);
 
     private SqlSessionFactory sqlSessionFactory;
 
@@ -132,6 +148,137 @@ class UserMapperMybatisTests {
             assertEquals(1, page.size());
             assertEquals("alice", page.get(0).getUsername());
             assertEquals(1, pager.getTotal());
+        }
+    }
+
+    /** 后端审计 #08：审核可以撤回，已通过审核的普通用户可以被拒绝（停用）。 */
+    @Test
+    void updateReviewStatusShouldAllowApprovedToBeRejected() throws Exception {
+        try (SqlSession session = sqlSessionFactory.openSession(true)) {
+            UserMapper mapper = session.getMapper(UserMapper.class);
+            insertReview(mapper, "zoe");
+
+            assertEquals(1, mapper.updateReviewStatus(idOf("zoe"), "rejected", 1L, REVIEWED_AT));
+            assertEquals("rejected", reviewStatusOf("zoe"));
+        }
+    }
+
+    /** 后端审计 #08：被拒绝的用户可以重新通过审核。 */
+    @Test
+    void updateReviewStatusShouldAllowRejectedToBeApproved() throws Exception {
+        try (SqlSession session = sqlSessionFactory.openSession(true)) {
+            UserMapper mapper = session.getMapper(UserMapper.class);
+            insertPending(mapper, "zoe");
+            execute("UPDATE users SET review_status = 'rejected' WHERE username = 'zoe'");
+
+            assertEquals(1, mapper.updateReviewStatus(idOf("zoe"), "approved", 1L, REVIEWED_AT));
+            assertEquals("approved", reviewStatusOf("zoe"));
+        }
+    }
+
+    /** 后端审计 #08：目标状态与当前状态相同时更新 0 行，接口据此返回冲突。 */
+    @Test
+    void updateReviewStatusShouldNotTouchUserAlreadyInTargetStatus() throws Exception {
+        try (SqlSession session = sqlSessionFactory.openSession(true)) {
+            UserMapper mapper = session.getMapper(UserMapper.class);
+            insertReview(mapper, "zoe");
+            insertPending(mapper, "amy");
+            execute("UPDATE users SET review_status = 'rejected' WHERE username = 'amy'");
+
+            assertEquals(0, mapper.updateReviewStatus(idOf("zoe"), "approved", 1L, REVIEWED_AT));
+            assertEquals(0, mapper.updateReviewStatus(idOf("amy"), "rejected", 1L, REVIEWED_AT));
+            assertEquals(1, mapper.updateReviewStatus(idOf("amy"), "approved", 1L, REVIEWED_AT));
+        }
+    }
+
+    /** 审核接口只作用于普通用户，管理员不受影响。 */
+    @Test
+    void updateReviewStatusShouldIgnoreAdminRole() throws Exception {
+        try (SqlSession session = sqlSessionFactory.openSession(true)) {
+            UserMapper mapper = session.getMapper(UserMapper.class);
+            insertPending(mapper, "root");
+            execute("UPDATE users SET role = 'admin' WHERE username = 'root'");
+
+            assertEquals(0, mapper.updateReviewStatus(idOf("root"), "rejected", 1L, REVIEWED_AT));
+            assertEquals("pending", reviewStatusOf("root"));
+        }
+    }
+
+    /**
+     * 后端审计 #08 的串联回归：管理员用真实 SQL 撤销一个已通过审核的用户后，
+     * 该用户手里还没过期的 Token 被真实过滤器拒绝。过滤器每个请求都回查审核状态，
+     * 所以停用立即生效，不依赖 Token 是否登出或过期。
+     */
+    @Test
+    void revokingApprovedUserShouldInvalidateExistingTokenImmediately() throws Exception {
+        try (SqlSession session = sqlSessionFactory.openSession(true)) {
+            UserMapper mapper = session.getMapper(UserMapper.class);
+            insertReview(mapper, "zoe");
+            long userId = idOf("zoe");
+            JwtTokenService jwtTokenService = mock(JwtTokenService.class);
+            when(jwtTokenService.parseToken("zoe-token")).thenReturn(new JwtTokenService.ParsedToken(
+                    userId, "zoe", "token-id", Instant.parse("2030-01-01T00:00:00Z")));
+            JwtAuthenticationFilter filter = new JwtAuthenticationFilter(jwtTokenService, mapper,
+                    new SecurityErrorHandler(new ObjectMapper()), emptyProvider(), emptyProvider());
+            try {
+                assertEquals(200, authenticate(filter).getStatus());
+                assertNotNull(SecurityContextHolder.getContext().getAuthentication());
+
+                assertEquals(1, mapper.updateReviewStatus(userId, "rejected", 1L, REVIEWED_AT));
+
+                assertEquals(401, authenticate(filter).getStatus());
+            } finally {
+                SecurityContextHolder.clearContext();
+            }
+        }
+    }
+
+    private MockHttpServletResponse authenticate(JwtAuthenticationFilter filter) throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.addHeader("Authorization", "Bearer zoe-token");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        filter.doFilter(request, response, (servletRequest, servletResponse) -> { });
+        return response;
+    }
+
+    /** 未启用 Redis 黑名单：ObjectProvider 返回空。 */
+    @SuppressWarnings("unchecked")
+    private static <T> ObjectProvider<T> emptyProvider() {
+        ObjectProvider<T> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(null);
+        return provider;
+    }
+
+    private long idOf(String username) throws Exception {
+        return scalar("SELECT id FROM users WHERE username = '" + username + "'");
+    }
+
+    private String reviewStatusOf(String username) throws Exception {
+        return text("SELECT review_status FROM users WHERE username = '" + username + "'");
+    }
+
+    private void execute(String sql) throws Exception {
+        try (SqlSession session = sqlSessionFactory.openSession(true);
+                var stmt = session.getConnection().createStatement()) {
+            stmt.executeUpdate(sql);
+        }
+    }
+
+    private long scalar(String sql) throws Exception {
+        try (SqlSession session = sqlSessionFactory.openSession(true);
+                var stmt = session.getConnection().createStatement();
+                var rs = stmt.executeQuery(sql)) {
+            rs.next();
+            return rs.getLong(1);
+        }
+    }
+
+    private String text(String sql) throws Exception {
+        try (SqlSession session = sqlSessionFactory.openSession(true);
+                var stmt = session.getConnection().createStatement();
+                var rs = stmt.executeQuery(sql)) {
+            rs.next();
+            return rs.getString(1);
         }
     }
 

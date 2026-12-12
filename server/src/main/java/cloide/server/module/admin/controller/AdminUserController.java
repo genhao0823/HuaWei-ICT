@@ -84,13 +84,14 @@ public class AdminUserController {
     /**
      * 批量审核通过指定用户。
      *
-     * @param request  批量审核请求（包含待审核用户 ID 列表）
+     * @param request  批量审核请求（包含目标用户 ID 列表）
      * @param operator 当前审核管理员
      * @return 处理统计（成功数 / 失败数 / 失败 ID 列表）
      */
     @Operation(
-            summary = "Batch approve pending users",
-            description = "批量approve待审核用户，逐 id 原子审核，single failure 不影响其余项。Admin only.",
+            summary = "Batch approve users",
+            description = "批量approve用户：pending 或 rejected 流转为 approved，已是 approved 的计入失败。"
+                    + "逐 id 原子审核，single failure 不影响其余项。Admin only.",
             operationId = "batchApproveUsers",
             security = @SecurityRequirement(name = "bearerAuth"))
     // 声明批量审核接口的错误响应（HTTP 状态 + 业务错误码），错误码以契约 README 全表为准。
@@ -118,8 +119,9 @@ public class AdminUserController {
      * @return 处理统计（成功数 / 失败数 / 失败 ID 列表）
      */
     @Operation(
-            summary = "Batch reject pending users",
-            description = "批量reject待审核用户，逐 id 原子审核，single failure 不影响其余项。Admin only.",
+            summary = "Batch reject users",
+            description = "批量reject用户：pending 或 approved 流转为 rejected，已是 rejected 的计入失败。"
+                    + "逐 id 原子审核，single failure 不影响其余项。Admin only.",
             operationId = "batchRejectUsers",
             security = @SecurityRequirement(name = "bearerAuth"))
     // 声明批量审核接口的错误响应（HTTP 状态 + 业务错误码），错误码以契约 README 全表为准。
@@ -140,15 +142,15 @@ public class AdminUserController {
     }
 
     /**
-     * 审核通过指定用户。
+     * 审核通过指定用户。待审核和已被拒绝的用户都可以通过审核。
      *
      * @param userId   目标用户 ID
      * @param operator 当前审核管理员
      * @return 审核后的用户公开信息
      */
     @Operation(
-            summary = "Approve a pending user",
-            description = "Transitions the target user from 'pending' to 'approved'. "
+            summary = "Approve a user",
+            description = "Transitions the target user from 'pending' or 'rejected' to 'approved'. "
                     + "Returns the updated user snapshot. Admin only.",
             operationId = "approveUser",
             security = @SecurityRequirement(name = "bearerAuth"))
@@ -170,16 +172,17 @@ public class AdminUserController {
     }
 
     /**
-     * 拒绝指定用户。
+     * 拒绝指定用户。待审核和已通过审核的用户都可以被拒绝，拒绝已通过审核的用户等于停用。
      *
      * @param userId   目标用户 ID
      * @param operator 当前审核管理员
      * @return 审核后的用户公开信息
      */
     @Operation(
-            summary = "Reject a pending user",
-            description = "Transitions the target user from 'pending' to 'rejected'. "
-                    + "Returns the updated user snapshot. Admin only.",
+            summary = "Reject a user",
+            description = "Transitions the target user from 'pending' or 'approved' to 'rejected'. "
+                    + "Rejecting an approved user disables them: every request re-checks the review status, "
+                    + "so all their tokens stop working immediately. Returns the updated user snapshot. Admin only.",
             operationId = "rejectUser",
             security = @SecurityRequirement(name = "bearerAuth"))
     @ApiResponses({

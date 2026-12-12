@@ -80,6 +80,8 @@
         ORDER BY created_at DESC, id DESC
     </select>
 
+    <!-- 后端审计 #08：审核可以撤回。只要求目标状态与当前状态不同，approve 接受 pending/rejected，
+         reject 接受 pending/approved；并发时后到的那一次更新 0 行。 -->
     <update id="updateReviewStatus">
         UPDATE users
         SET
@@ -88,7 +90,7 @@
             reviewed_at = #{reviewedAt}
         WHERE id = #{userId}
           AND role = 'user'
-          AND review_status = 'pending'
+          AND review_status &lt;&gt; #{reviewStatus}
     </update>
 
     <select id="selectAuthenticationUserById"
