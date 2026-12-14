@@ -1,0 +1,171 @@
+package cloide.server.module.system;
+
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import cloide.server.common.GlobalExceptionHandler;
+import cloide.server.module.project.service.ProjectAccess;
+import cloide.server.security.AuthenticatedUser;
+import java.util.List;
+import java.util.UUID;
+import javax.sql.DataSource;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.embedded.EmbeddedDatabaseBuilder;
+import org.springframework.jdbc.datasource.embedded.EmbeddedDatabaseType;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.test.context.junit.jupiter.SpringJUnitConfig;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.transaction.annotation.EnableTransactionManagement;
+import org.springframework.transaction.annotation.Transactional;
+
+@SpringJUnitConfig(RecoveryLedgerTests.Config.class)
+@Transactional
+class RecoveryLedgerTests {
+    @Configuration
+    @EnableTransactionManagement
+    @Import({RecoveryLedgerController.class, ProjectAccess.class})
+    static class Config {
+        @Bean(destroyMethod = "shutdown")
+        javax.sql.DataSource source() {
+            var db = new EmbeddedDatabaseBuilder().setType(EmbeddedDatabaseType.H2).generateUniqueName(true).build();
+            var jdbc = new JdbcTemplate(db);
+            jdbc.execute("SET MODE MySQL");
+            jdbc.execute("""
+                    CREATE TABLE servers(id BIGINT PRIMARY KEY, deleted INT NOT NULL, agent_token_revoked_at DATETIME NULL)
+                    """);
+            var migrations = new ResourceDatabasePopulator();
+            for (String file : List.of(
+                    "V39__create_project_runs.sql",
+                    "V42__project_artifacts_and_releases.sql",
+                    "V43__project_coding_tasks.sql",
+                    "V53__source_syncs.sql",
+                    "V57__middleware_operations.sql",
+                    "V58__merge_build_runs.sql")) {
+                migrations.addScript(new ClassPathResource("db/migration/" + file));
+            }
+            migrations.execute(db);
+            return db;
+        }
+
+        @Bean JdbcTemplate jdbc(DataSource db) { return new JdbcTemplate(db); }
+        @Bean DataSourceTransactionManager tx(DataSource db) { return new DataSourceTransactionManager(db); }
+        @Bean RecoveryLedgerService ledger(JdbcTemplate jdbc, ProjectAccess access) {
+            return new RecoveryLedgerService(jdbc, access, true);
+        }
+    }
+
+    @Autowired JdbcTemplate jdbc;
+    @Autowired RecoveryLedgerController controller;
+    MockMvc mvc;
+    static final String SHA = "a".repeat(40);
+
+    @BeforeEach void setup() {
+        mvc = MockMvcBuilders.standaloneSetup(controller).setControllerAdvice(new GlobalExceptionHandler(60L)).build();
+        jdbc.update("INSERT INTO servers VALUES (9,0,'2026-12-14 08:00:00'),(10,0,NULL),(11,1,'2026-12-14 08:00:00')");
+        jdbc.update("""
+                INSERT INTO project_runs(job_id,request_id,project_id,created_by,server_id,repository,commit_sha,status,created_at)
+                VALUES ('job-done','req-done',10,2,10,'orders',?,'succeeded','2026-12-14 07:00:00')
+                """, SHA);
+        for (int i = 0; i < 33; i++) {
+            String id = String.format("job-%02d", i);
+            jdbc.update("""
+                    INSERT INTO project_runs(job_id,request_id,project_id,created_by,server_id,repository,commit_sha,status,created_at)
+                    VALUES (?,?,10,2,10,'orders',?,'uncertain',?)
+                    """, id, "req-" + id, SHA, String.format("2026-12-14 08:00:%02d", i));
+        }
+        jdbc.update("""
+                INSERT INTO project_releases(id,request_id,project_id,environment,service,server_id,generation,action,
+                    artifact_id,status,requested_by,created_at)
+                VALUES ('rel-open',?,10,'test','api',10,1,'deploy',?,'applying',2,'2026-12-14 08:01:00'),
+                       ('rel-done',?,10,'test','api',10,2,'deploy',?,'healthy',2,'2026-12-14 08:02:00')
+                """, UUID.randomUUID().toString(), UUID.randomUUID().toString(),
+                UUID.randomUUID().toString(), UUID.randomUUID().toString());
+        jdbc.update("""
+                INSERT INTO source_syncs(sync_id,project_id,repository_id,snapshot_id,server_id,created_by,binding_generation,
+                    commit_sha,tree_sha,status,deadline,created_at,updated_at)
+                VALUES ('sync-open',10,1,?,10,2,1,?,?,'transferring','2026-12-14 09:00:00','2026-12-14 08:01:00','2026-12-14 08:01:00'),
+                       ('sync-done',10,1,?,10,2,1,?,?,'ready','2026-12-14 09:00:00','2026-12-14 08:02:00','2026-12-14 08:02:00')
+                """, UUID.randomUUID().toString(), SHA, SHA, UUID.randomUUID().toString(), SHA, SHA);
+        jdbc.update("""
+                INSERT INTO project_middleware_operations(operation_id,request_id,project_id,actor_id,server_id,instance_id,
+                    action,kind,mode,archive_path,status,deadline,created_at,updated_at)
+                VALUES ('op-open',?,10,2,10,1,'restore','postgres','logical','/mnt/backup/orders','queued',
+                        '2026-12-14 09:00:00','2026-12-14 08:01:00','2026-12-14 08:01:00'),
+                       ('op-done',?,10,2,10,1,'backup','postgres','logical','/mnt/backup/orders','succeeded',
+                        '2026-12-14 09:00:00','2026-12-14 08:02:00','2026-12-14 08:02:00')
+                """, UUID.randomUUID().toString(), UUID.randomUUID().toString());
+        jdbc.update("""
+                INSERT INTO project_merge_runs(id,project_id,remote_id,binding_generation,pull_number,policy_id,policy_version,
+                    target_ref,server_id,service,executor_id,status,delivery_id,last_error,created_at,updated_at)
+                VALUES ('merge-open',10,1,1,7,1,1,'refs/heads/main',10,'api',2,'paused',?,'ambiguous_merge_sha',
+                        '2026-12-14 08:01:00','2026-12-14 08:01:00'),
+                       ('merge-sync',10,1,1,8,1,1,'refs/heads/main',10,'api',2,'syncing',?,NULL,
+                        '2026-12-14 08:02:00','2026-12-14 08:02:00'),
+                       ('merge-done',10,1,1,9,1,1,'refs/heads/main',10,'api',2,'succeeded',?,NULL,
+                        '2026-12-14 08:03:00','2026-12-14 08:03:00')
+                """, UUID.randomUUID().toString(), UUID.randomUUID().toString(), UUID.randomUUID().toString());
+        jdbc.update("""
+                INSERT INTO project_coding_tasks(task_id,project_id,server_id,created_by,request_id,repository,base_sha,
+                    prompt,permission_mode,plan_only,status,created_at)
+                VALUES ('task-open',10,10,2,?,'orders',?,'ship the order','guarded',0,'running','2026-12-14 08:01:00'),
+                       ('task-done',10,10,2,?,'orders',?,'ship the order','guarded',0,'ready_for_review','2026-12-14 08:02:00')
+                """, UUID.randomUUID().toString(), SHA, UUID.randomUUID().toString(), SHA);
+    }
+
+    @AfterEach void logout() { SecurityContextHolder.clearContext(); }
+
+    @Test void adminSeesOpenWorkAndNotFinishedRows() throws Exception {
+        login("admin", "approved");
+        mvc.perform(get("/api/system/recovery-ledger")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.recoveryMode").value(true))
+                .andExpect(jsonPath("$.data.coverage").value("database_only"))
+                .andExpect(jsonPath("$.data.revokedAgentTokens.total").value(1))
+                .andExpect(jsonPath("$.data.revokedAgentTokens.serverIds[0]").value(9))
+                .andExpect(jsonPath("$.data.runs.total").value(33))
+                .andExpect(jsonPath("$.data.runs.truncated").value(true))
+                .andExpect(jsonPath("$.data.runs.items.length()").value(32))
+                .andExpect(jsonPath("$.data.runs.items[0].id").value("job-00"))
+                .andExpect(jsonPath("$.data.runs.items[0].detail").value(SHA))
+                .andExpect(jsonPath("$.data.releases.total").value(1))
+                .andExpect(jsonPath("$.data.releases.items[0].id").value("rel-open"))
+                .andExpect(jsonPath("$.data.releases.items[0].status").value("applying"))
+                .andExpect(jsonPath("$.data.releases.items[0].detail").value("test api"))
+                .andExpect(jsonPath("$.data.syncs.total").value(1))
+                .andExpect(jsonPath("$.data.syncs.items[0].id").value("sync-open"))
+                .andExpect(jsonPath("$.data.middlewareOperations.total").value(1))
+                .andExpect(jsonPath("$.data.middlewareOperations.items[0].detail").value("restore"))
+                .andExpect(jsonPath("$.data.mergeRuns.total").value(2))
+                .andExpect(jsonPath("$.data.mergeRuns.items[0].status").value("paused"))
+                .andExpect(jsonPath("$.data.mergeRuns.items[0].detail").value("ambiguous_merge_sha"))
+                .andExpect(jsonPath("$.data.mergeRuns.items[1].status").value("syncing"))
+                .andExpect(jsonPath("$.data.codingTasks.total").value(1))
+                .andExpect(jsonPath("$.data.codingTasks.items[0].id").value("task-open"));
+    }
+
+    @Test void memberAndAnonymousCannotReadTheLedger() throws Exception {
+        mvc.perform(get("/api/system/recovery-ledger")).andExpect(status().isUnauthorized());
+        login("user", "approved");
+        mvc.perform(get("/api/system/recovery-ledger")).andExpect(status().isForbidden());
+        login("admin", "pending");
+        mvc.perform(get("/api/system/recovery-ledger")).andExpect(status().isForbidden());
+    }
+
+    private void login(String role, String review) {
+        var principal = new AuthenticatedUser(1L, "u", role, review, null, null);
+        SecurityContextHolder.getContext().setAuthentication(
+                UsernamePasswordAuthenticationToken.authenticated(principal, null, List.of()));
+    }
+}

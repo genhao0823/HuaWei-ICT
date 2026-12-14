@@ -153,6 +153,8 @@ public class SecurityConfig {
                          .requestMatchers("/api/ai/provider-config/**").hasRole("ADMIN")
                          // RabbitMQ 运行监控快照仅管理员可见（MVP-14 监控收尾）。
                          .requestMatchers(HttpMethod.GET, "/api/system/rabbitmq/**").hasRole("ADMIN")
+                         // 恢复对账账本跨项目，只给平台管理员。项目隔离关闭时也不能落到普通成员。
+                         .requestMatchers(HttpMethod.GET, "/api/system/recovery-ledger").hasRole("ADMIN")
                          .requestMatchers("/ws/agent", "/ws/monitor").permitAll()
                          .anyRequest().authenticated())
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)

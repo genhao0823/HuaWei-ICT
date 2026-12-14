@@ -54,7 +54,7 @@ class ProjectIsolationHttpTests {
         for (String path : List.of("/api/servers", "/api/servers/9", "/api/servers/9/status",
                 "/api/servers/9/metrics/latest", "/api/servers/9/resources/latest", "/api/servers/9/processes/latest",
                 "/api/alerts/records", "/api/alerts/rules", "/api/alerts/records/1/notifications",
-                "/api/system/rabbitmq/consumers", "/api/ai/commands/runs")) {
+                "/api/system/rabbitmq/consumers", "/api/system/recovery-ledger", "/api/ai/commands/runs")) {
             mvc.perform(get(path).header("Authorization", "Bearer test-token"))
                     .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value(40300));
         }
