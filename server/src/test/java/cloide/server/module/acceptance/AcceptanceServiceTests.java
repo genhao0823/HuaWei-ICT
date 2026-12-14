@@ -12,6 +12,7 @@ import static cloide.server.module.acceptance.AcceptanceFixture.login;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -72,6 +73,7 @@ class AcceptanceServiceTests {
         assertEquals(OWNER, evidence.codingTask().approvals().getFirst().actorId());
         assertEquals(MERGE_SHA, evidence.mergeRun().mergeSha());
         assertEquals(0, evidence.job().exitCode());
+        assertEquals(AcceptanceService.reportSha256(0, "report", List.of()), evidence.job().reportSha256());
         assertEquals(fx.artifactId, evidence.artifacts().getFirst().artifactId());
         assertEquals(java.util.Set.of("test", "prod"),
                 evidence.releases().stream().map(r -> r.environment()).collect(java.util.stream.Collectors.toSet()));
@@ -367,6 +369,43 @@ class AcceptanceServiceTests {
         var evidence = service.create(A, request(UUID.randomUUID(), fx.mergeRunId, "消费者没有起来")).evidence();
         assertEquals("http", deliveryOf(evidence, "test"));
         assertEquals(List.of("test_consumer_release_missing"), evidence.gaps());
+    }
+
+    @Test
+    void signOffFreezesTheReportDigest() {
+        fx.completeChain("template");
+        fx.jdbc.update("INSERT INTO project_run_logs (job_id, seq, log_text) VALUES (?,?,?)", fx.jobId, 2, "second");
+        fx.jdbc.update("INSERT INTO project_run_logs (job_id, seq, log_text) VALUES (?,?,?)", fx.jobId, 1, "first");
+        fx.jdbc.update("INSERT INTO project_run_logs (job_id, seq, log_text) VALUES (?,?,?)",
+                UUID.randomUUID().toString(), 1, "other-job");
+        var expected = AcceptanceService.reportSha256(0, "report", List.of(
+                new AcceptanceService.ReportSegment(1, "first"),
+                new AcceptanceService.ReportSegment(2, "second")));
+        assertNotEquals(expected, AcceptanceService.reportSha256(0, "abc", List.of()));
+        assertNotEquals(AcceptanceService.reportSha256(0, "abc", List.of()),
+                AcceptanceService.reportSha256(0, "ab", List.of(new AcceptanceService.ReportSegment(1, "c"))));
+        assertNotEquals(AcceptanceService.reportSha256(null, null, List.of()),
+                AcceptanceService.reportSha256(null, "", List.of()));
+        login(DEVELOPER);
+        var created = service.create(A, request(UUID.randomUUID(), fx.mergeRunId, "报告摘要"));
+        assertEquals(expected, created.evidence().job().reportSha256());
+        login(OWNER);
+        var signed = service.signOff(A, created.id(), new AcceptanceController.SignOff("accepted", null));
+        String stored = fx.jdbc.queryForObject(
+                "SELECT evidence_json FROM project_acceptance_records WHERE id=?", String.class, created.id());
+        assertTrue(stored.contains(expected));
+        assertFalse(stored.contains("first"));
+        assertFalse(stored.contains("other-job"));
+        fx.jdbc.update("UPDATE project_runs SET output='rewritten' WHERE job_id=?", fx.jobId);
+        fx.jdbc.update("UPDATE project_run_logs SET log_text='changed' WHERE job_id=? AND seq=1", fx.jobId);
+        var reread = service.read(A, created.id());
+        assertEquals(expected, reread.evidence().job().reportSha256());
+        assertEquals(signed.evidenceSha256(), reread.evidenceSha256());
+        String legacy = stored.replace(",\"reportSha256\":\"" + expected + "\"", "");
+        assertFalse(legacy.contains("reportSha256"));
+        fx.jdbc.update("UPDATE project_acceptance_records SET evidence_json=? WHERE id=?", legacy, created.id());
+        assertNull(service.read(A, created.id()).evidence().job().reportSha256());
+        assertEquals(signed.evidenceSha256(), service.read(A, created.id()).evidenceSha256());
     }
 
     @Test

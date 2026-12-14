@@ -137,6 +137,7 @@ class AcceptanceMySqlValidationIT {
         assertEquals(taskId, evidence.codingTask().taskId());
         assertEquals("2026-12-01T09:00", evidence.codingTask().approvals().getFirst().decidedAt());
         assertEquals(0, evidence.job().exitCode());
+        assertEquals(AcceptanceService.reportSha256(0, "report", List.of()), evidence.job().reportSha256());
         assertEquals(artifactId, evidence.artifacts().getFirst().artifactId());
         assertEquals(List.of("prod_release_missing"), evidence.gaps());
         assertTrue(evidence.releases().stream().anyMatch(r -> "test".equals(r.environment()) && "http".equals(r.delivery())));

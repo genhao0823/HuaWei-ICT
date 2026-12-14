@@ -53,7 +53,14 @@ public class AcceptanceService {
     public record TaskEvidence(String taskId, long createdBy, String status, String permissionMode,
             List<Approval> approvals) {}
     public record MergeEvidence(String id, String status, String mergeSha, String snapshotId, String jobId) {}
-    public record JobEvidence(String jobId, String status, Integer exitCode, String commitSha) {}
+    /**
+     * reportSha256 覆盖退出码、终态报告和按序号排列的日志分段。
+     * 新汇总的作业一定带上它。更早冻结的 JSON 没有这个字段，读出来保持 null。
+     * 原文留在作业上，不抄进签收 JSON。
+     */
+    public record JobEvidence(String jobId, String status, Integer exitCode, String commitSha, String reportSha256) {}
+    /** 一条已经落下的日志分段。摘要按 seq 排序，不按插入先后。 */
+    record ReportSegment(int seq, String text) {}
     public record ArtifactEvidence(String artifactId, String sha256, String commitSha, Long sourceNodeId) {}
     /**
      * delivery 是这次发布冻结的链接。新汇总的行一定是 http 或 consumer。
@@ -302,11 +309,7 @@ public class AcceptanceService {
         if (merge.mergeSha() == null) {
             gaps.add("merge_sha_unconfirmed");
         }
-        JobEvidence job = merge.jobId() == null ? null : jdbc.query("""
-                SELECT job_id, status, exit_code, commit_sha FROM project_runs WHERE project_id=? AND job_id=?
-                """, (rs, i) -> new JobEvidence(rs.getString("job_id"), rs.getString("status"),
-                        rs.getObject("exit_code") == null ? null : rs.getInt("exit_code"), rs.getString("commit_sha")),
-                projectId, merge.jobId()).stream().findFirst().orElse(null);
+        JobEvidence job = merge.jobId() == null ? null : jobEvidence(projectId, merge.jobId());
         List<ArtifactEvidence> artifacts = List.of();
         List<ReleaseEvidence> releases = List.of();
         if (job == null) {
@@ -496,6 +499,62 @@ public class AcceptanceService {
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("frozen acceptance evidence is unreadable", e);
         }
+    }
+
+    /**
+     * 签收要钉住的是当时的报告字节，不是把可能含口令的输出再抄一份。
+     * 分段正文里可以有换行和空字节，所以每段先标是否为空，再写长度。
+     * 空字符串和没有这段不是同一段；只哈希终态 output 会漏掉后面的日志分段。
+     */
+    static String reportSha256(Integer exitCode, String output, List<ReportSegment> logs) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            field(digest, exitCode == null ? null : Integer.toString(exitCode));
+            field(digest, output);
+            for (ReportSegment log : logs) {
+                field(digest, Integer.toString(log.seq()));
+                field(digest, log.text());
+            }
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    private JobEvidence jobEvidence(long projectId, String jobId) {
+        var rows = jdbc.query("""
+                SELECT status, exit_code, commit_sha, output FROM project_runs
+                WHERE project_id=? AND job_id=?
+                """, (rs, i) -> new Object[] {rs.getString("status"),
+                        rs.getObject("exit_code") == null ? null : rs.getInt("exit_code"),
+                        rs.getString("commit_sha"), rs.getString("output")}, projectId, jobId);
+        if (rows.isEmpty()) {
+            return null;
+        }
+        var row = rows.getFirst();
+        Integer exitCode = (Integer) row[1];
+        String output = (String) row[3];
+        // job_id 在作业表上唯一。这里的编号来自本项目的合并运行，别的作业的分段不会进来。
+        var logs = jdbc.query("""
+                SELECT seq, log_text FROM project_run_logs WHERE job_id=? ORDER BY seq
+                """, (rs, i) -> new ReportSegment(rs.getInt("seq"), rs.getString("log_text")), jobId);
+        return new JobEvidence(jobId, (String) row[0], exitCode, (String) row[2],
+                reportSha256(exitCode, output, logs));
+    }
+
+    private static void field(MessageDigest digest, String value) {
+        if (value == null) {
+            digest.update((byte) 0);
+            return;
+        }
+        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        digest.update((byte) 1);
+        digest.update(new byte[] {
+                (byte) (bytes.length >>> 24),
+                (byte) (bytes.length >>> 16),
+                (byte) (bytes.length >>> 8),
+                (byte) bytes.length});
+        digest.update(bytes);
     }
 
     static String sha256(String value) {
