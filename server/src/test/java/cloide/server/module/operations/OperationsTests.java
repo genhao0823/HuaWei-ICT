@@ -756,6 +756,47 @@ class OperationsTests {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM project_coding_tasks", Integer.class)).isZero();
     }
 
+    @Test void aSecondDiagnosisForTheSameAlertStaysDraftedAfterOneAccept() throws Exception {
+        login(3);
+        var created = mvc.perform(post(OPS + "/alerts/51/diagnoses").contentType("application/json")
+                .content("{\"requestId\":\"" + UUID.randomUUID() + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.suggestedAction").value("repair"));
+        String diagnosisId = com.jayway.jsonpath.JsonPath.read(created.andReturn().getResponse().getContentAsString(),
+                "$.data.diagnosisId");
+        String accept = UUID.randomUUID().toString();
+        mvc.perform(post(OPS + "/alerts/51/diagnoses/" + diagnosisId + "/accept").contentType("application/json")
+                .content("{\"requestId\":\"" + accept + "\",\"buildNode\":12}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("accepted"));
+        var second = mvc.perform(post(OPS + "/alerts/51/diagnoses").contentType("application/json")
+                .content("{\"requestId\":\"" + UUID.randomUUID() + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("drafted"))
+                .andExpect(jsonPath("$.data.suggestedAction").value("repair"));
+        String secondId = com.jayway.jsonpath.JsonPath.read(second.andReturn().getResponse().getContentAsString(),
+                "$.data.diagnosisId");
+        mvc.perform(post(OPS + "/alerts/51/diagnoses/" + secondId + "/accept").contentType("application/json")
+                .content("{\"requestId\":\"" + UUID.randomUUID() + "\",\"buildNode\":12}"))
+                .andExpect(status().isConflict());
+        mvc.perform(get(OPS + "/alerts/51/diagnoses")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(2))
+                .andExpect(jsonPath("$.data[0].diagnosisId").value(secondId))
+                .andExpect(jsonPath("$.data[0].status").value("drafted"))
+                .andExpect(jsonPath("$.data[1].status").value("accepted"));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM project_coding_tasks", Integer.class)).isOne();
+        mvc.perform(post(OPS + "/alerts/51/diagnoses/" + diagnosisId + "/accept").contentType("application/json")
+                .content("{\"requestId\":\"" + accept + "\",\"buildNode\":12}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("accepted"));
+        mvc.perform(post(OPS + "/alerts/51/diagnoses/" + secondId + "/reject").contentType("application/json")
+                .content("{\"requestId\":\"" + UUID.randomUUID() + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("rejected"));
+        action(UUID.randomUUID().toString(), "repair", current, 12L).andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM project_coding_tasks", Integer.class)).isEqualTo(2);
+    }
+
     @Test void idempotentRepairUsesVerifiedReleaseCommitAndRequiresDevelopmentNode() throws Exception {
         login(3);
         String request=UUID.randomUUID().toString();
