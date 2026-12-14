@@ -19,6 +19,8 @@ import cloide.server.common.ErrorCode;
 import cloide.server.config.AppProperties;
 import cloide.server.module.ai.model.AiAlertFacts;
 import cloide.server.module.ai.model.AiDiagnosisContext;
+import cloide.server.module.ai.model.AlertReleaseFacts;
+import cloide.server.module.ai.model.ReleaseActionChoice;
 import cloide.server.module.ai.vo.AiAlertExplanationVo;
 import cloide.server.module.ai.vo.AiDiagnosisVo;
 import cloide.server.module.ai.vo.AiEvidenceVo;
@@ -362,6 +364,42 @@ class OpenAiCompatibleProviderTests {
                 () -> provider.explainAlert(facts(), context()));
 
         assertEquals(ErrorCode.AI_RESPONSE_INVALID, exception.getErrorCode());
+    }
+
+    /** 发布选择：只解析固定动作和有界说明，未知字段被拒绝。 */
+    @Test
+    void shouldParseReleaseChoiceAndRejectAnUnknownField() {
+        String release = "11111111-1111-1111-1111-111111111111";
+        mockServer.expect(requestTo(BASE_URL + "/chat/completions"))
+                .andRespond(withSuccess(releaseChoiceBody(release, ""), MediaType.APPLICATION_JSON));
+        ReleaseActionChoice choice = provider.chooseReleaseAction(releaseFacts(release));
+        assertEquals("rollback", choice.action());
+        assertEquals(release, choice.releaseId());
+        assertEquals("建议回滚。", choice.summary());
+        mockServer.verify();
+
+        mockServer.reset();
+        mockServer.expect(requestTo(BASE_URL + "/chat/completions"))
+                .andRespond(withSuccess(releaseChoiceBody(release, ",\"command\":\"reboot\""), MediaType.APPLICATION_JSON));
+        BusinessException exception = assertThrows(BusinessException.class,
+                () -> provider.chooseReleaseAction(releaseFacts(release)));
+        assertEquals(ErrorCode.AI_RESPONSE_INVALID, exception.getErrorCode());
+    }
+
+    private String releaseChoiceBody(String releaseId, String extraField) {
+        String content = "{\"action\":\"rollback\",\"releaseId\":\"" + releaseId
+                + "\",\"summary\":\"建议回滚。\",\"rationale\":\"回到上一健康版本。\"}";
+        if (!extraField.isEmpty()) {
+            content = content.substring(0, content.length() - 1) + extraField + "}";
+        }
+        return "{\"choices\":[{\"index\":0,\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\""
+                + content.replace("\"", "\\\"") + "\"}}],"
+                + "\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}";
+    }
+
+    private AlertReleaseFacts releaseFacts(String releaseId) {
+        return new AlertReleaseFacts(51L, "cpu", "warning", "95", "90", List.of(
+                new AlertReleaseFacts.Candidate(releaseId, "api", "healthy", "2".repeat(40), "old", "healthy")));
     }
 
     /** 告警解释：未知输出字段在严格解析下被拒绝（与诊断同 fail-closed 姿态）。 */

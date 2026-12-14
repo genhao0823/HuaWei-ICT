@@ -946,7 +946,7 @@
           "suggestedAction": { "type": "string", "enum": ["repair", "rollback", "observe"] },
           "summary": { "type": "string" },
           "rationale": { "type": "string" },
-          "source": { "type": "string", "description": "目前只有 rules，表示文本来自已记下的发布，不是模型输出。" },
+          "source": { "type": "string", "enum": ["rules", "model"], "description": "rules 表示文本由已记下的发布拼出。model 表示模型在这份名单里选了动作；发布编号和提交仍以名单为准。" },
           "status": { "type": "string", "enum": ["drafted", "accepted", "rejected"] },
           "actionId": { "type": "string", "format": "uuid", "nullable": true },
           "createdAt": { "type": "string", "format": "date-time", "description": "UTC" },

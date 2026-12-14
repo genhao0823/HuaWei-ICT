@@ -3,6 +3,8 @@ package cloide.server.module.ai.provider;
 import cloide.server.module.ai.model.AiAlertFacts;
 import cloide.server.module.ai.model.AiDiagnosisContext;
 import cloide.server.module.ai.model.AiHealthReportFacts;
+import cloide.server.module.ai.model.AlertReleaseFacts;
+import cloide.server.module.ai.model.ReleaseActionChoice;
 import cloide.server.module.ai.vo.AiAlertExplanationVo;
 import cloide.server.module.ai.vo.AiDiagnosisVo;
 import java.util.List;
@@ -21,6 +23,12 @@ public interface AiProvider {
      * @return 结构化解释；建议必须为人工排查指引，不得含可执行指令
      */
     AiAlertExplanationVo explainAlert(AiAlertFacts facts, AiDiagnosisContext context);
+
+    /**
+     * 在服务端给出的发布名单里选择修复、回滚或观察。
+     * 调用方必须再核对 releaseId 属于这份名单，模型自己写的编号不能执行。
+     */
+    ReleaseActionChoice chooseReleaseAction(AlertReleaseFacts facts);
 
     /**
      * 根据运维意图生成命令建议（仅模板 ID + 参数，1-3 条）。

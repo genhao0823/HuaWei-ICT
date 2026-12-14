@@ -32,6 +32,8 @@ import java.time.ZoneOffset;
 import java.util.Optional;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -88,7 +90,19 @@ class OperationsTests {
         @Bean ObjectMapper json() { return new ObjectMapper(); }
         @Bean ArtifactService artifacts() { return org.mockito.Mockito.mock(ArtifactService.class); }
         @Bean MetricsService metrics() { return org.mockito.Mockito.mock(MetricsService.class); }
+        @Bean AlertDiagnosisAdvisor advisor() {
+            return (actor, detail) -> {
+                if (modelFails.get()) {
+                    throw new IllegalStateException("model down");
+                }
+                AlertDiagnosisAdvisor.Choice choice = modelChoice.get();
+                return choice == null ? Optional.empty() : Optional.of(choice);
+            };
+        }
     }
+
+    static final AtomicReference<AlertDiagnosisAdvisor.Choice> modelChoice = new AtomicReference<>();
+    static final AtomicBoolean modelFails = new AtomicBoolean();
 
     @Autowired JdbcTemplate jdbc;
     @Autowired OperationsController controller;
@@ -132,6 +146,8 @@ class OperationsTests {
                         CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6))
                 """, UUID.randomUUID().toString(), UUID.randomUUID().toString());
         login(2);
+        modelChoice.set(null);
+        modelFails.set(false);
         org.mockito.Mockito.when(metrics.latestResources(org.mockito.ArgumentMatchers.any()))
                 .thenReturn(Optional.empty());
     }
@@ -507,6 +523,71 @@ class OperationsTests {
     private String createdRequest(String diagnosisId) {
         return jdbc.queryForObject("SELECT request_id FROM project_alert_diagnoses WHERE diagnosis_id=?",
                 String.class, diagnosisId);
+    }
+
+    @Test void modelChoosesOnlyARecordedReleaseAndOtherwiseTheRulesRemain() throws Exception {
+        String modelSummary = "窗口内的健康发布 " + current + " 更可疑。";
+        String modelReason = "建议把该发布回滚到上一健康版本。";
+        modelChoice.set(new AlertDiagnosisAdvisor.Choice(current, "rollback", modelSummary, modelReason));
+        login(3);
+        var created = mvc.perform(post(OPS + "/alerts/51/diagnoses").contentType("application/json")
+                .content("{\"requestId\":\"" + UUID.randomUUID() + "\",\"suggestedAction\":\"repair\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.source").value("model"))
+                .andExpect(jsonPath("$.data.suggestedAction").value("rollback"))
+                .andExpect(jsonPath("$.data.releaseId").value(current))
+                .andExpect(jsonPath("$.data.commitSha").value("2".repeat(40)))
+                .andExpect(jsonPath("$.data.summary").value(modelSummary))
+                .andExpect(jsonPath("$.data.status").value("drafted"));
+        String diagnosisId = com.jayway.jsonpath.JsonPath.read(created.andReturn().getResponse().getContentAsString(),
+                "$.data.diagnosisId");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM project_coding_tasks", Integer.class)).isZero();
+        mvc.perform(post(OPS + "/alerts/51/diagnoses/" + diagnosisId + "/accept").contentType("application/json")
+                .content("{\"requestId\":\"" + UUID.randomUUID() + "\"}")).andExpect(status().isForbidden());
+        login(2);
+        mvc.perform(post(OPS + "/alerts/51/diagnoses/" + diagnosisId + "/accept").contentType("application/json")
+                .content("{\"requestId\":\"" + UUID.randomUUID() + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("accepted"));
+        assertThat(jdbc.queryForObject("SELECT rationale FROM project_alert_actions", String.class)).isEqualTo(modelReason);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM project_releases WHERE action='rollback'", Integer.class)).isOne();
+        login(3);
+        modelChoice.set(new AlertDiagnosisAdvisor.Choice("00000000-0000-0000-0000-000000000000", "repair",
+                "不存在的发布", "建议修复"));
+        mvc.perform(post(OPS + "/alerts/51/diagnoses").contentType("application/json")
+                .content("{\"requestId\":\"" + UUID.randomUUID() + "\"}"))
+                .andExpect(jsonPath("$.data.source").value("rules"))
+                .andExpect(jsonPath("$.data.suggestedAction").value("repair"))
+                .andExpect(jsonPath("$.data.releaseId").value(current));
+        modelChoice.set(new AlertDiagnosisAdvisor.Choice(current, "repair",
+                "看 11111111-1111-1111-1111-111111111111", "建议修复"));
+        mvc.perform(post(OPS + "/alerts/51/diagnoses").contentType("application/json")
+                .content("{\"requestId\":\"" + UUID.randomUUID() + "\"}"))
+                .andExpect(jsonPath("$.data.source").value("rules"));
+        modelChoice.set(new AlertDiagnosisAdvisor.Choice(current, "repair", "提交对不上",
+                "f".repeat(40)));
+        mvc.perform(post(OPS + "/alerts/51/diagnoses").contentType("application/json")
+                .content("{\"requestId\":\"" + UUID.randomUUID() + "\"}"))
+                .andExpect(jsonPath("$.data.source").value("rules"));
+        modelChoice.set(null);
+        modelFails.set(true);
+        mvc.perform(post(OPS + "/alerts/51/diagnoses").contentType("application/json")
+                .content("{\"requestId\":\"" + UUID.randomUUID() + "\"}"))
+                .andExpect(jsonPath("$.data.source").value("rules"))
+                .andExpect(jsonPath("$.data.suggestedAction").value("repair"));
+        modelFails.set(false);
+        modelChoice.set(new AlertDiagnosisAdvisor.Choice(null, "observe", "先继续观察指标。", "不建立修复任务。"));
+        var observed = mvc.perform(post(OPS + "/alerts/51/diagnoses").contentType("application/json")
+                .content("{\"requestId\":\"" + UUID.randomUUID() + "\"}"))
+                .andExpect(jsonPath("$.data.source").value("model"))
+                .andExpect(jsonPath("$.data.suggestedAction").value("observe"))
+                .andExpect(jsonPath("$.data.releaseId").value(nullValue()));
+        String observedId = com.jayway.jsonpath.JsonPath.read(observed.andReturn().getResponse().getContentAsString(),
+                "$.data.diagnosisId");
+        mvc.perform(post(OPS + "/alerts/51/diagnoses/" + observedId + "/accept").contentType("application/json")
+                .content("{\"requestId\":\"" + UUID.randomUUID() + "\",\"buildNode\":12}"))
+                .andExpect(status().isConflict());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM project_coding_tasks", Integer.class)).isZero();
     }
 
     @Test void idempotentRepairUsesVerifiedReleaseCommitAndRequiresDevelopmentNode() throws Exception {
