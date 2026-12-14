@@ -25,6 +25,8 @@ import org.springframework.stereotype.Service;
 public class ArtifactService {
     public record Artifact(String id, long projectId, String runId, String repository, String commitSha,
             String kind, String sha256, long byteCount, long uploadedBy, LocalDateTime createdAt, Long sourceNodeId) { }
+    /** 这次提交不能再出包。reason 为 baseline_superseded、head_superseded 或 ambiguous_merge_sha。 */
+    public record MergeGate(String commitSha, String mergeSha, long pullNumber, String reason) { }
     private static final DataClassRowMapper<Artifact> ROW = new DataClassRowMapper<>(Artifact.class);
     private final JdbcTemplate jdbc;
     private final ProjectAccess access;
@@ -39,6 +41,7 @@ public class ArtifactService {
         }
         var run = runs.read(project, runId);
         if (!"succeeded".equals(run.status())) throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
+        requireCurrentMerge(project, run.jobId(), run.commitSha());
         long bytes = files.put(sha, contents);
         access.requireDeveloper(project);
         jdbc.update("""
@@ -60,6 +63,7 @@ public class ArtifactService {
                 SELECT created_by FROM project_runs WHERE job_id=? AND server_id=? AND project_id=? AND commit_sha=? AND status='succeeded'
                 """,Long.class,runId,node,project,commit);
         if (permitted.isEmpty() || !access.canRun(permitted.getFirst(),project,node)) throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
+        requireCurrentMerge(project, runId, commit);
         long bytes=files.put(sha,contents);
         jdbc.update("""
                 INSERT INTO project_artifacts(id,project_id,run_id,repository,commit_sha,kind,sha256,byte_count,uploaded_by,created_at,source_node_id)
@@ -77,6 +81,42 @@ public class ArtifactService {
                 SELECT * FROM project_artifacts WHERE project_id=? AND run_id=? AND kind=? AND sha256=? AND source_node_id=?
                 """,ROW,project,runId,kind,sha,node).stream().findFirst().orElseThrow(()->new BusinessException(ErrorCode.FORBIDDEN));
     }
+
+    /**
+     * 已确认的合并提交和任务基准或 PR head 不同时，后两者不能再登记制品。
+     * 已派发的那次重测作业仍可登记；合并 SHA 互相矛盾时，只有该作业可以，避免再猜一个提交。
+     */
+    private void requireCurrentMerge(long project, String runId, String commit) {
+        var rows = jdbc.query("""
+                SELECT r.merge_sha, r.job_id, r.last_error, p.base_sha, p.head_sha, p.pr_number
+                FROM project_github_pulls p
+                JOIN project_merge_runs r
+                  ON r.project_id=p.project_id AND r.remote_id=p.remote_id AND r.pull_number=p.pr_number
+                WHERE p.project_id=? AND r.merge_sha IS NOT NULL AND r.status<>'cancelled'
+                  AND (p.base_sha=? OR p.head_sha=? OR r.merge_sha=? OR r.job_id=?)
+                ORDER BY p.pr_number, r.policy_version
+                """, (rs, row) -> new MergeCandidate(rs.getString("merge_sha"), rs.getString("job_id"),
+                rs.getString("last_error"), rs.getString("base_sha"), rs.getString("head_sha"),
+                rs.getLong("pr_number")), project, commit, commit, commit, runId);
+        for (MergeCandidate row : rows) {
+            boolean official = runId.equals(row.jobId());
+            if ("ambiguous_merge_sha".equals(row.lastError())) {
+                if (!official) throw gate(commit, row, "ambiguous_merge_sha");
+                continue;
+            }
+            if (official || commit.equals(row.mergeSha())) continue;
+            if (commit.equals(row.baseSha())) throw gate(commit, row, "baseline_superseded");
+            if (commit.equals(row.headSha())) throw gate(commit, row, "head_superseded");
+        }
+    }
+
+    private static BusinessException gate(String commit, MergeCandidate row, String reason) {
+        return new BusinessException(ErrorCode.RESOURCE_CONFLICT,
+                new MergeGate(commit, row.mergeSha(), row.pullNumber(), reason));
+    }
+
+    private record MergeCandidate(String mergeSha, String jobId, String lastError, String baseSha, String headSha,
+            long pullNumber) { }
 
     public List<Artifact> list(long project) {
         access.requireRead(project);

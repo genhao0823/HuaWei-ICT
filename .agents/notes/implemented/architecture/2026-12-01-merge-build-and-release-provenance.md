@@ -35,6 +35,7 @@ Flyway 使用 **V58**。A3 使用 V54–V56，B2 使用 V57（二者均已于 20
 - 不要把 A4 的迁移写成 V54–V57，或改已执行/已占用的脚本。
 - 不要在 webhook 里用当前 HTTP 登录身份创建作业，或在没有 SecurityContext 时调用需要 principal 的 `SourceBaselineService.resolve`。
 - 不要为失败测试开放制品上传，也不要由合并运行自动发起生产发布。
+- 合并 SHA 已经确认且与任务基准或 PR head 不同时，不要让这两次提交再登记制品。已派发的重测作业，以及提交等于该合并 SHA 的其他成功作业，仍可登记。两条合并 SHA 互相矛盾时，只留已派发的那次作业，避免再猜一个提交。取消的合并运行不再挡住基准。
 - 不要为历史手工上传回填虚构的 PR 或 merge SHA。
 
 ## 考虑过的备选方案
@@ -63,6 +64,8 @@ Flyway 使用 **V58**。A3 使用 V54–V56，B2 使用 V57（二者均已于 20
 
 2026-12-03 补上 V58 隔离 MySQL IT（`MergeBuildMySqlValidationIT`，见 [V57/V58 IT 日志](../../../../docs/logs/20261203-V57V58隔离MySQL集成测试.md)）。它暴露了 `latest` / `findByRequest` 中 `CAST(enabled AS INT)` 在 MySQL 8.4 上的语法错误（MySQL 的 CAST 不支持 `INT`，H2 支持），即策略写入与读取在 MySQL 上会直接失败；已改为两端都支持的 `CASE WHEN enabled=1 THEN 1 ELSE 0 END`。之后新增的 SQL 若有 H2 与 MySQL 行为差异，应补隔离 MySQL IT，不能只靠 H2。
 
+2026-12-14 23:00（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=ArtifactMergeGateTests,ReleaseServiceTests test`，10 项通过。覆盖基准和 PR head 被拒绝、合并提交可以登记、未确认或已取消的合并不挡住基准、矛盾的合并 SHA 只允许已派发作业，以及节点上传在拒绝时不落字节。见[出包计划](../../../../docs/plans/20261214-合并提交才可以出包.md)。随后 OpenAPI 20 份、决策笔记 30 篇、文档链接 205 篇通过。真实 GitHub 合并和双机出包没有跑。
+
 ## 适用范围
 
 - `server/src/main/resources/db/migration/V58__merge_build_runs.sql`
@@ -72,6 +75,9 @@ Flyway 使用 **V58**。A3 使用 V54–V56，B2 使用 V57（二者均已于 20
 - `server/src/main/java/cloide/server/module/job/ProjectRunService.java`
 - `server/src/main/java/cloide/server/module/release/ReleaseProvenanceController.java`
 - `server/src/main/java/cloide/server/module/release/ReleaseProvenanceService.java`
+- `server/src/main/java/cloide/server/module/release/ArtifactService.java`
+- `server/src/test/java/cloide/server/module/release/ArtifactMergeGateTests.java`
+- `docs/openapi/openapi-build.json`
 - `server/src/test/java/cloide/server/module/job/MergeBuildTests.java`
 - `server/src/test/java/cloide/server/module/release/ReleaseProvenanceTests.java`
 - `docs/openapi/openapi-repository.json`
