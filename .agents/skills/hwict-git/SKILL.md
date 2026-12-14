@@ -1,6 +1,6 @@
 ---
 name: hwict-git
-description: HuaWei-ICT Git 提交规范。当在 HuaWei-ICT 项目目录下进行 Git 操作时自动加载。触发场景：提交代码、创建分支、编写 commit message、合并代码。
+description: HuaWei-ICT Git 提交规范。当在 HuaWei-ICT 项目目录下进行 Git 操作时自动加载。触发场景：提交代码、创建分支、编写 commit message、合并代码。分支前缀用 feat/、fix/、docs/、chore/，不用 cursor/。
 when_to_use: 提交代码 / 创建分支 / 编写 commit message / 合并代码 时
 user-invocable: true
 ---
@@ -69,14 +69,21 @@ docs(readme): 更新项目 README 和部署文档
 
 ## 2. 分支命名
 
-| 分支类型 | 命名格式 | 示例 |
+分支前缀与 Commit 的 type 对齐。前缀只表示改动类型。
+
+| 前缀 | 何时使用 | 示例 |
 |------|---------|------|
-| 主分支 | main | main |
-| 集成分支 | preview | preview（PR 的合入目标） |
-| 功能分支 | feat/功能描述 | feat/server-auth |
-| 修复分支 | fix/修复描述 | fix/web-chart-update |
-| 文档分支 | docs/文档描述 | docs/api-doc |
-| 部署分支 | deploy/部署描述 | deploy/k8s-setup |
+| `feat/` | 新功能 | `feat/server-auth` |
+| `fix/` | 缺陷修复 | `fix/web-chart-update` |
+| `docs/` | 文档 | `docs/api-doc` |
+| `chore/` | 构建、工具、依赖、仓库杂务 | `chore/bump-wrapper` |
+| `deploy/` | 只改部署与环境 | `deploy/k8s-setup` |
+
+主分支是 `main`。集成分支是 `preview`，PR 合入这里。
+
+名称用小写英文和连字符，例如 `feat/release-consumer-delivery`。
+
+`cursor/` 不能作为分支前缀。编辑器名、代理名、工具名也不写进前缀。已经打开的 PR，头分支在 GitHub 上改名会关闭该 PR；要换前缀就另建分支、另开 PR，保留原 PR 直到新 PR 接上。
 
 ## 3. 提交粒度（小步快跑）
 
