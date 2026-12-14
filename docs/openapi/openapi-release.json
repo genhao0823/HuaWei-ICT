@@ -939,7 +939,7 @@
       ],
       "get": {
         "operationId": "getReleaseChanges",
-        "summary": "对照这次发布和上一健康发布的提交，并点名变化路径",
+        "summary": "对照这次发布和上一健康发布的提交，并点名变化路径和各自的投递方式",
         "responses": {
           "200": {
             "description": "成功。reason 为空表示已向当前绑定的仓库取过路径。补丁正文不返回。",
@@ -978,7 +978,7 @@
       ],
       "get": {
         "operationId": "listDeploymentsByCommit",
-        "summary": "按提交反查本项目里用过这份提交的发布",
+        "summary": "按提交反查本项目里用过这份提交的发布，并标明每条落点的投递方式",
         "responses": {
           "200": {
             "description": "成功。没有发布时列表为空，不表示其他项目是否使用过该提交。",
@@ -1769,6 +1769,11 @@
           "probeEvidence": {
             "type": "string",
             "nullable": true
+          },
+          "delivery": {
+            "type": "string",
+            "enum": ["http", "consumer"],
+            "description": "这次发布冻结的链接。未声明的发布是 http"
           }
         },
         "required": [
@@ -1778,7 +1783,8 @@
           "nodeReceipts",
           "artifactId",
           "artifactSha256",
-          "source"
+          "source",
+          "delivery"
         ]
       },
       "ReleasePath": {
@@ -1793,13 +1799,24 @@
       },
       "ReleaseChanges": {
         "type": "object",
-        "description": "这次发布相对上一健康发布的路径变化。reason 说明为什么没有询问远端。",
-        "required": ["releaseId", "headCommitSha", "paths", "pathsTruncated"],
+        "description": "这次发布相对上一健康发布的路径变化。reason 说明为什么没有询问远端。delivery 是这次发布的链接，previousDelivery 是上一健康发布的链接；上一笔缺失时 previousDelivery 为空。",
+        "required": ["releaseId", "headCommitSha", "paths", "pathsTruncated", "delivery"],
         "properties": {
           "releaseId": { "type": "string", "format": "uuid" },
           "baseCommitSha": { "type": "string", "nullable": true, "pattern": "^[0-9a-f]{40}$" },
           "headCommitSha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
           "previousReleaseId": { "type": "string", "format": "uuid", "nullable": true },
+          "delivery": {
+            "type": "string",
+            "enum": ["http", "consumer"],
+            "description": "这次发布冻结的链接。未声明的发布是 http"
+          },
+          "previousDelivery": {
+            "type": "string",
+            "enum": ["http", "consumer"],
+            "nullable": true,
+            "description": "上一健康发布冻结的链接。没有上一笔时为空"
+          },
           "paths": {
             "type": "array",
             "maxItems": 32,
@@ -1811,8 +1828,8 @@
       },
       "Deployment": {
         "type": "object",
-        "description": "一份提交在某个环境的发布落点。不含探针正文。",
-        "required": ["releaseId", "environment", "service", "serverId", "generation", "status", "artifactId", "action"],
+        "description": "一份提交在某个环境的一条链接上的发布落点。不含探针正文。",
+        "required": ["releaseId", "environment", "service", "serverId", "generation", "status", "artifactId", "action", "delivery"],
         "properties": {
           "releaseId": { "type": "string", "format": "uuid" },
           "environment": { "type": "string" },
@@ -1821,7 +1838,12 @@
           "generation": { "type": "integer", "format": "int64" },
           "status": { "type": "string" },
           "artifactId": { "type": "string", "format": "uuid" },
-          "action": { "type": "string" }
+          "action": { "type": "string" },
+          "delivery": {
+            "type": "string",
+            "enum": ["http", "consumer"],
+            "description": "这条落点冻结的链接。未声明的发布是 http"
+          }
         }
       },
       "Deployments": {

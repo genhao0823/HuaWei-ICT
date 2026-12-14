@@ -43,7 +43,8 @@ class ReleaseProvenanceTests {
                 new ClassPathResource("db/migration/V74__project_run_frozen_request.sql"),
                 new ClassPathResource("db/migration/V75__node_dispatch_leases.sql"),
                 new ClassPathResource("db/migration/V58__merge_build_runs.sql"),
-                new ClassPathResource("db/migration/V51__repository_source_identity.sql")).execute(db);
+                new ClassPathResource("db/migration/V51__repository_source_identity.sql"),
+                new ClassPathResource("db/migration/V84__release_delivery.sql")).execute(db);
         jdbc = new JdbcTemplate(db);
         var factory = new DefaultListableBeanFactory();
         var merges = new MergeBuildService(jdbc, access, mock(cloide.server.module.repository.RepositoryService.class),
@@ -104,6 +105,7 @@ class ReleaseProvenanceTests {
         assertNull(view.pullNumber());
         assertNull(view.sourceNodeId());
         assertEquals("probe healthy", view.probeEvidence());
+        assertEquals("http", view.delivery());
         assertEquals(1, view.nodeReceipts().size());
     }
 
@@ -158,6 +160,7 @@ class ReleaseProvenanceTests {
         var own = provenance.deployments(1, commit);
         assertEquals(List.of(testRelease), own.deployments().stream().map(ReleaseProvenanceService.Deployment::releaseId).toList());
         assertEquals("test", own.deployments().getFirst().environment());
+        assertEquals("http", own.deployments().getFirst().delivery());
         assertFalse(own.deploymentsTruncated());
         assertFalse(own.toString().contains("probe-secret-text"));
         assertTrue(provenance.deployments(2, commit).deployments().stream()
@@ -167,6 +170,27 @@ class ReleaseProvenanceTests {
         assertTrue(provenance.deployments(2, "b".repeat(40)).deployments().isEmpty());
         assertEquals(ErrorCode.INVALID_REQUEST_PARAMETER, assertThrows(BusinessException.class,
                 () -> provenance.deployments(1, "short")).getErrorCode());
+    }
+
+    @Test
+    void commitKeepsHttpAndConsumerDeployments() {
+        String commit = "d".repeat(40);
+        String artifact = insertArtifact(UUID.randomUUID().toString(), 11L, "8".repeat(64), commit);
+        String http = insertRelease(artifact, "test", 1, null, "probe-secret-text", "2026-12-14 00:00:01");
+        String consumer = insertRelease(artifact, "test", 2, http, "probe-secret-text", "2026-12-14 00:00:02");
+        jdbc.update("UPDATE project_releases SET delivery='consumer' WHERE id=?", consumer);
+        var listed = provenance.deployments(1, commit);
+        assertEquals(List.of(consumer, http), listed.deployments().stream()
+                .map(ReleaseProvenanceService.Deployment::releaseId).toList());
+        assertEquals("consumer", listed.deployments().get(0).delivery());
+        assertEquals("http", listed.deployments().get(1).delivery());
+        assertEquals("consumer", provenance.read(1, consumer).delivery());
+        var compared = provenance.changes(1, consumer);
+        assertEquals("same_commit", compared.reason());
+        assertEquals("consumer", compared.delivery());
+        assertEquals("http", compared.previousDelivery());
+        assertFalse(compared.toString().contains("probe-secret-text"));
+        verify(github, never()).changedPaths(anyLong(), any(), any(), any(), any());
     }
 
     @Test
@@ -200,6 +224,8 @@ class ReleaseProvenanceTests {
         assertEquals(base, view.baseCommitSha());
         assertEquals(head, view.headCommitSha());
         assertEquals(previous, view.previousReleaseId());
+        assertEquals("http", view.delivery());
+        assertEquals("http", view.previousDelivery());
         assertNull(view.reason());
         assertTrue(view.pathsTruncated());
         assertEquals(List.of(
@@ -224,6 +250,8 @@ class ReleaseProvenanceTests {
         var missing = provenance.changes(1, first);
         assertEquals("no_previous_healthy", missing.reason());
         assertNull(missing.baseCommitSha());
+        assertEquals("http", missing.delivery());
+        assertNull(missing.previousDelivery());
         String same = insertRelease(artifact, "prod", 1, first, "none", "2026-12-14 00:00:02");
         assertEquals("same_commit", provenance.changes(1, same).reason());
         String movedArtifact = insertArtifact(UUID.randomUUID().toString(), null, "7".repeat(64), "b".repeat(40));
