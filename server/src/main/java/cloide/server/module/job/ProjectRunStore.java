@@ -12,7 +12,9 @@ import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Repository
 @RequiredArgsConstructor
@@ -80,11 +82,17 @@ class ProjectRunStore {
      * 从未派发的作业不可能已经启动进程，所以到截止时间就可以直接取消。
      * 语句按当前读判定状态：与 next() 的行锁撞上时，等对方提交后看到它已派发，就不会再取消。
      */
-    void cancelExpiredQueued(LocalDateTime deadline) {
-        jdbc.update("""
-                UPDATE project_runs SET status = 'cancelled', cancel_reason = ?
-                WHERE status = 'queued' AND created_at <= ?
-                """, ProjectRun.CANCEL_DEADLINE_EXCEEDED, deadline);
+    void cancelExpiredQueued(LocalDateTime deadline, LocalDateTime recordedAt) {
+        // 状态和事件放进同一个事务。扫描语句仍按当前读等行锁，提交后才让派发看到结果。
+        inTransaction(() -> {
+            jdbc.update("""
+                    UPDATE project_runs SET status = 'cancelled', cancel_reason = ?
+                    WHERE status = 'queued' AND created_at <= ?
+                    """, ProjectRun.CANCEL_DEADLINE_EXCEEDED, deadline);
+            recordSweep("cancelled", ProjectRun.CANCEL_DEADLINE_EXCEEDED, recordedAt,
+                    "r.status = 'cancelled' AND r.cancel_reason = ? AND r.created_at <= ?",
+                    ProjectRun.CANCEL_DEADLINE_EXCEEDED, deadline);
+        });
     }
 
     void complete(String jobId, String status, int exitCode, String output) {
@@ -92,10 +100,13 @@ class ProjectRunStore {
                 status, exitCode, output, jobId);
     }
 
-    void expireStale(LocalDateTime before) {
+    void expireStale(LocalDateTime before, LocalDateTime recordedAt) {
         // 服务端超时兜底：宽限期后仍未收敛的活跃作业转 uncertain 终态，节点回归后仍可被真实回执覆盖核实。
-        jdbc.update("UPDATE project_runs SET status = 'uncertain' WHERE status IN ('dispatched','running','cancelling') AND created_at < ?",
-                before);
+        inTransaction(() -> {
+            jdbc.update("UPDATE project_runs SET status = 'uncertain' WHERE status IN ('dispatched','running','cancelling') AND created_at < ?",
+                    before);
+            recordSweep("uncertain", "", recordedAt, "r.status = 'uncertain' AND r.created_at < ?", before);
+        });
     }
 
     public record LogLine(int seq, String text) { }
@@ -141,6 +152,59 @@ class ProjectRunStore {
         jdbc.update("""
                 INSERT INTO project_run_steps (job_id, step_key, phase, detail, recorded_at) VALUES (?, ?, ?, ?, ?)
                 """, jobId, stepKey, phase, detail, recordedAt);
+    }
+
+    @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
+    public record RunEvent(int seq, String kind, String detail, OffsetDateTime recordedAt) { }
+
+    private static final RowMapper<RunEvent> EVENT = (rs, n) -> new RunEvent(
+            rs.getInt("seq"), rs.getString("kind"), rs.getString("detail"),
+            rs.getObject("recorded_at", LocalDateTime.class).atOffset(ZoneOffset.UTC));
+
+    List<RunEvent> events(String jobId) {
+        return jdbc.query("""
+                SELECT seq, kind, detail, recorded_at FROM project_run_events
+                WHERE job_id = ? ORDER BY seq LIMIT 32
+                """, EVENT, jobId);
+    }
+
+    /**
+     * 序号取自派生表，这样第一笔也能插入，并且避开 MySQL 不允许 INSERT 的子查询直接读目标表。
+     */
+    void appendEvent(String jobId, String kind, String detail, LocalDateTime recordedAt) {
+        jdbc.update("""
+                INSERT INTO project_run_events (job_id, seq, kind, detail, recorded_at)
+                SELECT ?, COALESCE(latest.seq, 0) + 1, ?, ?, ?
+                FROM (SELECT MAX(seq) AS seq FROM project_run_events WHERE job_id = ?) latest
+                """, jobId, kind, detail, recordedAt, jobId);
+    }
+
+    private void inTransaction(Runnable action) {
+        new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()))
+                .executeWithoutResult(status -> action.run());
+    }
+
+    private void recordSweep(String kind, String detail, LocalDateTime recordedAt, String where, Object... whereArgs) {
+        Object[] args = new Object[3 + whereArgs.length + 2];
+        args[0] = kind;
+        args[1] = detail;
+        args[2] = recordedAt;
+        System.arraycopy(whereArgs, 0, args, 3, whereArgs.length);
+        args[args.length - 2] = kind;
+        args[args.length - 1] = detail;
+        jdbc.update("""
+                INSERT INTO project_run_events (job_id, seq, kind, detail, recorded_at)
+                SELECT r.job_id, COALESCE(latest.seq, 0) + 1, ?, ?, ?
+                FROM project_runs r
+                LEFT JOIN (
+                    SELECT job_id, MAX(seq) AS seq FROM project_run_events GROUP BY job_id
+                ) latest ON latest.job_id = r.job_id
+                WHERE %s
+                  AND NOT EXISTS (
+                    SELECT 1 FROM project_run_events e
+                    WHERE e.job_id = r.job_id AND e.kind = ? AND e.detail = ?
+                  )
+                """.formatted(where), args);
     }
 
     private static ProjectRun required(List<ProjectRun> rows) {

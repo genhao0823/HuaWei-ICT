@@ -114,6 +114,7 @@ class ProjectPermissionMatrixTests {
         reads.put("job.read", p -> runs.read(p, fx.jobId));
         reads.put("job.logs", p -> runs.logs(p, fx.jobId, 0));
         reads.put("job.steps", p -> runs.steps(p, fx.jobId));
+        reads.put("job.events", p -> runs.events(p, fx.jobId));
         reads.put("artifact.list", p -> artifacts.list(p));
         reads.put("release.list", p -> releases.list(p, "prod"));
         reads.put("release.nodeVersions", p -> releases.nodeVersions(p, "prod", "orders"));

@@ -49,7 +49,8 @@ class ProjectRunServiceTests {
                 new ClassPathResource("db/migration/V52__project_runs_sweep_index.sql"),
                 new ClassPathResource("db/migration/V54__snapshot_baselines.sql"),
                 new ClassPathResource("db/migration/V64__project_runs_cancel_reason.sql"),
-                new ClassPathResource("db/migration/V72__project_run_steps.sql")).execute(db);
+                new ClassPathResource("db/migration/V72__project_run_steps.sql"),
+                new ClassPathResource("db/migration/V73__project_run_events.sql")).execute(db);
         jdbc = new JdbcTemplate(db);
         tx = new TransactionTemplate(new DataSourceTransactionManager(db));
         service = new ProjectRunService(new ProjectRunStore(jdbc), access,
@@ -247,6 +248,7 @@ class ProjectRunServiceTests {
         service.finish(NODE, id, "succeeded", 0, "late but true");
         assertEquals("succeeded", service.read(PROJECT, id).status());
         assertEquals("late but true", service.read(PROJECT, id).output());
+        assertEquals(List.of("queued", "dispatched", "running", "uncertain", "succeeded"), kinds(id));
     }
 
     @Test
@@ -335,5 +337,46 @@ class ProjectRunServiceTests {
         assertEquals(ErrorCode.INVALID_REQUEST_PARAMETER, assertThrows(BusinessException.class,
                 () -> service.step(NODE, id, "s33", "effect", "done")).getErrorCode());
         assertEquals(32, jdbc.queryForObject("SELECT COUNT(*) FROM project_run_steps WHERE job_id = ?", Integer.class, id));
+    }
+
+    @Test
+    void statusEventCommitsWithTheRunAndAReplayDoesNotAddAnother() {
+        String rolled = tx.execute(status -> {
+            String id = service.create(PROJECT, USER, request).jobId();
+            status.setRollbackOnly();
+            return id;
+        });
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM project_runs WHERE job_id = ?", Integer.class, rolled));
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM project_run_events WHERE job_id = ?", Integer.class, rolled));
+
+        String id = enqueue();
+        assertEquals(List.of("queued"), kinds(id));
+        committed(() -> service.create(PROJECT, USER, request));
+        assertEquals(List.of("queued"), kinds(id));
+        committed(() -> service.next(NODE));
+        service.accepted(NODE, id);
+        service.finish(NODE, id, "succeeded", 0, "ok");
+        service.finish(NODE, id, "succeeded", 0, "ok");
+        assertEquals(List.of("queued", "dispatched", "running", "succeeded"), kinds(id));
+        assertEquals("", service.events(PROJECT, id).get(3).detail());
+
+        String swept = enqueueOther();
+        jdbc.update("UPDATE project_runs SET created_at = ? WHERE job_id = ?",
+                LocalDateTime.now(clock).minusHours(3), swept);
+        tx.executeWithoutResult(status -> {
+            service.expireStaleRuns();
+            status.setRollbackOnly();
+        });
+        assertEquals("queued", service.read(PROJECT, swept).status());
+        assertEquals(List.of("queued"), kinds(swept));
+        service.expireStaleRuns();
+        service.expireStaleRuns();
+        assertEquals(List.of("queued", "cancelled"), kinds(swept));
+        assertEquals("deadline_exceeded", service.events(PROJECT, swept).get(1).detail());
+    }
+
+    private List<String> kinds(String jobId) {
+        return service.events(PROJECT, jobId).stream().map(ProjectRunStore.RunEvent::kind).toList();
     }
 }
