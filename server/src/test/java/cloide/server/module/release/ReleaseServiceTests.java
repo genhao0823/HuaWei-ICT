@@ -56,7 +56,8 @@ class ReleaseServiceTests {
                 new ClassPathResource("db/migration/V69__release_holds.sql"),
                 new ClassPathResource("db/migration/V70__release_migration_phase.sql"),
                 new ClassPathResource("db/migration/V71__service_config_versions.sql"),
-                new ClassPathResource("db/migration/V84__release_delivery.sql")).execute(source);
+                new ClassPathResource("db/migration/V84__release_delivery.sql"),
+                new ClassPathResource("db/migration/V85__artifact_source_toolchains.sql")).execute(source);
         jdbc = new JdbcTemplate(source);
         jdbc.execute("CREATE TABLE servers(id BIGINT,deleted INTEGER)");
         jdbc.execute("CREATE TABLE project_nodes(project_id BIGINT,server_id BIGINT, environment VARCHAR)");
@@ -106,6 +107,7 @@ class ReleaseServiceTests {
     @Test void identicalUploadsPreserveMetadataAndCorruptedObjectsFailClosed() throws Exception {
         var artifact = upload("static");
         assertNull(artifact.sourceArch());
+        assertNull(artifact.sourceToolchains());
         assertEquals(artifact, upload("static"));
         assertEquals(1, artifacts.list(1).size());
         try (var read = artifacts.download(1, artifact.id()).getBody().getInputStream()) {

@@ -4,6 +4,7 @@ import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
 import cloide.server.module.job.ProjectRunService;
 import cloide.server.module.project.service.ProjectAccess;
+import com.fasterxml.jackson.annotation.JsonRawValue;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
@@ -11,6 +12,7 @@ import java.io.InputStream;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -28,12 +30,13 @@ import org.springframework.stereotype.Service;
 public class ArtifactService {
     public record Artifact(String id, long projectId, String runId, String repository, String commitSha,
             String kind, String sha256, long byteCount, long uploadedBy, LocalDateTime createdAt, Long sourceNodeId,
-            String sourceArch) { }
+            String sourceArch, @JsonRawValue String sourceToolchains) { }
     /** 这次提交不能再出包。reason 为 baseline_superseded、head_superseded 或 ambiguous_merge_sha。 */
     public record MergeGate(String commitSha, String mergeSha, long pullNumber, String reason) { }
     private static final DataClassRowMapper<Artifact> ROW = new DataClassRowMapper<>(Artifact.class);
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Pattern ARCHITECTURE = Pattern.compile("[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}");
+    private static final Pattern TOOLCHAIN = ARCHITECTURE;
     private final JdbcTemplate jdbc;
     private final ProjectAccess access;
     private final ProjectRunService runs;
@@ -70,12 +73,14 @@ public class ArtifactService {
                 """,Long.class,runId,node,project,commit);
         if (permitted.isEmpty() || !access.canRun(permitted.getFirst(),project,node)) throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
         requireCurrentMerge(project, runId, commit);
-        // 架构取登记这一刻的报告。之后节点换镜像不能改写已经入库的制品。
+        // 架构和工具链都取登记这一刻的报告。之后节点换镜像不能改写已经入库的制品。
+        // 工具链里有坏标签或 JSON 损坏时按未上报，不拦已经构建完的制品。
         String arch = reportedArch(node);
+        String toolchains = reportedToolchains(node);
         long bytes=files.put(sha,contents);
         jdbc.update("""
-                INSERT INTO project_artifacts(id,project_id,run_id,repository,commit_sha,kind,sha256,byte_count,uploaded_by,created_at,source_node_id,source_arch)
-                SELECT ?,r.project_id,r.job_id,r.repository,r.commit_sha,?,?,?,r.created_by,?,r.server_id,?
+                INSERT INTO project_artifacts(id,project_id,run_id,repository,commit_sha,kind,sha256,byte_count,uploaded_by,created_at,source_node_id,source_arch,source_toolchains)
+                SELECT ?,r.project_id,r.job_id,r.repository,r.commit_sha,?,?,?,r.created_by,?,r.server_id,?,?
                 FROM project_runs r JOIN users u ON u.id=r.created_by AND u.review_status='approved'
                 JOIN servers s ON s.id=r.server_id AND s.deleted=0 AND s.agent_token_revoked_at IS NULL
                 JOIN project_nodes n ON n.server_id=r.server_id AND n.project_id=r.project_id AND n.environment IN ('dev','test')
@@ -83,8 +88,8 @@ public class ArtifactService {
                 WHERE r.job_id=? AND r.project_id=? AND r.server_id=? AND r.commit_sha=? AND r.status='succeeded'
                     AND (u.role='admin' OR m.member_role IN ('owner','developer'))
                 ON DUPLICATE KEY UPDATE source_node_id=?
-                """,UUID.randomUUID().toString(),kind,sha,bytes,LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC),arch,
-                runId,project,node,commit,node);
+                """,UUID.randomUUID().toString(),kind,sha,bytes,LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC),
+                arch,toolchains,runId,project,node,commit,node);
         return jdbc.query("""
                 SELECT * FROM project_artifacts WHERE project_id=? AND run_id=? AND kind=? AND sha256=? AND source_node_id=?
                 """,ROW,project,runId,kind,sha,node).stream().findFirst().orElseThrow(()->new BusinessException(ErrorCode.FORBIDDEN));
@@ -131,6 +136,33 @@ public class ArtifactService {
         } catch (JsonProcessingException ignored) {
             return null;
         }
+    }
+
+    /**
+     * 只读登记当时的工具链标签，按上报顺序写成 JSON 数组。没有这份数组、超过 32 个或任一标签不合法时返回 null。
+     * 空数组是节点明确上报过，和未上报不同。
+     */
+    private String reportedToolchains(long node) {
+        var rows = jdbc.query("SELECT details_json FROM node_job_capabilities WHERE server_id=?",
+                (rs, row) -> rs.getString(1), node);
+        if (rows.isEmpty() || rows.getFirst() == null || rows.getFirst().isBlank()) return null;
+        try {
+            return toolchainLabels(rows.getFirst());
+        } catch (JsonProcessingException ignored) {
+            return null;
+        }
+    }
+
+    /** 能力 JSON 里的 toolchains。缺失、超长或标签不合法时返回 null；JSON 损坏时抛出，由调用方决定是忽略还是拒绝。 */
+    static String toolchainLabels(String detailsJson) throws JsonProcessingException {
+        var labels = JSON.readTree(detailsJson).path("toolchains");
+        if (!labels.isArray() || labels.size() > 32) return null;
+        var kept = new ArrayList<String>();
+        for (var label : labels) {
+            if (!label.isTextual() || !TOOLCHAIN.matcher(label.textValue()).matches()) return null;
+            kept.add(label.textValue());
+        }
+        return JSON.writeValueAsString(kept);
     }
 
     /** 能力 JSON 里的 arch。缺失或不符合标签时返回 null；JSON 损坏时抛出，由调用方决定是忽略还是拒绝。 */
