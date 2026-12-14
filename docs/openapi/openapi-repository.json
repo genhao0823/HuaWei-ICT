@@ -875,6 +875,47 @@
         }
       }
     },
+    "/api/projects/{projectId}/snapshots/{snapshotId}/edits": {
+      "parameters": [
+        {
+          "name": "projectId",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "integer", "format": "int64" }
+        },
+        {
+          "name": "snapshotId",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "string", "format": "uuid" }
+        }
+      ],
+      "get": {
+        "operationId": "readSnapshotEdits",
+        "summary": "分列读取同一快照上的工作区差异和编码文件改动，不合并成一份差异",
+        "responses": {
+          "200": {
+            "description": "成功。其他开发者只能看到自己的工作区差异；编码文件改动按项目可读范围返回。补丁正文不在这里展开。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/BaselineEdits" }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "认证失败" },
+          "403": { "description": "范围或角色不允许操作" },
+          "404": { "description": "快照不可见" }
+        }
+      }
+    },
     "/api/integrations/github/webhook": {
       "post": {
         "operationId": "receiveSignedGitHubDelivery",
@@ -1596,6 +1637,64 @@
         "required": [
           "items"
         ]
+      },
+      "BaselineEdits": {
+        "type": "object",
+        "description": "同一快照上分开保存的人的工作区差异和编码任务文件改动。",
+        "required": ["snapshotId", "recordedCommitSha", "workspaces", "codingTasks", "workspacesTruncated", "codingTasksTruncated"],
+        "properties": {
+          "snapshotId": { "type": "string", "format": "uuid" },
+          "recordedCommitSha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+          "workspaces": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/WorkspaceTrackedEdit" }
+          },
+          "codingTasks": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/CodingFileEdits" }
+          },
+          "workspacesTruncated": { "type": "boolean" },
+          "codingTasksTruncated": { "type": "boolean" }
+        }
+      },
+      "WorkspaceTrackedEdit": {
+        "type": "object",
+        "required": ["workspaceId", "ownerId"],
+        "properties": {
+          "workspaceId": { "type": "string", "format": "uuid" },
+          "ownerId": { "type": "integer", "format": "int64" },
+          "headSha": { "type": "string", "nullable": true, "pattern": "^[0-9a-f]{40}$" },
+          "clean": { "type": "boolean", "nullable": true },
+          "trackedDiff": { "type": "string", "nullable": true },
+          "diffTruncated": { "type": "boolean", "nullable": true }
+        }
+      },
+      "CodingFileEdits": {
+        "type": "object",
+        "required": ["taskId", "createdBy", "status", "patchRecorded", "changes", "changesTruncated"],
+        "properties": {
+          "taskId": { "type": "string", "format": "uuid" },
+          "createdBy": { "type": "integer", "format": "int64" },
+          "status": { "type": "string" },
+          "patchRecorded": { "type": "boolean" },
+          "changesTruncated": { "type": "boolean" },
+          "changes": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/CodingFileChange" }
+          }
+        }
+      },
+      "CodingFileChange": {
+        "type": "object",
+        "required": ["seq", "type", "path", "content"],
+        "properties": {
+          "seq": { "type": "integer" },
+          "type": { "type": "string" },
+          "path": { "type": "string" },
+          "beforeHash": { "type": "string", "nullable": true },
+          "afterHash": { "type": "string", "nullable": true },
+          "content": { "type": "string" }
+        }
       },
       "BaselineDrift": {
         "type": "object",
