@@ -22,7 +22,7 @@ A1 已经能钉住提交，A2 已经能把对应包同步到指定节点。但�
 
 节点轮询 `GET /api/workspace-agent/{id}/runtime` 时会拿到当前 `commitSha`，未绑定为 null。管理器只在期望状态为 `running`、工作树干净且对象已在本地时执行 `git checkout --detach`。有本地修改时保留工作树。对象缺失时不上 IDE，观察状态记为 `failed`。`observe` 不检出。检出使用和状态检查同一套钩子隔离，节点令牌不进入 Git 进程。
 
-`GET /api/projects/{projectId}/snapshots/{snapshotId}/edits` 把钉在这份快照上的工作区差异和编码任务里的 `change`/`approval` 文件内容分列返回。不把两边合成一份差异：人的一侧是相对工作区 HEAD 的已跟踪统一差异，编码一侧是任务事件里的文件正文，补丁正文仍只留在任务事件接口。项目成员都能看到编码文件改动；其他开发者只能看到自己的工作区差异，项目管理员和平台管理员可以看到这份快照上的全部活动工作区。每边最多返回 32 条，单个任务最多 64 条文件改动，超出时对应的截断标记为 true。没有钉住这份快照的旧任务不出现在这里。
+`GET /api/projects/{projectId}/snapshots/{snapshotId}/edits` 把钉在这份快照上的工作区差异、编码任务里的 `change`/`approval` 文件内容，以及测试作业入队时的提交分列返回。不把三边合成一份差异：人的一侧是相对工作区 HEAD 的已跟踪统一差异，编码一侧是任务事件里的文件正文，测试一侧只是派发时写下的提交和退出码。节点协议没有另回传一份实际检出 SHA。补丁正文和作业日志仍留在各自的接口。项目成员都能看到编码文件改动和测试作业；其他开发者只能看到自己的工作区差异，项目管理员和平台管理员可以看到这份快照上的全部活动工作区。每边最多返回 32 条，单个任务最多 64 条文件改动，超出时对应的截断标记为 true。没有钉住这份快照的旧任务和旧作业不出现在这里。
 
 已跟踪的未提交修改另附一份相对 HEAD 的统一差异，应用层上限 65536 字符。超限、截断在半个字符上或不是合法 UTF-8 时，`diffTruncated` 为 true，调用方不能把正文当成完整原文。未跟踪文件仍然只留路径，内容不进中控。外部 diff 命令和 textconv 不执行。工作区所有者、项目管理员或平台管理员用 `GET /api/projects/{projectId}/workspaces/{id}/working-tree` 读取；同项目其他开发者读不到。脏树换基线的 40913 在已经采集差异时带上同一份正文。换基线成功后清掉差异。旧管理器不上报该字段时，中控保持未采集，不会写成空差异。
 
@@ -51,6 +51,8 @@ A1 已经能钉住提交，A2 已经能把对应包同步到指定节点。但�
 同日补上已跟踪差异的读回。在 `deploy/workspace` 运行 `python3 -m unittest working_tree_test.py`，12 项通过，其中包括差异不含未跟踪正文、超限截断，以及仓库 diff 驱动和 textconv 不执行。在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=WorkspaceBaselineTests,WorkspaceGatewayTests test`，13 项通过。`node scripts/check-openapi.mjs` 20 份通过，决策笔记 30 篇通过，文档链接 185 篇通过。见[差异计划](../../../../docs/plans/20261214-工作区已跟踪差异.md)。未跑真实 MySQL 上的 V65，也没有在双机上同时改同一文件。
 
 同日在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=BaselineEditTests test`，3 项通过。覆盖同一快照下开发者只能看到自己的工作区差异、负责人能看到两边、编码补丁正文不进入并读结果，以及列表超出上限时保留截断标记。见[并读计划](../../../../docs/plans/20261214-同一快照的两份改动.md)。双机同时改同一文件仍然没有跑。
+
+同日再跑 `sh ./mvnw -B -ntp -Dtest=BaselineEditTests test`，仍是 3 项通过，时间 2026-12-14 16:02（Asia/Shanghai）。这次覆盖失败作业保留退出码、入队提交与快照不一致时照实返回。`node scripts/check-openapi.mjs` 20 份通过，决策笔记 30 篇通过，文档链接 191 篇通过。见[测试作业计划](../../../../docs/plans/20261214-同一快照的测试作业.md)。真实节点上的作业日志没有核对。
 
 ## 适用范围
 
