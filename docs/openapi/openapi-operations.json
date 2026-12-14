@@ -564,6 +564,21 @@
           "rationale"
         ]
       },
+      "AlertRecovery": {
+        "type": "object",
+        "description": "回应这条告警的中间件恢复。完整核验证据仍在中间件作业上。",
+        "required": ["operationId", "actorId", "serverId", "action", "status"],
+        "properties": {
+          "operationId": { "type": "string", "format": "uuid" },
+          "actorId": { "type": "integer", "format": "int64" },
+          "serverId": { "type": "integer", "format": "int64" },
+          "action": { "type": "string" },
+          "status": { "type": "string" },
+          "outcome": { "type": "string", "nullable": true },
+          "lastError": { "type": "string", "nullable": true },
+          "finishedAt": { "type": "string", "nullable": true }
+        }
+      },
       "Detail": {
         "type": "object",
         "properties": {
@@ -587,13 +602,20 @@
             "items": {
               "$ref": "#/components/schemas/Action"
             }
+          },
+          "recoveries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AlertRecovery"
+            }
           }
         },
         "required": [
           "alert",
           "nearby",
           "healthyAtAlert",
-          "actions"
+          "actions",
+          "recoveries"
         ]
       }
     }

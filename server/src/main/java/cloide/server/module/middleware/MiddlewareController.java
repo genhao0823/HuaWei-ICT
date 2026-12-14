@@ -31,7 +31,7 @@ public class MiddlewareController {
             @NotBlank @Pattern(regexp = "backup|restore") String action,
             @Pattern(regexp = "logical|pitr") String mode, @NotBlank @Size(max = 512) String archivePath,
             @Size(max = 512) String targetPath, @Size(max = 100) String pointLabel, @Size(max = 64) String baseId,
-            @Size(max = 128) String pointName) {}
+            @Size(max = 128) String pointName, @Positive Long alertId) {}
 
     private final MiddlewareService middleware;
 
@@ -56,7 +56,8 @@ public class MiddlewareController {
     public ApiResponse<MiddlewareOperation> create(@PathVariable long projectId,
             @Valid @RequestBody OperationRequest body) {
         return ApiResponse.success(middleware.create(projectId, body.requestId(), body.instanceId(), body.action(),
-                body.mode(), body.archivePath(), body.targetPath(), body.pointLabel(), body.baseId(), body.pointName()));
+                body.mode(), body.archivePath(), body.targetPath(), body.pointLabel(), body.baseId(), body.pointName(),
+                body.alertId()));
     }
 
     @GetMapping("/operations/{operationId}")

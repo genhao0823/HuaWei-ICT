@@ -22,7 +22,7 @@ class MiddlewareStore {
     private static final String OPERATION_FIELDS = """
             operation_id,request_id,project_id,server_id,instance_id,actor_id,action,kind,mode,archive_path,
             target_path,point_label,base_id,point_name,status,evidence_json,last_error,deadline,created_at,
-            updated_at,accepted_at,finished_at
+            updated_at,accepted_at,finished_at,alert_id
             """;
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
@@ -59,15 +59,21 @@ class MiddlewareStore {
                 .stream().findFirst().orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     }
 
+    /** 告警必须已经冻结在本项目。空表示没有这行，不区分其他项目。 */
+    Optional<Long> alertServer(long projectId, long alertId) {
+        return jdbc.query("SELECT server_id FROM project_alert_scopes WHERE project_id=? AND alert_id=?",
+                (rs, row) -> rs.getLong("server_id"), projectId, alertId).stream().findFirst();
+    }
+
     void insertOperation(MiddlewareOperationRow row) {
         jdbc.update("""
                 INSERT INTO project_middleware_operations
                   (operation_id,request_id,project_id,server_id,instance_id,actor_id,action,kind,mode,archive_path,
-                   target_path,point_label,base_id,point_name,status,deadline,created_at,updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                   target_path,point_label,base_id,point_name,status,deadline,created_at,updated_at,alert_id)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """, row.operationId, row.requestId, row.projectId, row.serverId, row.instanceId, row.actorId,
                 row.action, row.kind, row.mode, row.archivePath, row.targetPath, row.pointLabel, row.baseId,
-                row.pointName, row.status, row.deadline, row.createdAt, row.updatedAt);
+                row.pointName, row.status, row.deadline, row.createdAt, row.updatedAt, row.alertId);
     }
 
     Optional<MiddlewareOperation> findByRequest(long projectId, long actorId, String requestId) {
@@ -146,7 +152,8 @@ class MiddlewareStore {
                 rs.getString("point_name"), status, MiddlewareOperation.outcome(action, status),
                 MiddlewareOperation.outcomeMessage(action, status), parse(rs.getString("evidence_json")),
                 rs.getString("last_error"), stringify(rs, "created_at"), stringify(rs, "deadline"),
-                stringify(rs, "updated_at"), stringify(rs, "accepted_at"), stringify(rs, "finished_at"));
+                stringify(rs, "updated_at"), stringify(rs, "accepted_at"), stringify(rs, "finished_at"),
+                rs.getObject("alert_id", Long.class));
     }
 
     private com.fasterxml.jackson.databind.JsonNode parse(String raw) {
@@ -170,5 +177,5 @@ class MiddlewareStore {
     record MiddlewareOperationRow(String operationId, String requestId, long projectId, long serverId, long instanceId,
             long actorId, String action, String kind, String mode, String archivePath, String targetPath,
             String pointLabel, String baseId, String pointName, String status, LocalDateTime deadline,
-            LocalDateTime createdAt, LocalDateTime updatedAt) {}
+            LocalDateTime createdAt, LocalDateTime updatedAt, Long alertId) {}
 }

@@ -7,7 +7,7 @@ public record MiddlewareOperation(String operationId, String requestId, long pro
         long actorId, String action, String kind, String mode, String archivePath, String targetPath,
         String pointLabel, String baseId, String pointName, String status, String outcome, String outcomeMessage,
         JsonNode evidence, String lastError, String createdAt, String deadline, String updatedAt,
-        String acceptedAt, String finishedAt) {
+        String acceptedAt, String finishedAt, Long alertId) {
 
     static final Set<String> TERMINAL = Set.of("succeeded", "failed", "cancelled", "uncertain");
 
