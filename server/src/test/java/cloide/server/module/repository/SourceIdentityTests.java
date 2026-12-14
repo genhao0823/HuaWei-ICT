@@ -152,6 +152,38 @@ class SourceIdentityTests {
         assertThrows(BusinessException.class,()->service.snapshot(1,8,requestId,"refs/heads/main",X));
     }
 
+    @Test void pinnedSnapshotReportsLiveBranchWithoutRewritingHistory() {
+        var pinned=service.snapshot(1,8,UUID.randomUUID(),"refs/heads/main",null);
+        var same=service.drift(1,pinned.snapshotId());
+        assertEquals(X,same.recordedCommitSha());
+        assertEquals(TREE_X,same.recordedTreeSha());
+        assertEquals(X,same.currentCommitSha());
+        assertEquals(false,same.moved());
+        assertNull(same.reason());
+
+        mainSha=Y;
+        var moved=service.drift(1,pinned.snapshotId());
+        assertEquals(X,moved.recordedCommitSha());
+        assertEquals(Y,moved.currentCommitSha());
+        assertEquals(true,moved.moved());
+        assertEquals(X,service.snapshotRow(1,pinned.snapshotId()).commitSha());
+        assertEquals(ErrorCode.RESOURCE_NOT_FOUND,assertThrows(BusinessException.class,
+                ()->service.drift(2,pinned.snapshotId())).getErrorCode());
+
+        repositories.unlink(1,8);
+        var unbound=service.drift(1,pinned.snapshotId());
+        assertEquals(X,unbound.recordedCommitSha());
+        assertNull(unbound.currentCommitSha());
+        assertNull(unbound.moved());
+        assertEquals("binding_inactive",unbound.reason());
+
+        link(1,8,"acme","orders","main");
+        assertEquals(true,service.drift(1,pinned.snapshotId()).moved());
+        mainMissing=true;
+        assertEquals(ErrorCode.SOURCE_REF_NOT_FOUND,assertThrows(BusinessException.class,
+                ()->service.drift(1,pinned.snapshotId())).getErrorCode());
+    }
+
     @Test void refsListingIsPointInTimeObservation() {
         var page=service.refs(1,8,null,50);
         assertEquals(1,page.items().size());

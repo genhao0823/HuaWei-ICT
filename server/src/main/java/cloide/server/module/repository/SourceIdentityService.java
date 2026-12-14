@@ -34,6 +34,9 @@ public class SourceIdentityService {
     public record RefPage(List<RefItem> items,String nextCursor) { }
     public record Snapshot(String snapshotId,long repositoryId,String ref,String commitSha,String treeSha,
             long bindingGeneration,long policyVersion,String resolvedAt,long createdBy,boolean bindingActive) { }
+    /** 已钉提交与该 ref 此刻的提交。moved 为空表示仓库已解绑，没有去问远端。 */
+    public record BaselineDrift(String snapshotId,String ref,String recordedCommitSha,String recordedTreeSha,
+            String currentCommitSha,Boolean moved,String reason) { }
     private final JdbcTemplate jdbc;
     private final ProjectAccess access;
     private final GitHubApp app;
@@ -174,6 +177,29 @@ public class SourceIdentityService {
     public Snapshot snapshotRow(long project,String snapshotId) {
         access.requireRead(project);
         return loadSnapshot(project,snapshotId);
+    }
+
+    /**
+     * 对照已钉住的快照和同一 ref 此刻的提交。快照行保持不变。
+     * 解绑后不再向远端要提交，避免用已撤销的仓库身份继续访问。
+     */
+    public BaselineDrift drift(long project,String snapshotId) {
+        Snapshot recorded=snapshotRow(project,snapshotId);
+        var binding=jdbc.query("""
+                SELECT owner_name,repo_name FROM project_repository_bindings
+                WHERE remote_id=? AND project_id=? AND active=1
+                """,(rs,n)->new String[]{rs.getString("owner_name"),rs.getString("repo_name")},
+                recorded.repositoryId(),project);
+        if (binding.isEmpty()) {
+            return new BaselineDrift(recorded.snapshotId(),recorded.ref(),recorded.commitSha(),recorded.treeSha(),
+                    null,null,"binding_inactive");
+        }
+        // 与创建快照一样，远端等待不放在持有行锁的事务里。
+        String token=app.token(Map.of("contents","read"),recorded.repositoryId(),null);
+        String[] names=binding.getFirst();
+        String current=app.resolveRef(names[0],names[1],recorded.ref(),token);
+        return new BaselineDrift(recorded.snapshotId(),recorded.ref(),recorded.commitSha(),recorded.treeSha(),
+                current,!recorded.commitSha().equals(current),null);
     }
 
     /**

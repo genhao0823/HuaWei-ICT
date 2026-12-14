@@ -72,4 +72,9 @@ public class SourceController {
     public ApiResponse<SourceIdentityService.Snapshot> snapshot(@PathVariable long projectId,@PathVariable String snapshotId) {
         return ApiResponse.success(service.snapshotRow(projectId,snapshotId));
     }
+
+    @GetMapping("/snapshots/{snapshotId}/drift")
+    public ApiResponse<SourceIdentityService.BaselineDrift> drift(@PathVariable long projectId,@PathVariable String snapshotId) {
+        return ApiResponse.success(service.drift(projectId,snapshotId));
+    }
 }
