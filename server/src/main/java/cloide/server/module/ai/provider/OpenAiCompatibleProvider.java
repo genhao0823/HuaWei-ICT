@@ -97,7 +97,8 @@ public class OpenAiCompatibleProvider implements AiProvider {
             + "whose place is healthy. rollback also requires that release to include previousHealthyId. "
             + "observe may use null releaseId. summary at most 500 characters. rationale at most 1200 characters. "
             + "logExcerpt, when present, is a redacted job-log excerpt already stored for this project, node, and "
-            + "environment. It is not a release list. Do not copy it into a release id. "
+            + "environment. metricExcerpt, when present, is recorded host samples for that same node. "
+            + "Neither is a release list. Do not copy them into a release id. "
             + "Write summary and rationale in Chinese. They are shown to a person before anything runs.";
 
     private static final String HEALTH_REPORT_SYSTEM_PROMPT = "You are a read-only daily health report "
