@@ -47,6 +47,12 @@ public class MiddlewareController {
                 body.instancePath(), body.vaultPath()));
     }
 
+    @PostMapping("/instances/{instanceId}/upgrade-check")
+    public ApiResponse<MiddlewareUpgradeCheck> upgradeCheck(@PathVariable long projectId,
+            @PathVariable @Positive long instanceId) {
+        return ApiResponse.success(middleware.recordUpgradeCheck(projectId, instanceId));
+    }
+
     @GetMapping("/operations")
     public ApiResponse<List<MiddlewareOperation>> listOperations(@PathVariable long projectId) {
         return ApiResponse.success(middleware.listOperations(projectId));

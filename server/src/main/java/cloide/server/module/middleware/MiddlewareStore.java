@@ -19,6 +19,9 @@ class MiddlewareStore {
     private static final String INSTANCE_FIELDS = """
             id,project_id,server_id,name,kind,instance_path,vault_path,created_by,created_at
             """;
+    private static final String CHECK_FIELDS = """
+            id,project_id,instance_id,actor_id,backup_operation_id,restore_operation_id,product_image,recorded_at
+            """;
     private static final String OPERATION_FIELDS = """
             operation_id,request_id,project_id,server_id,instance_id,actor_id,action,kind,mode,archive_path,
             target_path,point_label,base_id,point_name,status,evidence_json,last_error,deadline,created_at,
@@ -124,12 +127,62 @@ class MiddlewareStore {
                 """, status, evidenceJson, lastError, now, now, operationId);
     }
 
+    boolean hasOpenOperation(long instanceId) {
+        Integer count = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM project_middleware_operations
+                WHERE instance_id=? AND status IN ('queued','accepted')
+                """, Integer.class, instanceId);
+        return count != null && count > 0;
+    }
+
+    Optional<MiddlewareOperation> latestSucceeded(long projectId, long instanceId, String action) {
+        return jdbc.query("SELECT " + OPERATION_FIELDS + """
+                 FROM project_middleware_operations
+                WHERE project_id=? AND instance_id=? AND action=? AND status='succeeded'
+                ORDER BY id DESC LIMIT 1
+                """, operationRow(), projectId, instanceId, action).stream().findFirst();
+    }
+
+    Optional<MiddlewareOperation> latestSucceededRestore(long projectId, long instanceId, String archivePath) {
+        return jdbc.query("SELECT " + OPERATION_FIELDS + """
+                 FROM project_middleware_operations
+                WHERE project_id=? AND instance_id=? AND action='restore' AND status='succeeded'
+                  AND archive_path=?
+                ORDER BY id DESC LIMIT 1
+                """, operationRow(), projectId, instanceId, archivePath).stream().findFirst();
+    }
+
+    Optional<MiddlewareUpgradeCheck> findUpgradeCheck(long instanceId, String backupOperationId,
+            String restoreOperationId) {
+        return jdbc.query("SELECT " + CHECK_FIELDS + """
+                 FROM middleware_upgrade_checks
+                WHERE instance_id=? AND backup_operation_id=? AND restore_operation_id=?
+                """, checkRow(), instanceId, backupOperationId, restoreOperationId).stream().findFirst();
+    }
+
+    MiddlewareUpgradeCheck insertUpgradeCheck(long projectId, long instanceId, long actorId, String backupOperationId,
+            String restoreOperationId, String productImage, LocalDateTime recordedAt) {
+        jdbc.update("""
+                INSERT INTO middleware_upgrade_checks
+                  (project_id,instance_id,actor_id,backup_operation_id,restore_operation_id,product_image,recorded_at)
+                VALUES (?,?,?,?,?,?,?)
+                """, projectId, instanceId, actorId, backupOperationId, restoreOperationId, productImage, recordedAt);
+        return findUpgradeCheck(instanceId, backupOperationId, restoreOperationId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_CONFLICT));
+    }
+
     int expireStale(LocalDateTime cutoff, LocalDateTime now) {
         return jdbc.update("""
                 UPDATE project_middleware_operations
                 SET status='uncertain', last_error='deadline_exceeded', finished_at=?, updated_at=?
                 WHERE status IN ('queued','accepted') AND deadline < ?
                 """, now, now, cutoff);
+    }
+
+    private RowMapper<MiddlewareUpgradeCheck> checkRow() {
+        return (rs, n) -> new MiddlewareUpgradeCheck(rs.getLong("id"), rs.getLong("project_id"),
+                rs.getLong("instance_id"), rs.getLong("actor_id"), rs.getString("backup_operation_id"),
+                rs.getString("restore_operation_id"), rs.getString("product_image"), stringify(rs, "recorded_at"));
     }
 
     private RowMapper<MiddlewareInstance> instanceRow() {

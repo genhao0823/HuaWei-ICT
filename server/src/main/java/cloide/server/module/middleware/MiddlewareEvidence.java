@@ -20,6 +20,11 @@ final class MiddlewareEvidence {
                     || evidence.path("bytes").longValue() < 0) {
                 throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
             }
+            // 旧回执没有镜像。带了就必须是该类型目前认的镜像，不能把任意字符串记成版本。
+            if (evidence.has("productImage") && !evidence.get("productImage").isNull()
+                    && !supportedImage(kind, text(evidence, "productImage"))) {
+                throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
+            }
             return;
         }
         switch (kind) {
@@ -89,6 +94,20 @@ final class MiddlewareEvidence {
                 throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
             }
         }
+    }
+
+    static boolean supportedImage(String kind, String image) {
+        if (image == null) {
+            return false;
+        }
+        return switch (kind) {
+            case "postgres" -> "postgres:18.6-alpine3.23".equals(image) || image.matches("postgres@sha256:[a-f0-9]{64}");
+            case "redis-persistent", "redis-cache" -> "redis:8.10.3-alpine".equals(image)
+                    || image.matches("redis@sha256:[a-f0-9]{64}");
+            case "rabbitmq" -> "rabbitmq:4.3.7-management".equals(image)
+                    || image.matches("rabbitmq@sha256:[a-f0-9]{64}");
+            default -> false;
+        };
     }
 
     private static String text(JsonNode node, String field) {
