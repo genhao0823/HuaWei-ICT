@@ -19,4 +19,10 @@ public class ReleaseProvenanceController {
             @PathVariable UUID releaseId) {
         return ApiResponse.success(provenance.read(projectId, releaseId.toString()));
     }
+
+    @GetMapping("/{releaseId}/changes")
+    public ApiResponse<ReleaseProvenanceService.ReleaseChanges> changes(@PathVariable long projectId,
+            @PathVariable UUID releaseId) {
+        return ApiResponse.success(provenance.changes(projectId, releaseId.toString()));
+    }
 }

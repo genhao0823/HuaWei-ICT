@@ -22,9 +22,11 @@
 
 为每个环境重建一次可以嵌入不同配置，但生产字节与测试样本会发生分歧。仅登记上传操作者和源码 SHA 会把人工替换文件误认为节点生成的同一制品。应用异常时恢复整库虽然能还原旧结构，却可能同时丢失后续订单。
 
+把 GitHub 比较接口里的补丁正文存进发布响应：一次差异可能超过中控愿意读入的大小，而且发布账本要回答的是“相对上一健康版动了哪些路径”，不是再保存一份源码。路径名单因此丢掉 `patch`。两个活动绑定都能对上仓库名时不猜其中一个，否则会把另一个仓库的路径安到这次发布上。
+
 ## 后果
 
-发布审查可以回查作业、字节、目标和实际健康回执。企业需要维护可信构建环境、签名密钥和健康探针。已有证据覆盖签名静态站点的真实切换。Java 长进程与消息消费者交接、跨物理节点滚动切流及业务数据库兼容性需要各自的运行证据。
+发布审查可以回查作业、字节、目标和实际健康回执。给定一次发布，可以对照它和同一节点上一次健康发布的提交，并点名变化路径；给定一个提交，可以列出本项目里用过它的环境和服务。补丁正文留在 GitHub，探针正文也不进这两次读取。仓库当前没有唯一的活动绑定时，只返回两个提交，不去问远端。企业需要维护可信构建环境、签名密钥和健康探针。已有证据覆盖签名静态站点的真实切换。Java 长进程与消息消费者交接、跨物理节点滚动切流及业务数据库兼容性需要各自的运行证据。
 
 超时扫描让卡住的发布可见、可处理，代价是慢发布会被转成待核实，需要人工看一眼；部署确实很慢的环境应调大时限。作废只改中控记录，不回滚节点上已经切换的版本，实际状态以人工核实为准。
 
@@ -34,6 +36,8 @@ V50 双机实测从 ARM64 节点收集 10,240 字节静态包，首次上传确�
 
 超时扫描、作废和迟到回执只有 H2 单测证据：在 `server/` 运行 `./mvnw test -Dtest=ReleaseServiceTests`，`voidingUncertainReleaseUnblocksServiceAndLateReceiptsOnlyLeaveEvents` 与 `staleApplyingSweepMarksUncertainWithoutLoginPrincipalAndNodeEvidenceStillWins` 两条用例。节点真实失联后作废、再补报回执的真机场景尚未单独演练。
 
+2026-12-14 23:20（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=ReleaseProvenanceTests,GitHubComparePathsTests,ProjectPermissionMatrixTests test`，13 项通过。发布对照会丢掉补丁正文和越界路径；没有上一健康版、提交相同、仓库未绑定或绑定不唯一时不调用 GitHub。超过 2 MiB 的比较响应标记 `diff_too_large` 并不再解析。按提交反查只返回本项目的发布，超过 32 条截断。同一次核对里 OpenAPI 20 份、决策笔记 30 篇、文档链接 211 篇通过。见[变化路径计划](../../../../docs/plans/20261214-发布的变化路径.md)。真实 GitHub 比较没有跑。
+
 从仓库根执行，使用专用中控、节点、候选 JAR 与目标架构 Agent，运行机备齐 Python 验收依赖。两个逻辑环境可共用一台物理开发机，记录验收时的真实拓扑。
 
 ```sh
@@ -42,4 +46,4 @@ python scripts/api-test/run-project-jobs-e2e.py --central CENTRAL_ALIAS --worker
 
 ## 适用范围
 
-`server/src/main/java/cloide/server/module/release/`、`deploy/agent/publish-build.py`、`deploy/release/` 和[节点构建制品协议](../../../../docs/protocol/node-jobs-v1.md)。
+`server/src/main/java/cloide/server/module/release/`、`GitHubApp.changedPaths`、`deploy/agent/publish-build.py`、`deploy/release/` 和[节点构建制品协议](../../../../docs/protocol/node-jobs-v1.md)。

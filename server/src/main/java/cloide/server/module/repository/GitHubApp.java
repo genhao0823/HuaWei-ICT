@@ -192,6 +192,82 @@ public class GitHubApp {
         return tree;
     }
 
+    /** 两次提交之间的路径变化。补丁正文只存在于远端响应里，不进入返回值。 */
+    public record ChangedPath(String path, String previousPath, String status) {}
+    public record ComparePaths(List<ChangedPath> paths, boolean truncated, boolean oversized) {}
+
+    /**
+     * 向 GitHub 比较两个提交，只留下路径和变更种类。响应超过既有 2 MiB 上限时不再解析，
+     * 避免把一份巨大补丁读进发布接口。
+     */
+    public ComparePaths changedPaths(long remoteId, String owner, String repo, String base, String head) {
+        checkedName(owner);
+        checkedName(repo);
+        if (!base.matches("[0-9a-f]{40}") || !head.matches("[0-9a-f]{40}")) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+        }
+        String token = token(Map.of("contents", "read"), remoteId, null);
+        String path = "/repos/" + owner + "/" + repo + "/compare/" + base + "..." + head;
+        try {
+            var request = HttpRequest.newBuilder(URI.create(origin.toString().replaceAll("/$", "") + path))
+                    .timeout(Duration.ofSeconds(15)).header("Accept", "application/vnd.github+json")
+                    .header("X-GitHub-Api-Version", "2022-11-28").header("Authorization", "Bearer " + token)
+                    .header("User-Agent", "Cloide-GitHub-App").GET().build();
+            var result = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            try (var input = result.body()) {
+                int status = result.statusCode();
+                if (status == 404) throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
+                if (status != 200) {
+                    throw new BusinessException(status >= 500 || status == 429
+                            ? ErrorCode.GITHUB_API_UNAVAILABLE : ErrorCode.RESOURCE_CONFLICT);
+                }
+                byte[] bytes = readBody(input);
+                return bounded(bytes);
+            }
+        } catch (IOException e) {
+            throw new BusinessException(ErrorCode.GITHUB_API_UNAVAILABLE);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
+        }
+    }
+
+    /** 超过 2 MiB 的比较响应不再解析，避免把巨大补丁读成路径名单。 */
+    ComparePaths bounded(byte[] bytes) {
+        if (bytes.length > 2 * 1024 * 1024) return new ComparePaths(List.of(), true, true);
+        return parseCompare(bytes);
+    }
+
+    /** 从比较响应取出路径。不读取 patch 字段，调用方因此拿不到补丁正文。 */
+    ComparePaths parseCompare(byte[] bytes) {
+        JsonNode root;
+        try {
+            root = json.readTree(bytes);
+        } catch (IOException e) {
+            throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
+        }
+        JsonNode files = root.path("files");
+        if (files.isMissingNode() || files.isNull()) return new ComparePaths(List.of(), false, false);
+        if (!files.isArray()) throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
+        var paths = new ArrayList<ChangedPath>();
+        boolean truncated = files.size() > 32;
+        int limit = Math.min(files.size(), 32);
+        for (int i = 0; i < limit; i++) {
+            JsonNode file = files.get(i);
+            String name = file.path("filename").asText("");
+            String status = file.path("status").asText("");
+            JsonNode previousNode = file.get("previous_filename");
+            String previous = previousNode == null || previousNode.isNull() ? null : previousNode.asText("");
+            if (previous != null && previous.isEmpty()) previous = null;
+            if (name.isEmpty() || status.isEmpty()) {
+                truncated = true;
+                continue;
+            }
+            paths.add(new ChangedPath(name, previous, status));
+        }
+        return new ComparePaths(List.copyOf(paths), truncated, false);
+    }
+
     void verify(byte[] bytes,String signature) {
         if (webhookSecret.isBlank() || signature==null || !signature.matches("sha256=[a-f0-9]{64}")) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED);
