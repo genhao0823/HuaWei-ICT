@@ -58,7 +58,9 @@ class ReleaseServiceTests {
                 new ClassPathResource("db/migration/V71__service_config_versions.sql"),
                 new ClassPathResource("db/migration/V84__release_delivery.sql"),
                 new ClassPathResource("db/migration/V85__artifact_source_toolchains.sql"),
-                new ClassPathResource("db/migration/V86__release_authorizations.sql")).execute(source);
+                new ClassPathResource("db/migration/V86__release_authorizations.sql"),
+                new ClassPathResource("db/migration/V78__project_service_dependencies.sql"),
+                new ClassPathResource("db/migration/V79__project_connection_checks.sql")).execute(source);
         jdbc = new JdbcTemplate(source);
         jdbc.execute("CREATE TABLE servers(id BIGINT,deleted INTEGER)");
         jdbc.execute("CREATE TABLE project_nodes(project_id BIGINT,server_id BIGINT, environment VARCHAR)");
@@ -444,6 +446,26 @@ class ReleaseServiceTests {
         return new ReleaseService.Deploy(UUID.randomUUID(), UUID.fromString(artifact.id()), server, "orders", migration);
     }
 
+    private long depend(String env, String service) {
+        jdbc.update("""
+                INSERT INTO project_service_dependencies
+                  (project_id,environment,service,instance_id,actor_id,recorded_at)
+                VALUES (1,?,?,1,5,?)
+                """, env, service, LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
+        return jdbc.queryForObject("SELECT MAX(id) FROM project_service_dependencies", Long.class);
+    }
+
+    private void probe(long dependency, long server, String status, boolean reachable) {
+        LocalDateTime current = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
+        jdbc.update("""
+                INSERT INTO project_connection_checks
+                  (check_id,project_id,dependency_id,request_id,actor_id,app_server_id,listen_host,listen_port,
+                   status,reachable,deadline,created_at,finished_at)
+                VALUES (?,?,?,?,?,?, '127.0.0.1',5432,?,?,?,?,?)
+                """, UUID.randomUUID().toString(), 1L, dependency, UUID.randomUUID().toString(), 5L, server,
+                status, reachable ? 1 : 0, current.plusHours(1), current, current);
+    }
+
     private ReleaseService.Authorization allowProd(ArtifactService.Artifact artifact, long server, String migration,
             String configId, String delivery) {
         return commit(() -> releases.authorize(1, "prod", new ReleaseService.Authorize(UUID.randomUUID(),
@@ -667,6 +689,58 @@ class ReleaseServiceTests {
         var rolled = commit(() -> later.rollback(1, "prod", upgraded.id(), new ReleaseService.Retry(UUID.randomUUID())));
         assertEquals("rollback", rolled.action());
         assertEquals(prod.artifactId(), rolled.artifactId());
+    }
+
+    @Test void freshDependencyCheckIsRequiredBeforeTheNextGeneration() throws Exception {
+        var firstJar = upload("java-jar", "dep-v1");
+        jdbc.update("UPDATE project_artifacts SET source_node_id=11 WHERE id=?", firstJar.id());
+        var first = commit(() -> releases.deploy(1, "test", request(firstJar, 11)));
+        commit(() -> releases.claim(11, null, null, null));
+        report(11, first, "healthy");
+        depend("test", "billing");
+        var otherService = upload("java-jar", "dep-v2");
+        jdbc.update("UPDATE project_artifacts SET source_node_id=11 WHERE id=?", otherService.id());
+        var second = commit(() -> releases.deploy(1, "test", request(otherService, 11)));
+        commit(() -> releases.claim(11, null, null, null));
+        report(11, second, "healthy");
+
+        long edge = depend("test", "orders");
+        var missing = assertThrows(BusinessException.class, () -> commit(() -> releases.deploy(1, "test",
+                request(otherService, 11))));
+        assertEquals(new ReleaseService.DependencyGate("orders", edge, "dependency_unverified"), missing.getData());
+        probe(edge, 99, "succeeded", true);
+        var elsewhere = assertThrows(BusinessException.class, () -> commit(() -> releases.deploy(1, "test",
+                request(otherService, 11))));
+        assertEquals(new ReleaseService.DependencyGate("orders", edge, "dependency_unverified"), elsewhere.getData());
+        probe(edge, 11, "failed", false);
+        var down = assertThrows(BusinessException.class, () -> commit(() -> releases.deploy(1, "test",
+                request(otherService, 11))));
+        assertEquals(new ReleaseService.DependencyGate("orders", edge, "dependency_unreachable"), down.getData());
+        assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM project_releases", Integer.class));
+
+        probe(edge, 11, "succeeded", true);
+        var again = request(otherService, 11);
+        var third = commit(() -> releases.deploy(1, "test", again));
+        probe(edge, 11, "failed", false);
+        assertEquals(third.id(), commit(() -> releases.deploy(1, "test", again)).id());
+        assertEquals(3, jdbc.queryForObject("SELECT COUNT(*) FROM project_releases", Integer.class));
+        commit(() -> releases.claim(11, null, null, null));
+        report(11, third, "healthy");
+
+        var later = sweptAfter(Duration.ofHours(25), new AppProperties());
+        var fourth = upload("java-jar", "dep-v3");
+        jdbc.update("UPDATE project_artifacts SET source_node_id=11 WHERE id=?", fourth.id());
+        var stale = assertThrows(BusinessException.class, () -> commit(() -> later.deploy(1, "test",
+                request(fourth, 11))));
+        assertEquals(new ReleaseService.DependencyGate("orders", edge, "dependency_unreachable"), stale.getData());
+        probe(edge, 11, "succeeded", true);
+        var expired = assertThrows(BusinessException.class, () -> commit(() -> later.deploy(1, "test",
+                request(fourth, 11))));
+        assertEquals(new ReleaseService.DependencyGate("orders", edge, "dependency_unverified"), expired.getData());
+        var rolled = commit(() -> later.rollback(1, "test", third.id(), new ReleaseService.Retry(UUID.randomUUID())));
+        assertEquals("rollback", rolled.action());
+        assertEquals(second.artifactId(), rolled.artifactId());
+        assertEquals(4, jdbc.queryForObject("SELECT COUNT(*) FROM project_releases", Integer.class));
     }
 
     @Test void httpAndConsumerEachKeepTheNewestHealthyRelease() throws Exception {

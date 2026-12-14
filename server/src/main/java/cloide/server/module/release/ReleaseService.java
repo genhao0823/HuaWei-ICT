@@ -116,6 +116,11 @@ public class ReleaseService {
             String configVersionId, String migrationPhase, String delivery, LocalDateTime expiresAt, long approvedBy) { }
     /** reason 为 authorization_missing 或 authorization_expired。回滚不使用这个门。 */
     public record AuthorizationGate(String service, String delivery, String reason) { }
+    /**
+     * 这个服务已经记下中间件依赖，但最近一次拨测不能证明还通着。
+     * reason 为 dependency_unverified 或 dependency_unreachable。没有依赖时不使用。回滚不使用。
+     */
+    public record DependencyGate(String service, long dependencyId, String reason) { }
 
     private static final java.util.regex.Pattern NAME = java.util.regex.Pattern.compile("[a-z][a-z0-9-]{0,62}");
     private static final java.util.regex.Pattern SECRET_MATERIAL = java.util.regex.Pattern.compile(
@@ -320,6 +325,7 @@ public class ReleaseService {
         requireDelivery(project, service, artifactId, delivery);
         requireProductionAuthorization(project, env, service, server, artifactId, phase, configVersionId, delivery,
                 rollbackOf);
+        requireDependenciesReachable(project, env, service, rollbackOf);
         String id = UUID.randomUUID().toString();
         jdbc.update("""
                 UPDATE release_targets SET generation=generation+1 WHERE project_id=? AND environment=? AND service=?
@@ -693,6 +699,60 @@ public class ReleaseService {
                     new ConfigBinding(env, service, configVersionId, "config_environment"));
         }
     }
+
+    /**
+     * 已经记下的依赖必须有一次 24 小时内拨通的检查，否则不增加代次。
+     * 拨测由站点节点执行，不能要求它等于这次发布的节点，否则消费者发布永远对不上。
+     * 没有依赖的服务保持原样。回滚不看这道门，避免检查过期时撤不回上一版。
+     * 最近一次若是失败，即使更早有成功也不放行。同一 requestId 的重放在调用前已经返回。
+     */
+    private void requireDependenciesReachable(long project, String env, String service, String rollbackOf) {
+        if (rollbackOf != null) return;
+        var edges = jdbc.query("""
+                SELECT id FROM project_service_dependencies
+                WHERE project_id=? AND environment=? AND service=?
+                ORDER BY id
+                """, (rs, row) -> rs.getLong(1), project, env, service);
+        for (long dependency : edges) {
+            var probes = jdbc.query("""
+                    SELECT status, reachable, app_server_id, finished_at FROM project_connection_checks
+                    WHERE project_id=? AND dependency_id=?
+                    ORDER BY id DESC LIMIT 1
+                    """, (rs, row) -> new Probe(rs.getString("status"), reach(rs), rs.getLong("app_server_id"),
+                    rs.getObject("finished_at", LocalDateTime.class)), project, dependency);
+            String reason = dependencyReason(project, env, probes);
+            if (reason != null) {
+                throw new BusinessException(ErrorCode.RESOURCE_CONFLICT,
+                        new DependencyGate(service, dependency, reason));
+            }
+        }
+    }
+
+    private String dependencyReason(long project, String env, List<Probe> probes) {
+        if (probes.isEmpty()) return "dependency_unverified";
+        Probe probe = probes.getFirst();
+        if ("failed".equals(probe.status())
+                || ("succeeded".equals(probe.status()) && !Boolean.TRUE.equals(probe.reachable()))) {
+            return "dependency_unreachable";
+        }
+        if (!"succeeded".equals(probe.status()) || probe.finished() == null
+                || !probe.finished().isAfter(now().minusHours(24))
+                || !assigned(project, env, probe.server())) {
+            return "dependency_unverified";
+        }
+        return null;
+    }
+
+    private static Boolean reach(java.sql.ResultSet rs) throws java.sql.SQLException {
+        return switch (rs.getObject("reachable")) {
+            case null -> null;
+            case Boolean value -> value;
+            case Number value -> value.intValue() == 1;
+            default -> null;
+        };
+    }
+
+    private record Probe(String status, Boolean reachable, long server, LocalDateTime finished) { }
 
     /**
      * 生产新发布要先有一份未过期、且对象完全相同的授权。测试和开发不走这道门。

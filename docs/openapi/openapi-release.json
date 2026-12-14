@@ -244,7 +244,7 @@
       ],
       "post": {
         "operationId": "createProjectRelease",
-        "summary": "串行申请发布。生产须由管理员选择构建节点登记的制品，已取得同服务同链接的测试健康回执，并持有未过期且对象相同的生产授权",
+        "summary": "串行申请发布。生产须由管理员选择构建节点登记的制品，已取得同服务同链接的测试健康回执，并持有未过期且对象相同的生产授权。服务已记下中间件依赖时，还要有 24 小时内拨通的检查",
         "requestBody": {
           "required": true,
           "content": {
@@ -295,7 +295,7 @@
             "description": "指定范围内未找到资源"
           },
           "409": {
-            "description": "状态冲突、数据损坏、幂等冲突或未满足提升条件。制品登记架构与目标节点当前架构都不为空且不相等时，data 含 artifactArch、targetArch、sourceNodeId、targetServerId 和 reason=architecture_mismatch，并且不新增发布。服务处于暂停时，data 为 ReleaseHold 且 paused 为 true，同样不新增发布。migration 为 contract 但还没有健康的 expand 时，data 为 MigrationGate 且 reason=contract_without_expand，不新增发布。configVersionId 属于别的环境或服务时，data 为 ConfigBinding 且 reason=config_environment，不新增发布。delivery 为 consumer 但制品不是 java-jar 时，data 为 DeliveryGate 且 reason=consumer_requires_jar，不新增发布。同一条链接上还没有这次制品的健康测试发布时，data 为 PromotionGate 且 reason=test_link_missing，不新增发布。测试里只健康了另一条链接不能代替。人工上传没有构建节点来源时仍是空的 409"
+            "description": "状态冲突、数据损坏、幂等冲突或未满足提升条件。制品登记架构与目标节点当前架构都不为空且不相等时，data 含 artifactArch、targetArch、sourceNodeId、targetServerId 和 reason=architecture_mismatch，并且不新增发布。服务处于暂停时，data 为 ReleaseHold 且 paused 为 true，同样不新增发布。migration 为 contract 但还没有健康的 expand 时，data 为 MigrationGate 且 reason=contract_without_expand，不新增发布。configVersionId 属于别的环境或服务时，data 为 ConfigBinding 且 reason=config_environment，不新增发布。delivery 为 consumer 但制品不是 java-jar 时，data 为 DeliveryGate 且 reason=consumer_requires_jar，不新增发布。同一条链接上还没有这次制品的健康测试发布时，data 为 PromotionGate 且 reason=test_link_missing，不新增发布。测试里只健康了另一条链接不能代替。人工上传没有构建节点来源时仍是空的 409。服务已记下依赖但没有 24 小时内、由仍分配在该环境的节点拨通的检查时，data 为 DependencyGate 且 reason=dependency_unverified，不新增发布。最近一次拨测失败时 reason=dependency_unreachable。没有依赖时不使用这个门。回滚不使用"
           }
         }
       },
@@ -2047,6 +2047,16 @@
           "delivery": { "type": "string", "enum": ["http", "consumer"] },
           "expiresAt": { "type": "string", "format": "date-time" },
           "approvedBy": { "type": "integer", "format": "int64" }
+        }
+      },
+      "DependencyGate": {
+        "type": "object",
+        "required": ["service", "dependencyId", "reason"],
+        "description": "已记下的中间件依赖没有未过期的拨通记录。回滚不返回这个对象。没有依赖时也不返回。",
+        "properties": {
+          "service": { "type": "string" },
+          "dependencyId": { "type": "integer", "format": "int64" },
+          "reason": { "type": "string", "enum": ["dependency_unverified", "dependency_unreachable"] }
         }
       },
       "AuthorizationGate": {
