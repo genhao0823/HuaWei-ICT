@@ -892,7 +892,7 @@
       ],
       "get": {
         "operationId": "readSnapshotEdits",
-        "summary": "分列读取同一快照上的工作区差异、编码文件改动和测试作业提交，不合并成一份差异",
+        "summary": "分列读取同一快照上的工作区差异、编码文件改动和测试作业提交，并点名两边都改过的路径",
         "responses": {
           "200": {
             "description": "成功。其他开发者只能看到自己的工作区差异；编码文件改动按项目可读范围返回。补丁正文不在这里展开。",
@@ -1640,8 +1640,8 @@
       },
       "BaselineEdits": {
         "type": "object",
-        "description": "同一快照上分开保存的人的工作区差异和编码任务文件改动。",
-        "required": ["snapshotId", "recordedCommitSha", "workspaces", "codingTasks", "testRuns", "workspacesTruncated", "codingTasksTruncated", "testRunsTruncated"],
+        "description": "同一快照上分开保存的人的工作区差异和编码任务文件改动。sharedPaths 只点名同一路径，不复制任一边正文。",
+        "required": ["snapshotId", "recordedCommitSha", "workspaces", "codingTasks", "testRuns", "workspacesTruncated", "codingTasksTruncated", "testRunsTruncated", "sharedPaths", "sharedPathsPartial"],
         "properties": {
           "snapshotId": { "type": "string", "format": "uuid" },
           "recordedCommitSha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
@@ -1659,7 +1659,28 @@
           },
           "workspacesTruncated": { "type": "boolean" },
           "codingTasksTruncated": { "type": "boolean" },
-          "testRunsTruncated": { "type": "boolean" }
+          "testRunsTruncated": { "type": "boolean" },
+          "sharedPaths": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/SharedSnapshotPath" }
+          },
+          "sharedPathsPartial": {
+            "type": "boolean",
+            "description": "为真表示共享路径可能不全：列表超过 32，或工作区、编码改动、已跟踪差异、未跟踪文件有一边被截断。"
+          }
+        }
+      },
+      "SharedSnapshotPath": {
+        "type": "object",
+        "description": "当前调用者可见的工作区与编码任务改了同一路径。不含文件正文。",
+        "required": ["path", "workspaceId", "ownerId", "taskId", "createdBy", "source"],
+        "properties": {
+          "path": { "type": "string" },
+          "workspaceId": { "type": "string", "format": "uuid" },
+          "ownerId": { "type": "integer", "format": "int64" },
+          "taskId": { "type": "string", "format": "uuid" },
+          "createdBy": { "type": "integer", "format": "int64" },
+          "source": { "type": "string", "enum": ["tracked", "untracked"] }
         }
       },
       "WorkspaceTrackedEdit": {
