@@ -145,6 +145,18 @@ class MiddlewareMySqlValidationIT {
     }
 
     @Test
+    void v78RecordsServiceDependenciesWithoutImplyingAConnection() {
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '78' AND success = 1",
+                Integer.class));
+        assertEquals("datetime(6)", columnType("project_service_dependencies", "recorded_at"));
+        assertEquals("varchar(64)", columnType("project_service_dependencies", "service"));
+        assertEquals("varchar(20)", columnType("project_service_dependencies", "environment"));
+        List<String> uniques = uniqueIndexes("project_service_dependencies");
+        assertTrue(uniques.contains("uk_project_service_dependencies_edge"));
+    }
+
+    @Test
     void insertInstanceMapsDuplicateNameToResourceConflict() {
         LocalDateTime now = LocalDateTime.of(2099, 1, 1, 10, 0, 0);
         MiddlewareInstance first = store.insertInstance(PROJECT, MISC_SERVER, "pg-conflict", "postgres",

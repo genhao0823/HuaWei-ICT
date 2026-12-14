@@ -287,6 +287,122 @@
           }
         }
       }
+    },
+    "/api/projects/{projectId}/operations/dependencies": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "projectId",
+          "required": true,
+          "schema": { "type": "integer", "format": "int64" }
+        }
+      ],
+      "get": {
+        "operationId": "listProjectServiceDependencies",
+        "summary": "列出同一环境下的服务依赖哪一个已登记中间件",
+        "description": "只表示登记过的依赖。不表示连接已经测通，也不代替实例目录的剩余容量。",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/ServiceDependency" }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "身份无效" },
+          "403": { "description": "权限不足" },
+          "404": { "description": "项目不可见" }
+        }
+      },
+      "post": {
+        "operationId": "recordProjectServiceDependency",
+        "summary": "记下服务对同环境中间件实例的依赖",
+        "description": "服务必须已经是该环境的发布目标。实例所在节点必须分配在同一个环境。同一条边再记一次返回原记录。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/DependencyRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/ServiceDependency" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "环境或服务名不合法" },
+          "401": { "description": "身份无效" },
+          "403": { "description": "权限不足" },
+          "404": { "description": "服务还不是发布目标，或实例不属于本项目" },
+          "409": { "description": "实例节点不在这个环境" }
+        }
+      }
+    },
+    "/api/projects/{projectId}/operations/dependencies/{dependencyId}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "projectId",
+          "required": true,
+          "schema": { "type": "integer", "format": "int64" }
+        },
+        {
+          "in": "path",
+          "name": "dependencyId",
+          "required": true,
+          "schema": { "type": "integer", "format": "int64" }
+        }
+      ],
+      "delete": {
+        "operationId": "removeProjectServiceDependency",
+        "summary": "去掉一条已记下的服务依赖",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/ServiceDependency" }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "身份无效" },
+          "403": { "description": "权限不足" },
+          "404": { "description": "这条依赖不在本项目" }
+        }
+      }
     }
   },
   "components": {
@@ -586,6 +702,30 @@
           "releaseId",
           "rationale"
         ]
+      },
+      "DependencyRequest": {
+        "type": "object",
+        "required": ["environment", "service", "instanceId"],
+        "properties": {
+          "environment": { "type": "string", "enum": ["dev", "test", "prod"] },
+          "service": { "type": "string", "maxLength": 64 },
+          "instanceId": { "type": "integer", "format": "int64" }
+        }
+      },
+      "ServiceDependency": {
+        "type": "object",
+        "required": ["id", "environment", "service", "instanceId", "instanceName", "kind", "serverId", "instancePath", "recordedAt"],
+        "properties": {
+          "id": { "type": "integer", "format": "int64" },
+          "environment": { "type": "string" },
+          "service": { "type": "string" },
+          "instanceId": { "type": "integer", "format": "int64" },
+          "instanceName": { "type": "string" },
+          "kind": { "type": "string" },
+          "serverId": { "type": "integer", "format": "int64" },
+          "instancePath": { "type": "string" },
+          "recordedAt": { "type": "string", "format": "date-time", "description": "UTC" }
+        }
       },
       "MiddlewarePlacement": {
         "type": "object",

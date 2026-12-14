@@ -18,6 +18,8 @@ import org.springframework.web.bind.annotation.*;
 public class OperationsController {
     public record Request(@NotNull UUID requestId, @NotNull @Pattern(regexp="rollback|repair|confirm_cause") String action,
                           @NotNull UUID releaseId, @Positive Long buildNode, @NotBlank @Size(max=1200) String rationale) {}
+    public record DependencyRequest(@NotBlank @Pattern(regexp = "dev|test|prod") String environment,
+            @NotBlank @Size(max = 64) String service, @Positive long instanceId) {}
     private final OperationsService operations;
 
     @GetMapping("/topology")
@@ -40,5 +42,23 @@ public class OperationsController {
     public ApiResponse<OperationsService.Action> act(@PathVariable long projectId,@PathVariable long alertId,
                                                     @Valid @RequestBody Request body) {
         return ApiResponse.success(operations.act(projectId,alertId,body));
+    }
+
+    @GetMapping("/dependencies")
+    public ApiResponse<List<OperationsService.ServiceDependency>> dependencies(@PathVariable long projectId) {
+        return ApiResponse.success(operations.dependencies(projectId));
+    }
+
+    @PostMapping("/dependencies")
+    public ApiResponse<OperationsService.ServiceDependency> recordDependency(@PathVariable long projectId,
+            @Valid @RequestBody DependencyRequest body) {
+        return ApiResponse.success(operations.recordDependency(projectId, body.environment(), body.service(),
+                body.instanceId()));
+    }
+
+    @DeleteMapping("/dependencies/{dependencyId}")
+    public ApiResponse<OperationsService.ServiceDependency> removeDependency(@PathVariable long projectId,
+            @PathVariable long dependencyId) {
+        return ApiResponse.success(operations.removeDependency(projectId, dependencyId));
     }
 }

@@ -46,6 +46,8 @@ public class OperationsService {
             String outcome, String lastError, LocalDateTime finishedAt) {}
     public record Detail(Alert alert, List<Change> nearby, List<Change> healthyAtAlert, List<Action> actions,
             List<Recovery> recoveries, List<MiddlewarePlacement> middleware) {}
+    public record ServiceDependency(long id, String environment, String service, long instanceId, String instanceName,
+            String kind, long serverId, String instancePath, LocalDateTime recordedAt) {}
 
     private static final ObjectMapper JSON = new ObjectMapper();
     private final JdbcTemplate jdbc;
@@ -270,5 +272,71 @@ public class OperationsService {
             throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
         }
         return jdbc.queryForObject(ACTION+" AND h.id=?",new DataClassRowMapper<>(Action.class),project,actionId);
+    }
+
+    private static final String DEPENDENCY = """
+            SELECT d.id,d.environment,d.service,d.instance_id,i.name AS instance_name,i.kind,i.server_id,
+                   i.instance_path,d.recorded_at
+            FROM project_service_dependencies d
+            JOIN project_middleware_instances i ON i.id=d.instance_id AND i.project_id=d.project_id
+            """;
+
+    public List<ServiceDependency> dependencies(long project) {
+        access.requireRead(project);
+        return jdbc.query(DEPENDENCY + " WHERE d.project_id=? ORDER BY d.environment,d.service,i.kind,i.name",
+                new DataClassRowMapper<>(ServiceDependency.class), project);
+    }
+
+    @Transactional
+    public ServiceDependency recordDependency(long project, String environment, String service, long instanceId) {
+        access.requireDeveloper(project);
+        if (environment == null || !java.util.Set.of("dev", "test", "prod").contains(environment)
+                || service == null || service.isBlank() || service.length() > 64 || service.chars().anyMatch(c -> c < 0x20)) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+        }
+        Integer targets = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM release_targets WHERE project_id=? AND environment=? AND service=?
+                """, Integer.class, project, environment, service);
+        if (targets == null || targets == 0) {
+            throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+        }
+        String nodeEnvironment = jdbc.query("""
+                SELECT n.environment FROM project_middleware_instances i
+                JOIN servers s ON s.id=i.server_id AND s.deleted=0
+                JOIN project_nodes n ON n.server_id=i.server_id AND n.project_id=i.project_id
+                WHERE i.project_id=? AND i.id=?
+                """, (rs, row) -> rs.getString("environment"), project, instanceId).stream().findFirst()
+                .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+        // 一条依赖只留在同一个环境里。测试上的服务不能指向只分配给生产的库。
+        if (!environment.equals(nodeEnvironment)) {
+            throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
+        }
+        LocalDateTime recorded = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
+        try {
+            jdbc.update("""
+                    INSERT INTO project_service_dependencies
+                        (project_id,environment,service,instance_id,actor_id,recorded_at)
+                    VALUES (?,?,?,?,?,?)
+                    """, project, environment, service, instanceId, access.principal().id(), recorded);
+        } catch (DuplicateKeyException existing) {
+            // 同一条边再记一次，返回原来的记录。
+        }
+        return jdbc.queryForObject(DEPENDENCY + " WHERE d.project_id=? AND d.environment=? AND d.service=? AND d.instance_id=?",
+                new DataClassRowMapper<>(ServiceDependency.class), project, environment, service, instanceId);
+    }
+
+    @Transactional
+    public ServiceDependency removeDependency(long project, long dependencyId) {
+        access.requireDeveloper(project);
+        if (dependencyId < 1) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+        }
+        List<ServiceDependency> rows = jdbc.query(DEPENDENCY + " WHERE d.project_id=? AND d.id=?",
+                new DataClassRowMapper<>(ServiceDependency.class), project, dependencyId);
+        if (rows.isEmpty()) {
+            throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+        }
+        jdbc.update("DELETE FROM project_service_dependencies WHERE project_id=? AND id=?", project, dependencyId);
+        return rows.getFirst();
     }
 }
