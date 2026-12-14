@@ -16,6 +16,8 @@
 
 按项目、环境、服务串行分配发布代次，分别记录目标节点与上一健康发布。失败时恢复原活动版本，恢复结果无法证实时标记待核实。应用回滚通过常规发布路径执行，业务数据的修复另有独立的恢复记录。
 
+节点上传制品时，把该节点当时上报的 `arch` 记在制品上。人工上传和未上报保持空。发布和回滚在增加代次之前比较这份冻结值和目标节点当前报告：两边都有且不相等时返回 `architecture_mismatch`，不插入新发布，当前健康版本继续留在账本上。任一侧为空则放行，避免把历史制品或尚未报告能力的节点当成架构冲突。比较用节点上报的原文字符串，不做 `x86_64` 与 `amd64` 的别名。
+
 节点认领后失联时，applying 不能只靠节点回执离开，否则该服务的发布和回滚会被一直拒绝。中控每 30 秒扫描一次，把超过 `cloide.release.applying-timeout-minutes`（默认 30 分钟）仍是 applying 的发布转为 uncertain；之后节点的三种回执都能覆盖它。人工核实后可以取消作废，作废后该服务才能重新发布。被作废的发布收到迟到回执只记一条 `late_receipt` 事件，不改状态：节点执行器每轮先补报未确认回执，拒绝会让它停在补报上，不再领取任何新发布。
 
 ## 考虑过的备选方案
@@ -23,6 +25,8 @@
 为每个环境重建一次可以嵌入不同配置，但生产字节与测试样本会发生分歧。仅登记上传操作者和源码 SHA 会把人工替换文件误认为节点生成的同一制品。应用异常时恢复整库虽然能还原旧结构，却可能同时丢失后续订单。
 
 把 GitHub 比较接口里的补丁正文存进发布响应：一次差异可能超过中控愿意读入的大小，而且发布账本要回答的是“相对上一健康版动了哪些路径”，不是再保存一份源码。路径名单因此丢掉 `patch`。两个活动绑定都能对上仓库名时不猜其中一个，否则会把另一个仓库的路径安到这次发布上。
+
+发布时再去读源节点当前的 `arch` 会让节点后来换镜像改写所有旧制品。因此架构在登记时冻结。未上报的一侧不猜测成某一种架构，也不因此拒绝发布。
 
 ## 后果
 
@@ -37,6 +41,8 @@ V50 双机实测从 ARM64 节点收集 10,240 字节静态包，首次上传确�
 超时扫描、作废和迟到回执只有 H2 单测证据：在 `server/` 运行 `./mvnw test -Dtest=ReleaseServiceTests`，`voidingUncertainReleaseUnblocksServiceAndLateReceiptsOnlyLeaveEvents` 与 `staleApplyingSweepMarksUncertainWithoutLoginPrincipalAndNodeEvidenceStillWins` 两条用例。节点真实失联后作废、再补报回执的真机场景尚未单独演练。
 
 2026-12-14 23:20（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=ReleaseProvenanceTests,GitHubComparePathsTests,ProjectPermissionMatrixTests test`，13 项通过。发布对照会丢掉补丁正文和越界路径；没有上一健康版、提交相同、仓库未绑定或绑定不唯一时不调用 GitHub。超过 2 MiB 的比较响应标记 `diff_too_large` 并不再解析。按提交反查只返回本项目的发布，超过 32 条截断。同一次核对里 OpenAPI 20 份、决策笔记 30 篇、文档链接 211 篇通过。见[变化路径计划](../../../../docs/plans/20261214-发布的变化路径.md)。真实 GitHub 比较没有跑。
+
+2026-12-14 23:30（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=ReleaseServiceTests,ArtifactMergeGateTests,ProjectPermissionMatrixTests test`，16 项通过。amd64 制品发到 arm64 节点时返回 `architecture_mismatch`，发布表保持为空；同一架构可以发布。目标节点后来改成 arm64 后，回滚同样被拒绝，当前健康版本和代次不变。节点上传记下登记时的 amd64，之后能力报告改成 arm64 不会改写该制品。人工上传的 `sourceArch` 为空。见[架构预检计划](../../../../docs/plans/20261214-发布的架构预检.md)。同一次核对里 OpenAPI 20 份、决策笔记 30 篇、文档链接 213 篇通过。双机现场没有跑。MySQL 集成测试未跑，迁移只增加可空列。
 
 从仓库根执行，使用专用中控、节点、候选 JAR 与目标架构 Agent，运行机备齐 Python 验收依赖。两个逻辑环境可共用一台物理开发机，记录验收时的真实拓扑。
 

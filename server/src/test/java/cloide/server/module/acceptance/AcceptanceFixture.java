@@ -46,6 +46,7 @@ final class AcceptanceFixture {
                 script("V44__project_github_repositories.sql"),
                 script("V46__workspace_runtime.sql"),
                 script("V50__artifact_build_origin.sql"),
+                script("V68__artifact_source_architecture.sql"),
                 script("V51__repository_source_identity.sql"),
                 script("V52__project_runs_sweep_index.sql"),
                 script("V53__source_syncs.sql"),

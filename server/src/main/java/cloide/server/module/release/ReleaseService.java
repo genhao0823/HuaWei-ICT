@@ -4,6 +4,7 @@ import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
 import cloide.server.config.AppProperties;
 import cloide.server.module.project.service.ProjectAccess;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import jakarta.validation.constraints.*;
 import java.time.Clock;
 import java.time.LocalDateTime;
@@ -34,6 +35,9 @@ public class ReleaseService {
             @NotNull @Pattern(regexp="healthy|failed|uncertain") String status,
             @NotBlank @Size(max=2048) String evidence) { }
     public record Event(long seq, String status, String actorType, Long actorId, String detail, LocalDateTime createdAt) { }
+    /** 制品登记时的架构和目标节点当前架构不一致。reason 为 architecture_mismatch。 */
+    public record ArchitectureGate(String artifactArch, String targetArch, Long sourceNodeId, long targetServerId,
+            String reason) { }
 
     private static final String SELECT = """
             SELECT r.*, a.sha256, a.kind FROM project_releases r JOIN project_artifacts a
@@ -113,6 +117,7 @@ public class ReleaseService {
                 WHERE r.project_id=? AND r.environment='test' AND r.service=?
                 AND r.artifact_id=? AND r.status='healthy' AND a.source_node_id IS NOT NULL
                 """, project, service, artifactId) == 0) throw conflict();
+        requireCompatibleArchitecture(project, server, artifactId);
         String id = UUID.randomUUID().toString();
         jdbc.update("""
                 UPDATE release_targets SET generation=generation+1 WHERE project_id=? AND environment=? AND service=?
@@ -125,6 +130,35 @@ public class ReleaseService {
                 artifactId, previousId, rollbackOf, user, now());
         event(id, "queued", "user", user, null);
         return scoped(project, env, id);
+    }
+
+    /**
+     * 两边都有架构且不相等时拒绝，并且不增加代次。任一侧未上报则放行，避免历史制品和未报告能力的节点被误拦。
+     * 比较的是制品登记时冻结的 arch，不是源节点现在的报告。
+     */
+    private void requireCompatibleArchitecture(long project, long server, String artifactId) {
+        record Origin(Long node, String arch) { }
+        var rows = jdbc.query("""
+                SELECT source_node_id, source_arch FROM project_artifacts WHERE project_id=? AND id=?
+                """, (rs, row) -> new Origin(rs.getObject(1, Long.class), rs.getString(2)), project, artifactId);
+        if (rows.isEmpty()) return;
+        String sourceArch = rows.getFirst().arch();
+        if (sourceArch == null || sourceArch.isBlank()) return;
+        String targetArch = currentArch(server);
+        if (targetArch == null || sourceArch.equals(targetArch)) return;
+        throw new BusinessException(ErrorCode.RESOURCE_CONFLICT,
+                new ArchitectureGate(sourceArch, targetArch, rows.getFirst().node(), server, "architecture_mismatch"));
+    }
+
+    private String currentArch(long server) {
+        var rows = jdbc.query("SELECT details_json FROM node_job_capabilities WHERE server_id=?",
+                (rs, row) -> rs.getString(1), server);
+        if (rows.isEmpty() || rows.getFirst() == null || rows.getFirst().isBlank()) return null;
+        try {
+            return ArtifactService.architectureLabel(rows.getFirst());
+        } catch (JsonProcessingException e) {
+            throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
+        }
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)

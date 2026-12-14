@@ -295,7 +295,7 @@
             "description": "指定范围内未找到资源"
           },
           "409": {
-            "description": "状态冲突、数据损坏、幂等冲突或未满足提升条件"
+            "description": "状态冲突、数据损坏、幂等冲突或未满足提升条件。制品登记架构与目标节点当前架构都不为空且不相等时，data 含 artifactArch、targetArch、sourceNodeId、targetServerId 和 reason=architecture_mismatch，并且不新增发布"
           }
         }
       },
@@ -437,7 +437,7 @@
             "description": "指定范围内未找到资源"
           },
           "409": {
-            "description": "状态冲突、数据损坏、幂等冲突或未满足提升条件"
+            "description": "状态冲突、数据损坏、幂等冲突或未满足提升条件。上一健康制品的登记架构与该节点当前架构都不为空且不相等时，data 含 artifactArch、targetArch、sourceNodeId、targetServerId 和 reason=architecture_mismatch，当前健康版本保持不变"
           }
         }
       }
@@ -1056,6 +1056,12 @@
             "format": "int64",
             "nullable": true,
             "description": "已认证、实际产生制品的构建节点；人工上传为 null。"
+          },
+          "sourceArch": {
+            "type": "string",
+            "nullable": true,
+            "maxLength": 64,
+            "description": "源节点登记制品时上报的架构，如 amd64、arm64。人工上传和未上报时为 null。之后节点换架构不会改写此值。"
           },
           "uploadedBy": {
             "type": "integer",
