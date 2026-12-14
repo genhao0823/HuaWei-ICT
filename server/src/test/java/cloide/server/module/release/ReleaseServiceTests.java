@@ -542,6 +542,42 @@ class ReleaseServiceTests {
         assertEquals(3, rolled.generation());
     }
 
+    @Test void productionPromotionStaysOnTheTestedLink() throws Exception {
+        var jar = upload("java-jar", "jar-v1");
+        jdbc.update("UPDATE project_artifacts SET source_node_id=11 WHERE id=?", jar.id());
+        var consumer = commit(() -> releases.deploy(1, "test", new ReleaseService.Deploy(UUID.randomUUID(),
+                UUID.fromString(jar.id()), 11L, "orders", null, null, "consumer")));
+        commit(() -> releases.claim(11, null, null, null));
+        report(11, consumer, "healthy");
+
+        var blocked = assertThrows(BusinessException.class, () -> commit(() -> releases.deploy(1, "prod",
+                request(jar, 12))));
+        assertEquals(ErrorCode.RESOURCE_CONFLICT, blocked.getErrorCode());
+        assertEquals(new ReleaseService.PromotionGate("orders", "http", "test_link_missing"), blocked.getData());
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM project_releases WHERE environment='prod'", Integer.class));
+
+        var promoted = commit(() -> releases.deploy(1, "prod", new ReleaseService.Deploy(UUID.randomUUID(),
+                UUID.fromString(jar.id()), 12L, "orders", null, null, "consumer")));
+        assertEquals("consumer", promoted.delivery());
+        assertEquals(jar.id(), promoted.artifactId());
+        commit(() -> releases.claim(12, null, null, null));
+        report(12, promoted, "healthy");
+
+        var site = upload("java-jar", "jar-site");
+        jdbc.update("UPDATE project_artifacts SET source_node_id=11 WHERE id=?", site.id());
+        var http = commit(() -> releases.deploy(1, "test", request(site, 11)));
+        commit(() -> releases.claim(11, null, null, null));
+        report(11, http, "healthy");
+        var siteBlocked = assertThrows(BusinessException.class, () -> commit(() -> releases.deploy(1, "prod",
+                new ReleaseService.Deploy(UUID.randomUUID(), UUID.fromString(site.id()), 12L, "orders", null, null,
+                        "consumer"))));
+        assertEquals(new ReleaseService.PromotionGate("orders", "consumer", "test_link_missing"), siteBlocked.getData());
+        var siteProd = commit(() -> releases.deploy(1, "prod", request(site, 12)));
+        assertEquals("http", siteProd.delivery());
+        assertEquals(site.id(), siteProd.artifactId());
+    }
+
     @Test void httpAndConsumerEachKeepTheNewestHealthyRelease() throws Exception {
         var site = upload("java-jar", "site-jar");
         var http = commit(() -> releases.deploy(1, "test", request(site, 11)));

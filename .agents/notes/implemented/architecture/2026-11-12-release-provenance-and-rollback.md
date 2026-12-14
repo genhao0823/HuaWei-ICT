@@ -4,7 +4,7 @@
 
 ## 先说结论
 
-测试和生产使用同一份带摘要的制品。生产部署要求制品来自已登记的构建节点，并已在该服务的测试环境健康发布。回滚以新的发布代次切回上一健康版本，生产请求和已发生的业务事务保留各自记录。HTTP 站点和后台消费者使用各自的链接：消费者发布失败时，站点活动链接留在原地。读节点活动版本时，两条链接各保留自己代次最大的健康发布，后完成的消费者不会把站点版本从这份名单里拿掉。发布溯源、路径对照和按提交反查也写明冻结的投递方式，同一提交的两条链接不再看起来是同一次部署。
+测试和生产使用同一份带摘要的制品。生产部署要求制品来自已登记的构建节点，并已在该服务的同一条链接上健康发布。测试里只健康了消费者，不能把这次制品提升成站点生产。回滚以新的发布代次切回上一健康版本，生产请求和已发生的业务事务保留各自记录。HTTP 站点和后台消费者使用各自的链接：消费者发布失败时，站点活动链接留在原地。读节点活动版本时，两条链接各保留自己代次最大的健康发布，后完成的消费者不会把站点版本从这份名单里拿掉。发布溯源、路径对照和按提交反查也写明冻结的投递方式，同一提交的两条链接不再看起来是同一次部署。
 
 ## 问题
 
@@ -23,6 +23,8 @@
 库结构只按发布上的声明排序：none、expand、contract。没有健康的 expand 时拒绝 contract。最近一次健康的结构声明是 expand 时，兼容窗口开着，回滚应用仍然允许。这份声明变成健康的 contract 之后，窗口关上，回滚被拒绝，当前健康版本留下。失败的 contract 不算关上窗口。回滚行自己的声明是 none，不把已收缩的结构改回去。中控不执行这些 SQL，也不记录备份字节。
 
 环境配置按项目、环境、服务发版本。发布若指明版本，就冻结这个 ID；缺省保持空，不自动改成当时的最新版本。之后再发新版本，不改写已经记下的发布。回滚沿用被恢复的那次发布的配置版本。测试配置不能拿去发生产。条目里的名字或值一旦像密钥，整次发布拒绝，表里不留那次内容。密钥引用只存名字。正在执行的目标节点才能读到这份冻结配置。
+
+生产提升只认同一条链接上的健康测试发布。测试里的消费者不能代替站点，站点也不能代替消费者。不满足时在增加代次之前返回 `test_link_missing`。链接对上了但制品没有构建节点来源时，仍返回原来的空冲突。回滚不走这条检查，`previousHealthyId` 也不按链接重算。
 
 一次发布在创建时冻结投递方式，缺省是 `http`。`http` 切换站点活动链接。`consumer` 只接受 `java-jar`；静态包在增加代次之前返回 `consumer_requires_jar`。执行器只在本机配置与这次发布同为 `consumer` 时切换 `consumer` 链接和消费者单元，不移动 `active`。两边不一致时，在下载制品和切换之前失败。回滚沿用当前健康发布的投递方式，把上一健康制品装回同一条链接。未声明的旧发布保持 `http`，不会改去动消费者链接。
 
@@ -48,6 +50,8 @@
 
 把 `runtime.env` 放进版本目录，静态站点的网站根就会把这份文件发出去。因此配置留在状态目录。每代去改已经装好的单元文件，会让安装方准备的端口和探针路径被执行器重写。一个发布账户只跑这一个服务，所以只更新该用户服务管理器的环境。
 
+测试环境任意一条链接健康就允许提升到生产的另一条链接。消费者探针通过就会把从未在站点上健康过的制品送进生产站点。因此提升必须对上同一条链接。人工上传没有构建节点来源时仍返回原来的空 409，不和链接缺失混成同一个原因。
+
 让消费者和 HTTP 共用 `active`。一次消费者探针失败就会把正在服务的站点切走。因此消费者使用 `consumer` 链接。把投递方式留到认领时再读最新配置，排队中的发布会被后来的修改改道。因此在创建时冻结。缺省若是 `consumer`，旧的站点发布会去动消费者链接。因此缺省是 `http`。
 
 溯源、路径对照和按提交反查若继续不写投递方式，同一提交的站点和消费者会看起来是同一次部署。因此这三次读取都带上 `delivery`。路径对照同时写明上一健康发布的链接；上一笔缺失时不编造。回滚仍用创建时记下的上一健康制品，不按链接重算 `previousHealthyId`。
@@ -58,7 +62,7 @@
 
 超时扫描让卡住的发布可见、可处理，代价是慢发布会被转成待核实，需要人工看一眼；部署确实很慢的环境应调大时限。作废只改中控记录，不回滚节点上已经切换的版本，实际状态以人工核实为准。配置版本在中控冻结。执行器把非密钥项和密钥引用名写到版本目录外的 `runtime-config.json`、`runtime.env`，并按代次留在 `process-configs`。Java 重启前交给该发布账户的 systemd 用户管理器；引用名不是密钥值。像密钥的名字或值在写文件前拒绝。静态站点不调用 systemctl。一个发布账户只跑这一个服务，所以用 `set-environment`，不改已经装好的单元文件。真实环境上两个环境跑同一制品仍未核对。
 
-消费者和站点的链接已经分开。中控不探测消费者进程，健康与否仍以节点回执为准。活动版本名单可以同时看到两条链接上仍在服务的版本。真实节点上的消费者交接、不停机切换和多节点切流仍未做，名单也还没有和真实进程对照。
+消费者和站点的链接已经分开。生产提升也不能跨链接。中控不探测消费者进程，健康与否仍以节点回执为准。活动版本名单可以同时看到两条链接上仍在服务的版本。真实节点上的消费者交接、不停机切换和多节点切流仍未做，名单也还没有和真实进程对照。
 
 ## 验证
 
@@ -86,6 +90,8 @@ V50 双机实测从 ARM64 节点收集 10,240 字节静态包，首次上传确�
 
 2026-12-15 03:32（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=ReleaseProvenanceTests,GitHubComparePathsTests,ProjectPermissionMatrixTests test`，14 项通过（溯源 8、路径比较 2、权限矩阵 4）。同一提交的站点和消费者都出现在反查里。路径对照写明这次发布和上一健康发布各自的链接；没有上一笔时不编造链接。见[发布落点按投递方式标明](../../../../docs/plans/20261215-发布落点按投递方式标明.md)。同一次核对里 OpenAPI 20 份通过，决策笔记 31 篇通过，文档链接 268 篇通过。03:33 全量 1226 项，0 失败；`SourceSyncTests` 22 项仍因本机 Git 配置 `gpg.format=ssh` 被 JGit 拒绝，与这次标明无关，其余没有失败。没有新的迁移。真实 GitHub 比较没有跑。
 
+2026-12-15 03:50（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=ReleaseServiceTests#productionPromotionStaysOnTheTestedLink,ReleaseServiceTests#receiptAndPromotionKeepSameObjectAndUndoCreatesNewGeneration,ReleaseServiceTests#consumerDeliveryStaysOnItsOwnSwitchAndStaticPackagesDoNotQueue test`，3 项通过。03:51 的全量 `sh ./mvnw -B -ntp test` 跑了 1231 项；`SourceSyncTests` 22 项仍因本机 Git 配置 `gpg.format=ssh` 被 JGit 拒绝，与提升改动无关，其余没有失败。`ReleaseServiceTests` 15 项通过。覆盖只在消费者上健康的制品不能提升为站点生产，只在站点上健康的制品不能提升为消费者生产，以及人工上传仍是空的 409。不满足时不增加生产代次。没有新增迁移。同日 OpenAPI 20 份、决策笔记 31 篇、文档链接 274 篇通过。真实双环境提升没有做。见[生产提升留在同一条链接](../../../../docs/plans/20261215-生产提升留在同一条链接.md)。
+
 从仓库根执行，使用专用中控、节点、候选 JAR 与目标架构 Agent，运行机备齐 Python 验收依赖。两个逻辑环境可共用一台物理开发机，记录验收时的真实拓扑。
 
 ```sh
@@ -94,4 +100,4 @@ python scripts/api-test/run-project-jobs-e2e.py --central CENTRAL_ALIAS --worker
 
 ## 适用范围
 
-`server/src/main/java/cloide/server/module/release/`、`server/src/main/resources/db/migration/V84__release_delivery.sql`、`GitHubApp.changedPaths`、`deploy/agent/publish-build.py`、`deploy/release/` 和[节点构建制品协议](../../../../docs/protocol/node-jobs-v1.md)。
+`server/src/main/java/cloide/server/module/release/`、`server/src/main/resources/db/migration/V84__release_delivery.sql`、`GitHubApp.changedPaths`、`deploy/agent/publish-build.py`、`deploy/release/`、[生产提升留在同一条链接](../../../../docs/plans/20261215-生产提升留在同一条链接.md)和[节点构建制品协议](../../../../docs/protocol/node-jobs-v1.md)。
