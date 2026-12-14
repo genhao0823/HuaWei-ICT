@@ -10,6 +10,9 @@ import cloide.server.config.AppProperties;
 import cloide.server.module.alert.service.AlertTriggeredEvent;
 import cloide.server.module.alert.vo.AlertRecordVo;
 import cloide.server.module.coding.CodingService;
+import cloide.server.module.metrics.service.MetricsService;
+import cloide.server.module.metrics.vo.DiskSampleVo;
+import cloide.server.module.metrics.vo.ServerResourcesSnapshotVo;
 import cloide.server.module.project.service.ProjectAccess;
 import cloide.server.module.repository.SourceBaselineService;
 import cloide.server.module.repository.SourceSyncStore;
@@ -17,7 +20,12 @@ import cloide.server.module.release.ArtifactService;
 import cloide.server.module.release.ReleaseService;
 import cloide.server.security.AuthenticatedUser;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import java.time.Clock;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.Optional;
 import java.util.List;
 import java.util.UUID;
 import javax.sql.DataSource;
@@ -26,6 +34,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.*;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.embedded.*;
@@ -73,18 +82,23 @@ class OperationsTests {
         @Bean DataSourceTransactionManager tx(DataSource db) { return new DataSourceTransactionManager(db); }
         @Bean ObjectMapper json() { return new ObjectMapper(); }
         @Bean ArtifactService artifacts() { return org.mockito.Mockito.mock(ArtifactService.class); }
+        @Bean MetricsService metrics() { return org.mockito.Mockito.mock(MetricsService.class); }
     }
 
     @Autowired JdbcTemplate jdbc;
     @Autowired OperationsController controller;
     @Autowired OperationsService operations;
+    @Autowired MetricsService metrics;
     @Autowired ApplicationEventPublisher publisher;
     MockMvc mvc;
     String current, old, later;
     static final String OPS="/api/projects/10/operations";
 
     @BeforeEach void setup() {
-        mvc=MockMvcBuilders.standaloneSetup(controller).setControllerAdvice(new GlobalExceptionHandler(60L)).build();
+        var json = new ObjectMapper().registerModule(new JavaTimeModule());
+        json.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+        mvc=MockMvcBuilders.standaloneSetup(controller).setControllerAdvice(new GlobalExceptionHandler(60L))
+                .setMessageConverters(new MappingJackson2HttpMessageConverter(json)).build();
         jdbc.update("INSERT INTO projects(id,name) VALUES(10,'A'),(20,'B')");
         jdbc.update("INSERT INTO users VALUES(1,'admin','approved'),(2,'user','approved'),(3,'user','approved'),(4,'user','approved')");
         jdbc.update("INSERT INTO project_members VALUES(10,2,'owner'),(10,3,'developer'),(20,4,'owner')");
@@ -110,6 +124,8 @@ class OperationsTests {
                         CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6))
                 """, UUID.randomUUID().toString(), UUID.randomUUID().toString());
         login(2);
+        org.mockito.Mockito.when(metrics.latestResources(org.mockito.ArgumentMatchers.any()))
+                .thenReturn(Optional.empty());
     }
 
     @AfterEach void logout() { SecurityContextHolder.clearContext(); }
@@ -180,6 +196,8 @@ class OperationsTests {
         mvc.perform(get(OPS + "/topology")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data[1].desiredRelease").value(later))
                 .andExpect(jsonPath("$.data[1].role").value("release"))
+                .andExpect(jsonPath("$.data[1].directoryFreeBytes").value(nullValue()))
+                .andExpect(jsonPath("$.data[3].directoryFreeBytes").value(nullValue()))
                 .andExpect(jsonPath("$.data.length()").value(6))
                 .andExpect(jsonPath("$.data[2].service").value("redis-persistent"))
                 .andExpect(jsonPath("$.data[2].environment").value("dev"))
@@ -197,11 +215,50 @@ class OperationsTests {
                 .andExpect(jsonPath("$.data.middleware[0].kind").value("postgres"))
                 .andExpect(jsonPath("$.data.middleware[0].name").value("orders-pg"))
                 .andExpect(jsonPath("$.data.middleware[0].productImage").value("postgres:18.6-alpine3.23"))
+                .andExpect(jsonPath("$.data.middleware[0].directoryFreeBytes").value(nullValue()))
                 .andExpect(jsonPath("$.data.middleware[1].kind").value("rabbitmq"))
                 .andExpect(jsonPath("$.data.middleware[1].productImage").value(nullValue()))
                 .andExpect(jsonPath("$.data.middleware[2].kind").value("redis-cache"));
         login(4);
         mvc.perform(get(OPS + "/topology")).andExpect(status().isNotFound());
+    }
+
+    @Test void directoryFreeBytesUsesTheLongestMountThatContainsTheInstance() throws Exception {
+        jdbc.update("""
+                INSERT INTO project_middleware_instances
+                  (project_id,server_id,name,kind,instance_path,created_by,created_at)
+                VALUES (10,11,'orders-pg','postgres','/srv/cloide/orders-pg',2,CURRENT_TIMESTAMP(6)),
+                       (10,11,'other','redis-cache','/srv/other',2,CURRENT_TIMESTAMP(6)),
+                       (10,11,'scratch','redis-persistent','/var/lib/redis',2,CURRENT_TIMESTAMP(6))
+                """);
+        var sampled = OffsetDateTime.of(2026, 12, 15, 1, 40, 0, 0, ZoneOffset.UTC);
+        org.mockito.Mockito.when(metrics.latestResources(11L)).thenReturn(Optional.of(new ServerResourcesSnapshotVo(
+                11L, sampled, List.of(
+                        new DiskSampleVo("/", "root", 100L, 1L),
+                        new DiskSampleVo("/srv/", "srv", 100L, 20L),
+                        new DiskSampleVo("/srv2", "srv2", 100L, 99L),
+                        new DiskSampleVo("/srv/cloide", "data", 100L, 7L)),
+                List.of())));
+        mvc.perform(get(OPS + "/topology")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[1].directoryFreeBytes").value(nullValue()))
+                .andExpect(jsonPath("$.data[2].instancePath").value("/srv/cloide/orders-pg"))
+                .andExpect(jsonPath("$.data[2].directoryFreeBytes").value(7))
+                .andExpect(jsonPath("$.data[2].directorySampledAt").value("2026-12-15T01:40:00"))
+                .andExpect(jsonPath("$.data[3].instancePath").value("/srv/other"))
+                .andExpect(jsonPath("$.data[3].directoryFreeBytes").value(20))
+                .andExpect(jsonPath("$.data[4].instancePath").value("/var/lib/redis"))
+                .andExpect(jsonPath("$.data[4].directoryFreeBytes").value(1));
+        jdbc.update("""
+                INSERT INTO alert_records VALUES(54,11,'disk','warning','unread',91,85,'2026-11-12 10:05:00',NULL)
+                """);
+        var disk = new AlertRecordVo();
+        disk.setId(54L);
+        publisher.publishEvent(new AlertTriggeredEvent(11L, disk));
+        mvc.perform(get(OPS + "/alerts/54"))
+                .andExpect(jsonPath("$.data.middleware[0].directoryFreeBytes").value(7))
+                .andExpect(jsonPath("$.data.middleware[1].directoryFreeBytes").value(20))
+                .andExpect(jsonPath("$.data.middleware[2].directoryFreeBytes").value(1));
+        mvc.perform(get(OPS + "/alerts/51")).andExpect(jsonPath("$.data.middleware.length()").value(0));
     }
 
     private void backup(long instanceId, String evidence) {
