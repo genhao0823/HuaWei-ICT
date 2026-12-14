@@ -560,7 +560,8 @@ class OperationsTests {
                 .andExpect(status().isConflict());
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM project_coding_tasks", Integer.class)).isOne();
         assertThat(jdbc.queryForObject("SELECT base_sha FROM project_coding_tasks", String.class)).isEqualTo("2".repeat(40));
-        assertThat(jdbc.queryForObject("SELECT prompt FROM project_coding_tasks", String.class)).contains("没有调用模型");
+        assertThat(jdbc.queryForObject("SELECT prompt FROM project_coding_tasks", String.class))
+                .contains("没有调用模型").contains("投递方式 http").contains(current);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM project_alert_actions", Integer.class)).isOne();
         login(5);
         mvc.perform(post(OPS + "/alerts/51/diagnoses").contentType("application/json")
@@ -868,6 +869,27 @@ class OperationsTests {
                 .andExpect(jsonPath("$.data.status").value("rejected"));
         action(UUID.randomUUID().toString(), "repair", current, 12L).andExpect(status().isOk());
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM project_coding_tasks", Integer.class)).isEqualTo(2);
+    }
+
+    @Test void repairPromptNamesTheFrozenDelivery() throws Exception {
+        jdbc.update("UPDATE project_releases SET delivery='consumer' WHERE id=?", current);
+        login(3);
+        String consumerRequest = UUID.randomUUID().toString();
+        action(consumerRequest, "repair", current, 12L).andExpect(status().isOk());
+        assertThat(promptFor(consumerRequest)).contains("投递方式 consumer").contains(current)
+                .doesNotContain("投递方式 http");
+        jdbc.update("UPDATE project_releases SET delivery='' WHERE id=?", current);
+        String blankRequest = UUID.randomUUID().toString();
+        action(blankRequest, "repair", current, 12L).andExpect(status().isOk());
+        assertThat(promptFor(blankRequest)).contains("投递方式 http").doesNotContain("投递方式 consumer");
+    }
+
+    private String promptFor(String requestId) {
+        return jdbc.queryForObject("""
+                SELECT t.prompt FROM project_coding_tasks t
+                JOIN project_alert_actions a ON a.result_id=t.task_id
+                WHERE a.request_id=?
+                """, String.class, requestId);
     }
 
     @Test void idempotentRepairUsesVerifiedReleaseCommitAndRequiresDevelopmentNode() throws Exception {
