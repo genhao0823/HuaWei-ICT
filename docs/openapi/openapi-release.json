@@ -1023,10 +1023,10 @@
       ],
       "get": {
         "operationId": "listNodeActiveVersions",
-        "summary": "按当前分配的节点列出该服务仍在服务的健康版本",
+        "summary": "按当前分配的节点列出该服务两条链接仍在服务的健康版本",
         "responses": {
           "200": {
-            "description": "成功。没有健康发布或候选时对应字段为空。名单不含探针正文。超过 32 个节点时截断。",
+            "description": "成功。active 字段是 http 链接上代次最大的健康发布，consumer 字段是 consumer 链接上代次最大的健康发布。一条链接的新健康代次不抹掉另一条。没有健康发布或候选时对应字段为空。名单不含探针正文。超过 32 个节点时截断。",
             "content": {
               "application/json": {
                 "schema": {
@@ -1843,13 +1843,19 @@
         "properties": {
           "serverId": { "type": "integer", "format": "int64" },
           "service": { "type": "string" },
-          "activeReleaseId": { "type": "string", "format": "uuid", "nullable": true, "description": "该节点此服务代次最大的健康发布；没有则为空" },
+          "activeReleaseId": { "type": "string", "format": "uuid", "nullable": true, "description": "http 链接上代次最大的健康发布；没有则为空。旧发布的投递方式是 http" },
           "activeGeneration": { "type": "integer", "format": "int64", "nullable": true },
           "activeArtifactId": { "type": "string", "format": "uuid", "nullable": true },
           "activeSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$", "nullable": true },
           "activeAction": { "type": "string", "enum": ["deploy", "rollback"], "nullable": true },
-          "inflightReleaseId": { "type": "string", "format": "uuid", "nullable": true, "description": "queued、applying 或 uncertain 的候选；没有则为空" },
-          "inflightStatus": { "type": "string", "enum": ["queued", "applying", "uncertain"], "nullable": true }
+          "inflightReleaseId": { "type": "string", "format": "uuid", "nullable": true, "description": "该服务唯一的 queued、applying 或 uncertain 候选；没有则为空" },
+          "inflightStatus": { "type": "string", "enum": ["queued", "applying", "uncertain"], "nullable": true },
+          "inflightDelivery": { "type": "string", "enum": ["http", "consumer"], "nullable": true, "description": "候选要切换的链接；没有候选时为空" },
+          "consumerReleaseId": { "type": "string", "format": "uuid", "nullable": true, "description": "consumer 链接上代次最大的健康发布；没有则为空" },
+          "consumerGeneration": { "type": "integer", "format": "int64", "nullable": true },
+          "consumerArtifactId": { "type": "string", "format": "uuid", "nullable": true },
+          "consumerSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$", "nullable": true },
+          "consumerAction": { "type": "string", "enum": ["deploy", "rollback"], "nullable": true }
         }
       },
       "NodeVersions": {
