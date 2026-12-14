@@ -295,7 +295,7 @@
             "description": "指定范围内未找到资源"
           },
           "409": {
-            "description": "状态冲突、数据损坏、幂等冲突或未满足提升条件。制品登记架构与目标节点当前架构都不为空且不相等时，data 含 artifactArch、targetArch、sourceNodeId、targetServerId 和 reason=architecture_mismatch，并且不新增发布。服务处于暂停时，data 为 ReleaseHold 且 paused 为 true，同样不新增发布"
+            "description": "状态冲突、数据损坏、幂等冲突或未满足提升条件。制品登记架构与目标节点当前架构都不为空且不相等时，data 含 artifactArch、targetArch、sourceNodeId、targetServerId 和 reason=architecture_mismatch，并且不新增发布。服务处于暂停时，data 为 ReleaseHold 且 paused 为 true，同样不新增发布。migration 为 contract 但还没有健康的 expand 时，data 为 MigrationGate 且 reason=contract_without_expand，不新增发布"
           }
         }
       },
@@ -437,7 +437,7 @@
             "description": "指定范围内未找到资源"
           },
           "409": {
-            "description": "状态冲突、数据损坏、幂等冲突或未满足提升条件。上一健康制品的登记架构与该节点当前架构都不为空且不相等时，data 含 artifactArch、targetArch、sourceNodeId、targetServerId 和 reason=architecture_mismatch，当前健康版本保持不变。服务处于暂停时，data 为 ReleaseHold 且 paused 为 true，当前健康版本同样保持不变"
+            "description": "状态冲突、数据损坏、幂等冲突或未满足提升条件。上一健康制品的登记架构与该节点当前架构都不为空且不相等时，data 含 artifactArch、targetArch、sourceNodeId、targetServerId 和 reason=architecture_mismatch，当前健康版本保持不变。服务处于暂停时，data 为 ReleaseHold 且 paused 为 true，当前健康版本同样保持不变。最近一次健康的结构声明已是 contract 时，data 为 MigrationGate 且 reason=schema_contracted，当前健康版本保持不变"
           }
         }
       }
@@ -1131,6 +1131,54 @@
           "404": { "description": "指定范围内未找到资源" }
         }
       }
+    },
+    "/api/projects/{projectId}/environments/{environment}/schema-window": {
+      "parameters": [
+        {
+          "name": "projectId",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "integer", "format": "int64" }
+        },
+        {
+          "name": "environment",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "string", "enum": ["dev", "test", "prod"] }
+        },
+        {
+          "name": "service",
+          "in": "query",
+          "required": true,
+          "schema": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$" }
+        }
+      ],
+      "get": {
+        "operationId": "readSchemaWindow",
+        "summary": "读取该环境该服务的库结构兼容窗口",
+        "responses": {
+          "200": {
+            "description": "成功。没有健康的 expand 或 contract 时 phase 为 none、open 为 false。open 只在最近一次健康声明是 expand 时为 true。响应不含迁移 SQL 或备份大小。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/SchemaWindow" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "环境或服务名不正确" },
+          "401": { "description": "身份认证失败" },
+          "403": { "description": "无权读取该项目" },
+          "404": { "description": "指定范围内未找到资源" }
+        }
+      }
     }
   },
   "components": {
@@ -1312,6 +1360,11 @@
             "type": "string",
             "description": "UTC DATETIME，精确至微秒",
             "nullable": true
+          },
+          "migrationPhase": {
+            "type": "string",
+            "enum": ["none", "expand", "contract"],
+            "description": "这次发布声明的库结构步骤。回滚记为 none，不表示把已收缩的结构改回去"
           }
         },
         "required": [
@@ -1332,7 +1385,8 @@
           "requestedBy",
           "createdAt",
           "claimedAt",
-          "reportedAt"
+          "reportedAt",
+          "migrationPhase"
         ]
       },
       "ReleaseEvent": {
@@ -1404,6 +1458,11 @@
           "service": {
             "type": "string",
             "pattern": "^[a-z][a-z0-9-]{0,62}$"
+          },
+          "migration": {
+            "type": "string",
+            "enum": ["none", "expand", "contract"],
+            "description": "缺省为 none。expand 只表示向后兼容的扩展，contract 只在已有健康 expand 且尚未被更新的 contract 盖住时接受。中控不执行迁移 SQL"
           }
         },
         "required": [
@@ -1669,6 +1728,28 @@
         "properties": {
           "service": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$" },
           "paused": { "type": "boolean" }
+        }
+      },
+      "SchemaWindow": {
+        "type": "object",
+        "required": ["environment", "service", "open", "phase"],
+        "properties": {
+          "environment": { "type": "string", "enum": ["dev", "test", "prod"] },
+          "service": { "type": "string" },
+          "open": { "type": "boolean", "description": "为 true 时旧应用仍可回滚到扩展前的制品；contract 健康后变为 false" },
+          "phase": { "type": "string", "enum": ["none", "expand", "contract"] },
+          "releaseId": { "type": "string", "format": "uuid", "nullable": true, "description": "最近一次健康的 expand 或 contract；没有则为空" },
+          "generation": { "type": "integer", "format": "int64", "nullable": true }
+        }
+      },
+      "MigrationGate": {
+        "type": "object",
+        "required": ["environment", "service", "migration", "reason"],
+        "properties": {
+          "environment": { "type": "string", "enum": ["dev", "test", "prod"] },
+          "service": { "type": "string" },
+          "migration": { "type": "string", "enum": ["none", "expand", "contract"] },
+          "reason": { "type": "string", "enum": ["contract_without_expand", "schema_contracted"] }
         }
       }
     }

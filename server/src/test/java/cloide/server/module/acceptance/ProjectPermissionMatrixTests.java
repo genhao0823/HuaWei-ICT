@@ -117,6 +117,7 @@ class ProjectPermissionMatrixTests {
         reads.put("release.list", p -> releases.list(p, "prod"));
         reads.put("release.nodeVersions", p -> releases.nodeVersions(p, "prod", "orders"));
         reads.put("release.hold", p -> releases.hold(p, "prod", "orders"));
+        reads.put("release.schemaWindow", p -> releases.schemaWindow(p, "prod", "orders"));
         reads.put("release.provenance", p -> provenance.read(p, fx.prodReleaseId));
         reads.put("pull.list", p -> repositories.pulls(p, REMOTE));
         reads.put("coding.events", p -> coding.events(p, UUID.fromString(fx.taskId), 0));

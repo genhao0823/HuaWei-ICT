@@ -53,7 +53,8 @@ class ReleaseServiceTests {
                 new ClassPathResource("db/migration/V50__artifact_build_origin.sql"),
                 new ClassPathResource("db/migration/V58__merge_build_runs.sql"),
                 new ClassPathResource("db/migration/V68__artifact_source_architecture.sql"),
-                new ClassPathResource("db/migration/V69__release_holds.sql")).execute(source);
+                new ClassPathResource("db/migration/V69__release_holds.sql"),
+                new ClassPathResource("db/migration/V70__release_migration_phase.sql")).execute(source);
         jdbc = new JdbcTemplate(source);
         jdbc.execute("CREATE TABLE servers(id BIGINT,deleted INTEGER)");
         jdbc.execute("CREATE TABLE project_nodes(project_id BIGINT,server_id BIGINT, environment VARCHAR)");
@@ -371,6 +372,64 @@ class ReleaseServiceTests {
                 () -> releases.setPaused(1, "test", "Orders", true)).getErrorCode());
         assertEquals(ErrorCode.INVALID_REQUEST_PARAMETER, assertThrows(BusinessException.class,
                 () -> releases.hold(1, "stage", "orders")).getErrorCode());
+    }
+
+    @Test void contractWaitsForAnExpandAndAClosedWindowRejectsRollback() throws Exception {
+        var first = upload("schema-v1");
+        var second = upload("schema-v2");
+        assertEquals(new ReleaseService.SchemaWindow("test", "orders", false, "none", null, null),
+                releases.schemaWindow(1, "test", "orders"));
+        var blocked = assertThrows(BusinessException.class, () -> commit(() -> releases.deploy(1, "test",
+                request(first, 11, "contract"))));
+        assertEquals(new ReleaseService.MigrationGate("test", "orders", "contract", "contract_without_expand"),
+                blocked.getData());
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM project_releases", Integer.class));
+
+        var expanded = commit(() -> releases.deploy(1, "test", request(first, 11, "expand")));
+        assertEquals("expand", expanded.migrationPhase());
+        commit(() -> releases.claim(11, 1L, "test", "orders"));
+        report(11, expanded, "healthy");
+        var open = releases.schemaWindow(1, "test", "orders");
+        assertEquals(new ReleaseService.SchemaWindow("test", "orders", true, "expand", expanded.id(), 1L), open);
+        assertEquals(new ReleaseService.SchemaWindow("test", "billing", false, "none", null, null),
+                releases.schemaWindow(1, "test", "billing"));
+
+        var upgraded = commit(() -> releases.deploy(1, "test", request(second, 11, "none")));
+        commit(() -> releases.claim(11, null, null, null));
+        report(11, upgraded, "healthy");
+        var rolled = commit(() -> releases.rollback(1, "test", upgraded.id(), new ReleaseService.Retry(UUID.randomUUID())));
+        assertEquals("none", rolled.migrationPhase());
+        assertEquals(expanded.id(), open.releaseId());
+        commit(() -> releases.claim(11, null, null, null));
+        report(11, rolled, "healthy");
+        assertTrue(releases.schemaWindow(1, "test", "orders").open());
+
+        var failed = commit(() -> releases.deploy(1, "test", request(second, 11, "contract")));
+        commit(() -> releases.claim(11, null, null, null));
+        report(11, failed, "failed");
+        assertTrue(releases.schemaWindow(1, "test", "orders").open());
+
+        var contracted = commit(() -> releases.deploy(1, "test", request(second, 11, "contract")));
+        commit(() -> releases.claim(11, null, null, null));
+        report(11, contracted, "healthy");
+        var closed = releases.schemaWindow(1, "test", "orders");
+        assertEquals(new ReleaseService.SchemaWindow("test", "orders", false, "contract", contracted.id(),
+                contracted.generation()), closed);
+        var undo = assertThrows(BusinessException.class, () -> commit(() -> releases.rollback(1, "test",
+                contracted.id(), new ReleaseService.Retry(UUID.randomUUID()))));
+        assertEquals(new ReleaseService.MigrationGate("test", "orders", "none", "schema_contracted"), undo.getData());
+        assertEquals(contracted.generation(), jdbc.queryForObject(
+                "SELECT generation FROM release_targets WHERE service='orders'", Long.class));
+        var forward = commit(() -> releases.deploy(1, "test", request(first, 11, null)));
+        assertEquals("none", forward.migrationPhase());
+        assertEquals(ErrorCode.INVALID_REQUEST_PARAMETER, assertThrows(BusinessException.class,
+                () -> releases.deploy(1, "test", request(first, 11, "shrink"))).getErrorCode());
+        assertEquals(ErrorCode.INVALID_REQUEST_PARAMETER, assertThrows(BusinessException.class,
+                () -> releases.schemaWindow(1, "stage", "orders")).getErrorCode());
+    }
+
+    private ReleaseService.Deploy request(ArtifactService.Artifact artifact, long server, String migration) {
+        return new ReleaseService.Deploy(UUID.randomUUID(), UUID.fromString(artifact.id()), server, "orders", migration);
     }
 
     @Test void nodeVersionListStopsAtThirtyTwo() {
