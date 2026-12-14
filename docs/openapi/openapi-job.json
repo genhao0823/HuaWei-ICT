@@ -464,6 +464,12 @@
             "format": "date-time",
             "nullable": true,
             "description": "创建时冻结的截止时间。之后改创建时间不会改它。空表示迁移前的作业，仍按创建时间加 30 分钟。"
+          },
+          "environment": {
+            "type": "string",
+            "enum": ["dev", "test", "prod"],
+            "nullable": true,
+            "description": "创建时从节点分配冻结的项目环境。同一项目的同一环境同时只派发一笔未终态作业，较早的先派发。节点后来改派到别的环境，不改变这笔作业的队列。空表示迁移前的作业，不参与这条队列。派发给节点的 job.execute 不含此字段。"
           }
         },
         "required": [

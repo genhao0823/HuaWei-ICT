@@ -15,7 +15,7 @@ import java.util.Set;
 public record ProjectRun(String jobId, long projectId, long serverId, @JsonIgnore long createdBy,
         String repository, String commitSha, String snapshotId, String status, Integer exitCode, String output,
         OffsetDateTime createdAt, String cancelReason, int actionVersion, String parameterDigest,
-        OffsetDateTime deadlineAt) {
+        OffsetDateTime deadlineAt, String environment) {
     static final Set<String> TERMINAL = Set.of("succeeded", "failed", "cancelled", "uncertain");
     /** 当前作业协议。创建时写入，之后不随协议升级改写历史作业。 */
     static final int ACTION_VERSION = 1;

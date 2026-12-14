@@ -53,8 +53,14 @@ class ProjectRunServiceTests {
                 new ClassPathResource("db/migration/V72__project_run_steps.sql"),
                 new ClassPathResource("db/migration/V73__project_run_events.sql"),
                 new ClassPathResource("db/migration/V74__project_run_frozen_request.sql"),
-                new ClassPathResource("db/migration/V75__node_dispatch_leases.sql")).execute(db);
+                new ClassPathResource("db/migration/V75__node_dispatch_leases.sql"),
+                new ClassPathResource("db/migration/V76__project_run_environment.sql")).execute(db);
         jdbc = new JdbcTemplate(db);
+        jdbc.execute("""
+                CREATE TABLE project_nodes (
+                  server_id BIGINT PRIMARY KEY, project_id BIGINT NOT NULL, environment VARCHAR(20) NOT NULL)
+                """);
+        jdbc.update("INSERT INTO project_nodes VALUES (?,?, 'test')", NODE, PROJECT);
         tx = new TransactionTemplate(new DataSourceTransactionManager(db));
         service = new ProjectRunService(new ProjectRunStore(jdbc), access,
                 new SourceBaselineService(jdbc, access, new SourceSyncStore(jdbc)), clock,
@@ -382,11 +388,13 @@ class ProjectRunServiceTests {
         assertEquals(ProjectRun.digest(request), created.parameterDigest());
         assertEquals(64, created.parameterDigest().length());
         assertEquals(created.createdAt().plusMinutes(30), created.deadlineAt());
+        assertEquals("test", created.environment());
         var sameParameters = new RunRequest(NODE, "orders", request.commitSha(), UUID.randomUUID(), null);
         assertEquals(created.parameterDigest(), ProjectRun.digest(sameParameters));
         ProjectRun replay = committed(() -> service.create(PROJECT, USER, request));
         assertEquals(created.parameterDigest(), replay.parameterDigest());
         assertEquals(created.deadlineAt(), replay.deadlineAt());
+        assertEquals("test", replay.environment());
 
         jdbc.update("UPDATE project_runs SET created_at = ? WHERE job_id = ?",
                 LocalDateTime.now(clock).minusHours(3), created.jobId());
@@ -413,6 +421,37 @@ class ProjectRunServiceTests {
         moving.set(moving.instant().plusSeconds(31));
         assertEquals(id, tx.execute(status -> second.next(NODE)).orElseThrow().payload().get("job_id"));
         assertEquals(List.of("queued", "dispatched"), kinds(id));
+    }
+
+    @Test
+    void sameEnvironmentRunsOneJobAtATimeAndOtherEnvironmentsDoNotWait() {
+        jdbc.update("""
+                INSERT INTO project_runs
+                  (job_id, request_id, project_id, created_by, server_id, repository, commit_sha, status, created_at)
+                VALUES (?, ?, ?, ?, 9, 'orders', ?, 'dispatched', ?)
+                """, UUID.randomUUID().toString(), UUID.randomUUID().toString(), PROJECT, USER,
+                "d".repeat(40), LocalDateTime.now(clock));
+        String first = enqueue();
+        var executing = committed(() -> service.next(NODE)).orElseThrow();
+        assertEquals(first, executing.payload().get("job_id"));
+        assertFalse(executing.payload().containsKey("environment"));
+
+        long same = 5L;
+        long otherEnvironment = 6L;
+        jdbc.update("INSERT INTO project_nodes VALUES (?,?, 'test'), (?,?, 'dev')",
+                same, PROJECT, otherEnvironment, PROJECT);
+        when(access.canRun(USER, PROJECT, same)).thenReturn(true);
+        when(access.canRun(USER, PROJECT, otherEnvironment)).thenReturn(true);
+        String second = committed(() -> service.create(PROJECT, USER,
+                new RunRequest(same, "orders", "b".repeat(40), UUID.randomUUID(), null))).jobId();
+        assertEquals("test", service.read(PROJECT, second).environment());
+        assertTrue(committed(() -> service.next(same)).isEmpty());
+        String third = committed(() -> service.create(PROJECT, USER,
+                new RunRequest(otherEnvironment, "orders", "c".repeat(40), UUID.randomUUID(), null))).jobId();
+        assertEquals("dev", service.read(PROJECT, third).environment());
+        assertEquals(third, committed(() -> service.next(otherEnvironment)).orElseThrow().payload().get("job_id"));
+        tx.executeWithoutResult(status -> service.finish(NODE, first, "succeeded", 0, "ok"));
+        assertEquals(second, committed(() -> service.next(same)).orElseThrow().payload().get("job_id"));
     }
 
     private ProjectRunService serviceWith(Clock clock) {

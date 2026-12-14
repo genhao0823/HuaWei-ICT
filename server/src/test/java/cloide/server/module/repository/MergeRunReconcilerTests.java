@@ -71,6 +71,7 @@ class MergeRunReconcilerTests {
                 script("V73__project_run_events.sql"),
                 script("V74__project_run_frozen_request.sql"),
                 script("V75__node_dispatch_leases.sql"),
+                script("V76__project_run_environment.sql"),
                 script("V58__merge_build_runs.sql"), script("V59__repository_entry_origin.sql"),
                 script("V63__merge_run_reconcile.sql")).execute(db);
         jdbc = new JdbcTemplate(db);
@@ -104,6 +105,11 @@ class MergeRunReconcilerTests {
         merges.attachReconciler(reconcilerFactory.getBeanProvider(MergeRunReconciler.class));
         when(access.principal()).thenReturn(new AuthenticatedUser(ADMIN, "operator", "admin", "approved", null, null));
         when(access.canRun(EXECUTOR, PROJECT, NODE)).thenReturn(true);
+        jdbc.execute("""
+                CREATE TABLE project_nodes (
+                  server_id BIGINT PRIMARY KEY, project_id BIGINT NOT NULL, environment VARCHAR(20) NOT NULL)
+                """);
+        jdbc.update("INSERT INTO project_nodes VALUES (?,?, 'test')", NODE, PROJECT);
         jdbc.update("""
                 INSERT INTO project_repository_bindings
                   (project_id,remote_id,owner_name,repo_name,default_branch,installation_id,generation,active,linked_by,linked_at)

@@ -22,7 +22,8 @@ class ProjectRunStore {
     private final JdbcTemplate jdbc;
     private static final String COLUMNS = """
             SELECT job_id, project_id, server_id, created_by, repository, commit_sha, snapshot_id,
-                   status, exit_code, output, created_at, cancel_reason, action_version, parameter_digest, deadline_at
+                   status, exit_code, output, created_at, cancel_reason, action_version, parameter_digest,
+                   deadline_at, environment
                    FROM project_runs
             """;
     private static final RowMapper<ProjectRun> ROW = (rs, row) -> new ProjectRun(
@@ -33,17 +34,23 @@ class ProjectRunStore {
             rs.getObject("created_at", LocalDateTime.class).atOffset(ZoneOffset.UTC),
             rs.getString("cancel_reason"), rs.getInt("action_version"), rs.getString("parameter_digest"),
             rs.getObject("deadline_at", LocalDateTime.class) == null ? null
-                    : rs.getObject("deadline_at", LocalDateTime.class).atOffset(ZoneOffset.UTC));
+                    : rs.getObject("deadline_at", LocalDateTime.class).atOffset(ZoneOffset.UTC),
+            rs.getString("environment"));
 
     ProjectRun insertOrRead(String jobId, long projectId, long operatorId, RunRequest request, LocalDateTime now,
             int actionVersion, String digest, LocalDateTime deadlineAt) {
+        String environment = jdbc.query("""
+                SELECT environment FROM project_nodes WHERE server_id = ? AND project_id = ?
+                """, (rs, row) -> rs.getString("environment"), request.serverId(), projectId).stream().findFirst()
+                .orElseThrow(() -> new BusinessException(ErrorCode.FORBIDDEN));
         jdbc.update("""
                 INSERT INTO project_runs
                   (job_id, request_id, project_id, created_by, server_id, repository, commit_sha, snapshot_id,
-                   status, created_at, action_version, parameter_digest, deadline_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?) ON DUPLICATE KEY UPDATE id = id
+                   status, created_at, action_version, parameter_digest, deadline_at, environment)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE id = id
                 """, jobId, request.requestId().toString(), projectId, operatorId, request.serverId(),
-                request.repository(), request.commitSha(), request.snapshotId(), now, actionVersion, digest, deadlineAt);
+                request.repository(), request.commitSha(), request.snapshotId(), now, actionVersion, digest,
+                deadlineAt, environment);
         return jdbc.queryForObject(COLUMNS + " WHERE project_id = ? AND created_by = ? AND request_id = ? FOR UPDATE",
                 ROW, projectId, operatorId, request.requestId().toString());
     }
@@ -66,10 +73,23 @@ class ProjectRunStore {
 
     Optional<ProjectRun> lockNext(long serverId) {
         // 一个节点串行执行。尚未确认的旧作业先于更新的排队作业，重发沿用原 job_id。
-        return jdbc.query(COLUMNS + """
+        Optional<ProjectRun> candidate = jdbc.query(COLUMNS + """
                 WHERE server_id = ? AND status IN ('queued','dispatched','running','cancelling')
                 ORDER BY id LIMIT 1 FOR UPDATE
                 """, ROW, serverId).stream().findFirst();
+        if (candidate.isEmpty() || candidate.get().environment() == null || candidate.get().environment().isBlank()) {
+            return candidate;
+        }
+        // 同一项目、同一环境里更早的未终态作业还在时，这个节点先不派发。环境在创建时冻结，
+        // 后来把节点改派到别的环境，也不改变这笔作业排在哪条队列。迁移前没有环境的作业不参加。
+        ProjectRun run = candidate.get();
+        boolean blocked = !jdbc.query("""
+                SELECT id FROM project_runs
+                WHERE project_id = ? AND environment = ? AND status IN ('queued','dispatched','running','cancelling')
+                  AND id < (SELECT id FROM project_runs WHERE job_id = ?)
+                ORDER BY id LIMIT 1 FOR UPDATE
+                """, (rs, row) -> rs.getLong("id"), run.projectId(), run.environment(), run.jobId()).isEmpty();
+        return blocked ? Optional.empty() : candidate;
     }
 
     void status(String jobId, String status) {
