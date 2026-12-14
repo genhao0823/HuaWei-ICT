@@ -36,12 +36,13 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class AlertDiagnosisService {
     public record Diagnosis(String diagnosisId, long alertId, long actorId, String releaseId, String service,
             String commitSha, String suggestedAction, String summary, String rationale, String logExcerpt,
-            String metricExcerpt, String source, String status, String actionId, LocalDateTime createdAt,
-            LocalDateTime decidedAt) {}
+            String metricExcerpt, String recoveryExcerpt, String source, String status, String actionId,
+            LocalDateTime createdAt, LocalDateTime decidedAt) {}
 
     private record Stored(String diagnosisId, long alertId, long actorId, String releaseId, String service,
             String commitSha, String suggestedAction, String summary, String rationale, String logExcerpt,
-            String metricExcerpt, String source, String status, String actionId, String decisionRequestId,
+            String metricExcerpt, String recoveryExcerpt, String source, String status, String actionId,
+            String decisionRequestId,
             Long decidedBy,
             LocalDateTime createdAt, LocalDateTime decidedAt) {}
 
@@ -55,7 +56,8 @@ public class AlertDiagnosisService {
 
     private static final String SELECT = """
             SELECT diagnosis_id,alert_id,actor_id,release_id,service,commit_sha,suggested_action,summary,rationale,
-                   log_excerpt,metric_excerpt,source,status,action_id,decision_request_id,decided_by,created_at,decided_at
+                   log_excerpt,metric_excerpt,recovery_excerpt,source,status,action_id,decision_request_id,decided_by,
+                   created_at,decided_at
             FROM project_alert_diagnoses
             """;
 
@@ -99,13 +101,14 @@ public class AlertDiagnosisService {
             }
             return publicOf(existing);
         }
-        // 模型调用放在写事务外面。发布名单、日志和指标先读出来，模型不能改这组编号。
+        // 模型调用放在写事务外面。发布名单、日志、指标和已记下的核验先读出来，模型不能改这组编号。
         OperationsService.Detail detail = operations.detail(project, alertId);
         String excerpt = DiagnosisLogExcerpt.load(jdbc, project, detail.alert());
         String metrics = DiagnosisMetricExcerpt.load(jdbc, detail.alert());
-        Proposal proposal = choose(actor, detail, excerpt, metrics);
+        String recovery = DiagnosisRecoveryExcerpt.load(jdbc, project, detail.alert());
+        Proposal proposal = choose(actor, detail, excerpt, metrics, recovery);
         Diagnosis stored = transactions.execute(status ->
-                insert(project, alertId, requestId, actor, proposal, excerpt, metrics));
+                insert(project, alertId, requestId, actor, proposal, excerpt, metrics, recovery));
         if (stored == null) {
             throw new BusinessException(ErrorCode.DATABASE_ERROR);
         }
@@ -113,7 +116,7 @@ public class AlertDiagnosisService {
     }
 
     private Diagnosis insert(long project, long alertId, UUID requestId, long actor, Proposal proposal,
-            String logExcerpt, String metricExcerpt) {
+            String logExcerpt, String metricExcerpt, String recoveryExcerpt) {
         Stored existing = find(project, actor, requestId.toString());
         if (existing != null) {
             if (existing.alertId != alertId) {
@@ -130,11 +133,12 @@ public class AlertDiagnosisService {
             jdbc.update("""
                     INSERT INTO project_alert_diagnoses
                       (diagnosis_id,project_id,alert_id,request_id,actor_id,release_id,service,commit_sha,
-                       suggested_action,summary,rationale,log_excerpt,metric_excerpt,source,status,created_at)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'drafted',?)
+                       suggested_action,summary,rationale,log_excerpt,metric_excerpt,recovery_excerpt,source,status,
+                       created_at)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'drafted',?)
                     """, diagnosisId, project, alertId, requestId.toString(), actor, proposal.releaseId(),
                     proposal.service(), proposal.commitSha(), proposal.action(), proposal.summary(),
-                    proposal.rationale(), logExcerpt, metricExcerpt, proposal.source(), created);
+                    proposal.rationale(), logExcerpt, metricExcerpt, recoveryExcerpt, proposal.source(), created);
         } catch (DuplicateKeyException clash) {
             Stored again = find(project, actor, requestId.toString());
             if (again != null && again.alertId == alertId) {
@@ -146,14 +150,16 @@ public class AlertDiagnosisService {
     }
 
     /** 模型的发布编号、提交和动作都必须落在已经记下的名单里，否则仍用规则草案。 */
-    private Proposal choose(long actor, OperationsService.Detail detail, String logExcerpt, String metricExcerpt) {
+    private Proposal choose(long actor, OperationsService.Detail detail, String logExcerpt, String metricExcerpt,
+            String recoveryExcerpt) {
         Proposal rules = propose(detail);
         AlertDiagnosisAdvisor advisor = advisors.getIfAvailable();
         if (advisor == null) {
             return rules;
         }
         try {
-            Optional<AlertDiagnosisAdvisor.Choice> choice = advisor.advise(actor, detail, logExcerpt, metricExcerpt);
+            Optional<AlertDiagnosisAdvisor.Choice> choice = advisor.advise(actor, detail, logExcerpt, metricExcerpt,
+                    recoveryExcerpt);
             if (choice.isEmpty()) {
                 return rules;
             }
@@ -438,9 +444,8 @@ public class AlertDiagnosisService {
 
     private static Diagnosis publicOf(Stored row) {
         return new Diagnosis(row.diagnosisId, row.alertId, row.actorId, row.releaseId, row.service, row.commitSha,
-                row.suggestedAction, row.summary, row.rationale, row.logExcerpt, row.metricExcerpt, row.source,
-                row.status, row.actionId,
-                row.createdAt, row.decidedAt);
+                row.suggestedAction, row.summary, row.rationale, row.logExcerpt, row.metricExcerpt,
+                row.recoveryExcerpt, row.source, row.status, row.actionId, row.createdAt, row.decidedAt);
     }
 
     private static Stored read(ResultSet rs) throws SQLException {
@@ -448,7 +453,8 @@ public class AlertDiagnosisService {
         return new Stored(rs.getString("diagnosis_id"), rs.getLong("alert_id"), rs.getLong("actor_id"),
                 rs.getString("release_id"), rs.getString("service"), rs.getString("commit_sha"),
                 rs.getString("suggested_action"), rs.getString("summary"), rs.getString("rationale"),
-                rs.getString("log_excerpt"), rs.getString("metric_excerpt"), rs.getString("source"),
+                rs.getString("log_excerpt"), rs.getString("metric_excerpt"), rs.getString("recovery_excerpt"),
+                rs.getString("source"),
                 rs.getString("status"), rs.getString("action_id"),
                 rs.getString("decision_request_id"), rs.wasNull() ? null : decidedBy,
                 rs.getObject("created_at", LocalDateTime.class), rs.getObject("decided_at", LocalDateTime.class));
