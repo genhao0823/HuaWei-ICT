@@ -18,7 +18,8 @@ public class WorkspaceNodeController {
     public record WorkingTreeReport(@Positive long generation,
             @NotBlank @Pattern(regexp="[0-9a-f]{40}") String headSha,
             boolean clean, @Min(0) int untrackedCount,
-            java.util.List<@Size(max=256) String> dirtyPaths) { }
+            java.util.List<@Size(max=256) String> dirtyPaths,
+            @Size(max=65536) String trackedDiff, boolean diffTruncated) { }
     private final AgentAuthenticationService auth;
     private final WorkspaceService workspaces;
 
@@ -42,7 +43,7 @@ public class WorkspaceNodeController {
             @Valid @RequestBody WorkingTreeReport body) {
         auth.authenticate(serverId,token);
         workspaces.reportWorkingTree(serverId, id.toString(), body.generation(), body.headSha(),
-                body.clean(), body.untrackedCount(), body.dirtyPaths());
+                body.clean(), body.untrackedCount(), body.dirtyPaths(), body.trackedDiff(), body.diffTruncated());
         return ApiResponse.success(null);
     }
 }

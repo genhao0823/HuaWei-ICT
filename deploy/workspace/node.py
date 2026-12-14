@@ -127,7 +127,7 @@ GIT_ENV={"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","LC_ALL":"C","GIT_TERMINAL_PROM
          "GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null","GIT_CONFIG_SYSTEM":"/dev/null"}
 
 
-def git_bytes(repo, args):
+def git_bytes(repo, args, limit=262144, ok=(0,)):
     command=["git","--no-optional-locks","-C",str(repo),
              "-c","core.hooksPath=/dev/null","-c","core.fsmonitor=","-c","core.sshCommand=false",
              "-c","protocol.allow=never",*args]
@@ -143,7 +143,7 @@ def git_bytes(repo, args):
     timer=threading.Timer(5,expire)
     timer.start()
     try:
-        raw=proc.stdout.read(262145)
+        raw=proc.stdout.read(limit+1)
         code=proc.wait()
     finally:
         timer.cancel()
@@ -151,12 +151,12 @@ def git_bytes(repo, args):
             proc.kill()
             proc.wait()
         proc.stdout.close()
-    truncated=len(raw)>262144
+    truncated=len(raw)>limit
     if timed_out["value"] and not truncated:
         return None
     if truncated:
-        return raw[:262144],True
-    if code!=0:
+        return raw[:limit],True
+    if code not in ok:
         return None
     return raw,False
 
@@ -212,7 +212,31 @@ def working_tree(repo, generation):
     if status is None:
         return None
     clean,untracked,dirty=parse_status(status[0],status[1])
-    return {"generation":generation,"headSha":sha,"clean":clean,"untrackedCount":untracked,"dirtyPaths":dirty}
+    diff=tracked_diff(repo)
+    if diff is None:
+        # 状态已经证明干净或脏；差异命令失败时不要把整份上报丢掉，只标明差异没采到。
+        return {"generation":generation,"headSha":sha,"clean":clean,"untrackedCount":untracked,
+                "dirtyPaths":dirty,"trackedDiff":None,"diffTruncated":False}
+    return {"generation":generation,"headSha":sha,"clean":clean,"untrackedCount":untracked,
+            "dirtyPaths":dirty,"trackedDiff":diff[0],"diffTruncated":diff[1]}
+
+
+def tracked_diff(repo):
+    """Unified diff of tracked changes against HEAD. Untracked bytes stay on the node."""
+    raw=git_bytes(repo,["-c","diff.external=","diff","--no-ext-diff","--no-textconv","--no-color","HEAD"],
+                  limit=65536,ok=(0,1))
+    if raw is None:
+        return None
+    payload,truncated=raw
+    try:
+        text=payload.decode("utf-8")
+    except UnicodeDecodeError:
+        text=payload.decode("utf-8","replace")
+        truncated=True
+    if len(text)>65536:
+        text=text[:65536]
+        truncated=True
+    return text,truncated
 
 
 def align_commit(repo, commit):

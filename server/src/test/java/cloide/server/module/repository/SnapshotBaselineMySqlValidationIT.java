@@ -46,20 +46,22 @@ class SnapshotBaselineMySqlValidationIT {
         assertEquals("project_id,snapshot_id", indexColumns("project_coding_tasks", "idx_coding_snapshot"));
     }
 
-    /** 工作区的基线列全部可空：未绑定快照的工作区沿用旧行为，历史行不回填。 */
+    /** 工作区的基线列全部可空：未绑定快照的工作区沿用旧行为，历史行不回填。V65 另记有上限的已跟踪差异。 */
     @Test
     void workspaceBaselineColumnsShouldBeNullable() {
-        Map<String, String> expected = Map.of(
-                "snapshot_id", "char(36)",
-                "repository_id", "bigint",
-                "commit_sha", "char(40)",
-                "binding_generation", "bigint unsigned",
-                "working_tree_generation", "bigint",
-                "working_tree_head", "char(40)",
-                "working_tree_clean", "tinyint(1)",
-                "working_tree_untracked", "int",
-                "working_tree_summary", "varchar(1024)",
-                "working_tree_at", "datetime(6)");
+        Map<String, String> expected = Map.ofEntries(
+                Map.entry("snapshot_id", "char(36)"),
+                Map.entry("repository_id", "bigint"),
+                Map.entry("commit_sha", "char(40)"),
+                Map.entry("binding_generation", "bigint unsigned"),
+                Map.entry("working_tree_generation", "bigint"),
+                Map.entry("working_tree_head", "char(40)"),
+                Map.entry("working_tree_clean", "tinyint(1)"),
+                Map.entry("working_tree_untracked", "int"),
+                Map.entry("working_tree_summary", "varchar(1024)"),
+                Map.entry("working_tree_diff", "mediumtext"),
+                Map.entry("working_tree_diff_truncated", "tinyint(1)"),
+                Map.entry("working_tree_at", "datetime(6)"));
         expected.forEach((column, type) -> {
             assertEquals(type, columnType("workspaces", column), "workspaces." + column + " 类型");
             assertEquals("YES", nullable("workspaces", column), "workspaces." + column + " 应可空");
