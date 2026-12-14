@@ -1,5 +1,6 @@
 package cloide.server.module.system;
 
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -78,7 +79,8 @@ class RecoveryLedgerTests {
                     "V46__workspace_runtime.sql",
                     "V53__source_syncs.sql",
                     "V57__middleware_operations.sql",
-                    "V58__merge_build_runs.sql")) {
+                    "V58__merge_build_runs.sql",
+                    "V84__release_delivery.sql")) {
                 migrations.addScript(new ClassPathResource("db/migration/" + file));
             }
             migrations.execute(db);
@@ -219,6 +221,7 @@ class RecoveryLedgerTests {
                 .andExpect(jsonPath("$.data.deployments.items[0].releaseId").value("rel-done"))
                 .andExpect(jsonPath("$.data.deployments.items[0].sha256").value(CURRENT_DIGEST))
                 .andExpect(jsonPath("$.data.deployments.items[0].generation").value(2))
+                .andExpect(jsonPath("$.data.deployments.items[0].delivery").value("http"))
                 .andExpect(jsonPath("$.data.workspaceHolds.total").value(2))
                 .andExpect(jsonPath("$.data.workspaceHolds.items[0].id").value("ws-run"))
                 .andExpect(jsonPath("$.data.workspaceHolds.items[0].desiredState").value("running"))
@@ -245,6 +248,23 @@ class RecoveryLedgerTests {
                 .andExpect(jsonPath("$.data.footprint.nodeClaims.items[2].serverId").value(12))
                 .andExpect(jsonPath("$.data.footprint.nodeClaims.items[2].claim").value("unclaimed"))
                 .andExpect(content().string(not(containsString("ab".repeat(32)))));
+    }
+
+    @Test void consumerHealthyLeavesTheHttpReleaseInTheLedger() throws Exception {
+        jdbc.update("""
+                INSERT INTO project_releases(id,request_id,project_id,environment,service,server_id,generation,action,
+                    artifact_id,status,requested_by,created_at,delivery)
+                VALUES ('rel-consumer',?,10,'test','api',10,3,'deploy','art-current','healthy',2,
+                        '2026-12-14 08:03:00','consumer')
+                """, UUID.randomUUID().toString());
+        login("admin", "approved");
+        mvc.perform(get("/api/system/recovery-ledger")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.deployments.total").value(2))
+                .andExpect(jsonPath("$.data.deployments.items[?(@.delivery=='http')].releaseId",
+                        contains("rel-done")))
+                .andExpect(jsonPath("$.data.deployments.items[?(@.delivery=='consumer')].releaseId",
+                        contains("rel-consumer")))
+                .andExpect(jsonPath("$.data.deployments.items[?(@.releaseId=='rel-old')]").isEmpty());
     }
 
     @Test void footprintTruncatesClaimsAndAssignments() throws Exception {
