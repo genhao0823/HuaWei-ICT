@@ -54,7 +54,8 @@ class ReleaseServiceTests {
                 new ClassPathResource("db/migration/V58__merge_build_runs.sql"),
                 new ClassPathResource("db/migration/V68__artifact_source_architecture.sql"),
                 new ClassPathResource("db/migration/V69__release_holds.sql"),
-                new ClassPathResource("db/migration/V70__release_migration_phase.sql")).execute(source);
+                new ClassPathResource("db/migration/V70__release_migration_phase.sql"),
+                new ClassPathResource("db/migration/V71__service_config_versions.sql")).execute(source);
         jdbc = new JdbcTemplate(source);
         jdbc.execute("CREATE TABLE servers(id BIGINT,deleted INTEGER)");
         jdbc.execute("CREATE TABLE project_nodes(project_id BIGINT,server_id BIGINT, environment VARCHAR)");
@@ -430,6 +431,89 @@ class ReleaseServiceTests {
 
     private ReleaseService.Deploy request(ArtifactService.Artifact artifact, long server, String migration) {
         return new ReleaseService.Deploy(UUID.randomUUID(), UUID.fromString(artifact.id()), server, "orders", migration);
+    }
+
+    @Test void configVersionIsFrozenPerEnvironmentAndDoesNotStoreSecretValues() throws Exception {
+        var leaked = new ReleaseService.ConfigPublish(UUID.randomUUID(), "orders",
+                List.of(new ReleaseService.ConfigEntry("db-password", "8080")), List.of());
+        assertEquals(ErrorCode.INVALID_REQUEST_PARAMETER, assertThrows(BusinessException.class,
+                () -> commit(() -> releases.publishConfig(1, "test", leaked))).getErrorCode());
+        var hidden = new ReleaseService.ConfigPublish(UUID.randomUUID(), "orders",
+                List.of(new ReleaseService.ConfigEntry("note", "secret-value")), List.of("orders-db"));
+        assertEquals(ErrorCode.INVALID_REQUEST_PARAMETER, assertThrows(BusinessException.class,
+                () -> commit(() -> releases.publishConfig(1, "test", hidden))).getErrorCode());
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM service_config_versions", Integer.class));
+
+        var request = new ReleaseService.ConfigPublish(UUID.randomUUID(), "orders",
+                List.of(new ReleaseService.ConfigEntry("port", "8080")), List.of("orders-db"));
+        var testConfig = commit(() -> releases.publishConfig(1, "test", request));
+        assertEquals(testConfig, commit(() -> releases.publishConfig(1, "test", request)));
+        assertEquals(1L, testConfig.version());
+        assertEquals(List.of("orders-db"), testConfig.secretRefs());
+        var changed = new ReleaseService.ConfigPublish(request.requestId(), "orders",
+                List.of(new ReleaseService.ConfigEntry("port", "9090")), List.of("orders-db"));
+        assertThrows(BusinessException.class, () -> commit(() -> releases.publishConfig(1, "test", changed)));
+        var prodConfig = commit(() -> releases.publishConfig(1, "prod", new ReleaseService.ConfigPublish(UUID.randomUUID(),
+                "orders", List.of(new ReleaseService.ConfigEntry("port", "9090")), List.of("orders-db"))));
+
+        var first = upload("cfg-v1");
+        var second = upload("cfg-v2");
+        var crossed = assertThrows(BusinessException.class, () -> commit(() -> releases.deploy(1, "test",
+                deploy(first, 11, prodConfig.id()))));
+        assertEquals(new ReleaseService.ConfigBinding("test", "orders", prodConfig.id(), "config_environment"),
+                crossed.getData());
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM project_releases", Integer.class));
+
+        var placed = commit(() -> releases.deploy(1, "test", deploy(first, 11, testConfig.id())));
+        assertEquals(testConfig.id(), placed.configVersionId());
+        assertEquals(ErrorCode.FORBIDDEN, assertThrows(BusinessException.class,
+                () -> releases.configForNode(11, placed.id())).getErrorCode());
+        commit(() -> releases.claim(11, 1L, "test", "orders"));
+        var shown = releases.configForNode(11, placed.id());
+        assertEquals(List.of(new ReleaseService.ConfigEntry("port", "8080")), shown.entries());
+        assertEquals(List.of("orders-db"), shown.secretRefs());
+        assertEquals(ErrorCode.RESOURCE_NOT_FOUND, assertThrows(BusinessException.class,
+                () -> releases.configForNode(12, placed.id())).getErrorCode());
+        report(11, placed, "healthy");
+        assertEquals(ErrorCode.FORBIDDEN, assertThrows(BusinessException.class,
+                () -> releases.configForNode(11, placed.id())).getErrorCode());
+
+        var nextConfig = commit(() -> releases.publishConfig(1, "test", new ReleaseService.ConfigPublish(UUID.randomUUID(),
+                "orders", List.of(new ReleaseService.ConfigEntry("port", "8081")), List.of("orders-db"))));
+        assertEquals(testConfig.id(), releases.list(1, "test").stream()
+                .filter(row -> row.id().equals(placed.id())).findFirst().orElseThrow().configVersionId());
+        assertEquals(nextConfig.id(), releases.listConfigs(1, "test", "orders").versions().getFirst().id());
+
+        var upgraded = commit(() -> releases.deploy(1, "test", deploy(second, 11, nextConfig.id())));
+        commit(() -> releases.claim(11, null, null, null));
+        report(11, upgraded, "healthy");
+        var rolled = commit(() -> releases.rollback(1, "test", upgraded.id(), new ReleaseService.Retry(UUID.randomUUID())));
+        assertEquals(testConfig.id(), rolled.configVersionId());
+        commit(() -> releases.claim(11, null, null, null));
+        report(11, rolled, "healthy");
+
+        jdbc.update("UPDATE project_artifacts SET source_node_id=11 WHERE id=?", first.id());
+        var production = commit(() -> releases.deploy(1, "prod", deploy(first, 12, prodConfig.id())));
+        assertEquals(first.id(), production.artifactId());
+        assertEquals(prodConfig.id(), production.configVersionId());
+        assertNotEquals(placed.configVersionId(), production.configVersionId());
+    }
+
+    @Test void configListStopsAtThirtyTwo() {
+        for (int i = 0; i < 33; i++) {
+            commit(() -> releases.publishConfig(1, "test", new ReleaseService.ConfigPublish(UUID.randomUUID(), "billing",
+                    List.of(new ReleaseService.ConfigEntry("port", "8080")), List.of())));
+        }
+        var page = releases.listConfigs(1, "test", "billing");
+        assertTrue(page.truncated());
+        assertEquals(32, page.versions().size());
+        assertEquals(33L, page.versions().getFirst().version());
+        assertEquals(2L, page.versions().get(31).version());
+    }
+
+    private ReleaseService.Deploy deploy(ArtifactService.Artifact artifact, long server, String configVersionId) {
+        return new ReleaseService.Deploy(UUID.randomUUID(), UUID.fromString(artifact.id()), server, "orders", null,
+                UUID.fromString(configVersionId));
     }
 
     @Test void nodeVersionListStopsAtThirtyTwo() {
