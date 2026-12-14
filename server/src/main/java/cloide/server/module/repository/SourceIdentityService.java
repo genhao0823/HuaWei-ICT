@@ -36,7 +36,10 @@ public class SourceIdentityService {
             long bindingGeneration,long policyVersion,String resolvedAt,long createdBy,boolean bindingActive) { }
     /** 已钉提交与该 ref 此刻的提交。moved 为空表示仓库已解绑，没有去问远端。 */
     public record BaselineDrift(String snapshotId,String ref,String recordedCommitSha,String recordedTreeSha,
-            String currentCommitSha,Boolean moved,String reason) { }
+            String currentCommitSha,Boolean moved,String reason,List<BaselineConflict> conflicts,
+            boolean conflictsTruncated) { }
+    /** 仍钉在这份快照上、且会挡住换成新提交的本地占用。不含差异正文、提示词和主机名。 */
+    public record BaselineConflict(String kind,String id,long actorId,String state) { }
     private final JdbcTemplate jdbc;
     private final ProjectAccess access;
     private final GitHubApp app;
@@ -47,6 +50,9 @@ public class SourceIdentityService {
 
     private static final String REF_PATTERN="refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]{0,127}";
     private static final int MAX_REFS=32;
+    private static final int CONFLICTS=32;
+    private static final String OPEN_CODING="'queued','running','awaiting_approval','cancelling','uncertain'";
+    private static final String OPEN_RUNS="'queued','dispatched','running','cancelling','uncertain'";
 
     /** 校验 ref 为显式完整分支引用：禁通配符、空白、中文与非法 Git 字符序列。 */
     static String checkedRef(String ref) {
@@ -190,17 +196,72 @@ public class SourceIdentityService {
                 WHERE remote_id=? AND project_id=? AND active=1
                 """,(rs,n)->new String[]{rs.getString("owner_name"),rs.getString("repo_name")},
                 recorded.repositoryId(),project);
+        var conflicts=conflicts(project,recorded.snapshotId());
         if (binding.isEmpty()) {
             return new BaselineDrift(recorded.snapshotId(),recorded.ref(),recorded.commitSha(),recorded.treeSha(),
-                    null,null,"binding_inactive");
+                    null,null,"binding_inactive",conflicts.items(),conflicts.truncated());
         }
         // 与创建快照一样，远端等待不放在持有行锁的事务里。
         String token=app.token(Map.of("contents","read"),recorded.repositoryId(),null);
         String[] names=binding.getFirst();
         String current=app.resolveRef(names[0],names[1],recorded.ref(),token);
         return new BaselineDrift(recorded.snapshotId(),recorded.ref(),recorded.commitSha(),recorded.treeSha(),
-                current,!recorded.commitSha().equals(current),null);
+                current,!recorded.commitSha().equals(current),null,conflicts.items(),conflicts.truncated());
     }
+
+    private Conflicts conflicts(long project,String snapshotId) {
+        boolean manager=access.manages(project);
+        var rows=new java.util.ArrayList<BaselineConflict>();
+        boolean cut=append(rows,workspaceConflicts(project,snapshotId,manager));
+        cut|=append(rows,namedConflicts("coding_task","""
+                SELECT task_id,created_by,status FROM project_coding_tasks
+                WHERE project_id=? AND snapshot_id=? AND status IN (%s)
+                ORDER BY task_id LIMIT %d
+                """.formatted(OPEN_CODING,CONFLICTS+1),project,snapshotId));
+        cut|=append(rows,namedConflicts("test_run","""
+                SELECT job_id,created_by,status FROM project_runs
+                WHERE project_id=? AND snapshot_id=? AND status IN (%s)
+                ORDER BY job_id LIMIT %d
+                """.formatted(OPEN_RUNS,CONFLICTS+1),project,snapshotId));
+        if (rows.size()>CONFLICTS) {
+            return new Conflicts(List.copyOf(rows.subList(0,CONFLICTS)),true);
+        }
+        return new Conflicts(List.copyOf(rows),cut);
+    }
+
+    private List<BaselineConflict> workspaceConflicts(long project,String snapshotId,boolean manager) {
+        String sql="""
+                SELECT id,owner_id,
+                       CASE WHEN working_tree_clean IS NULL THEN 'uncollected'
+                            ELSE 'dirty' END AS state
+                FROM workspaces
+                WHERE project_id=? AND snapshot_id=? AND active=TRUE
+                  AND (working_tree_clean IS NULL OR working_tree_clean=0 OR COALESCE(working_tree_untracked,0)>0)
+                """+(manager?"":" AND owner_id=?")+"""
+                 ORDER BY id LIMIT ?
+                """;
+        Object[] params=manager
+                ? new Object[]{project,snapshotId,CONFLICTS+1}
+                : new Object[]{project,snapshotId,access.principal().id(),CONFLICTS+1};
+        return jdbc.query(sql,(rs,row)->new BaselineConflict("workspace",rs.getString("id"),
+                rs.getLong("owner_id"),rs.getString("state")),params);
+    }
+
+    private List<BaselineConflict> namedConflicts(String kind,String sql,long project,String snapshotId) {
+        return jdbc.query(sql,(rs,row)->new BaselineConflict(kind,rs.getString(1),rs.getLong(2),rs.getString(3)),
+                project,snapshotId);
+    }
+
+    private static boolean append(java.util.List<BaselineConflict> into,List<BaselineConflict> more) {
+        if (more.size()>CONFLICTS) {
+            into.addAll(more.subList(0,CONFLICTS));
+            return true;
+        }
+        into.addAll(more);
+        return false;
+    }
+
+    private record Conflicts(List<BaselineConflict> items,boolean truncated) { }
 
     /**
      * 供没有登录主体的后台路径（如调度线程上的同步准备）读取快照：不校验调用方，

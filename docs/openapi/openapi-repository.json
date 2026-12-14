@@ -850,7 +850,7 @@
       ],
       "get": {
         "operationId": "readSourceSnapshotDrift",
-        "summary": "对照已钉提交与该分支此刻的提交，不改写快照",
+        "summary": "对照已钉提交与该分支此刻的提交，并列出仍占用这份快照的本地冲突",
         "responses": {
           "200": {
             "description": "成功。仓库已解绑时 currentCommitSha 与 moved 为空，reason 为 binding_inactive",
@@ -1735,10 +1735,21 @@
           "content": { "type": "string" }
         }
       },
+      "BaselineConflict": {
+        "type": "object",
+        "description": "仍钉在这份快照上的本地占用。不含差异正文、提示词、主机名或作业输出。",
+        "required": ["kind", "id", "actorId", "state"],
+        "properties": {
+          "kind": { "type": "string", "enum": ["workspace", "coding_task", "test_run"] },
+          "id": { "type": "string" },
+          "actorId": { "type": "integer", "format": "int64" },
+          "state": { "type": "string" }
+        }
+      },
       "BaselineDrift": {
         "type": "object",
-        "description": "已钉快照与该 ref 此刻的提交。moved 为空表示没有询问远端。",
-        "required": ["snapshotId", "ref", "recordedCommitSha", "recordedTreeSha"],
+        "description": "已钉快照与该 ref 此刻的提交。moved 为空表示没有询问远端。conflicts 只点名本地占用。",
+        "required": ["snapshotId", "ref", "recordedCommitSha", "recordedTreeSha", "conflicts", "conflictsTruncated"],
         "properties": {
           "snapshotId": { "type": "string", "format": "uuid" },
           "ref": { "type": "string" },
@@ -1750,7 +1761,13 @@
             "pattern": "^[0-9a-f]{40}$"
           },
           "moved": { "type": "boolean", "nullable": true },
-          "reason": { "type": "string", "nullable": true }
+          "reason": { "type": "string", "nullable": true },
+          "conflicts": {
+            "type": "array",
+            "maxItems": 32,
+            "items": { "$ref": "#/components/schemas/BaselineConflict" }
+          },
+          "conflictsTruncated": { "type": "boolean" }
         }
       },
       "SourceSnapshot": {
