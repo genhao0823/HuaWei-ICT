@@ -170,6 +170,19 @@ class MiddlewareMySqlValidationIT {
     }
 
     @Test
+    void v80RecordsAlertDiagnosesWithoutTakingACallerRelease() {
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '80' AND success = 1",
+                Integer.class));
+        assertEquals("datetime(6)", columnType("project_alert_diagnoses", "created_at"));
+        assertEquals("char(36)", columnType("project_alert_diagnoses", "diagnosis_id"));
+        assertEquals("varchar(20)", columnType("project_alert_diagnoses", "suggested_action"));
+        assertEquals("varchar(20)", columnType("project_alert_diagnoses", "source"));
+        List<String> uniques = uniqueIndexes("project_alert_diagnoses");
+        assertTrue(uniques.contains("uk_project_alert_diagnoses_request"));
+    }
+
+    @Test
     void insertInstanceMapsDuplicateNameToResourceConflict() {
         LocalDateTime now = LocalDateTime.of(2099, 1, 1, 10, 0, 0);
         MiddlewareInstance first = store.insertInstance(PROJECT, MISC_SERVER, "pg-conflict", "postgres",

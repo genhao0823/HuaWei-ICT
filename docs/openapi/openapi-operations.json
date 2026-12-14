@@ -288,6 +288,145 @@
         }
       }
     },
+    "/api/projects/{projectId}/operations/alerts/{alertId}/diagnoses": {
+      "parameters": [
+        { "in": "path", "name": "projectId", "required": true, "schema": { "type": "integer", "format": "int64" } },
+        { "in": "path", "name": "alertId", "required": true, "schema": { "type": "integer", "format": "int64" } }
+      ],
+      "get": {
+        "operationId": "listProjectAlertDiagnoses",
+        "summary": "列出这条告警的诊断草案",
+        "description": "草案在创建时冻结当时的健康版本和近 30 分钟发布。文本由这些记录拼出，不是模型输出。",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "type": "array", "items": { "$ref": "#/components/schemas/AlertDiagnosis" } }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "身份无效" },
+          "403": { "description": "权限不足" },
+          "404": { "description": "项目或记录不可见" }
+        }
+      },
+      "post": {
+        "operationId": "draftProjectAlertDiagnosis",
+        "summary": "按已记下的发布生成可审查的诊断草案",
+        "description": "调用方不能提交发布编号、建议动作或说明。同一请求再记一次返回原草案。草案本身不建立修复任务，也不回滚。",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AlertDiagnosisRequest" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/AlertDiagnosis" }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "身份无效" },
+          "403": { "description": "权限不足" },
+          "404": { "description": "项目或记录不可见" },
+          "409": { "description": "同一请求键被用到另一条告警" }
+        }
+      }
+    },
+    "/api/projects/{projectId}/operations/alerts/{alertId}/diagnoses/{diagnosisId}/accept": {
+      "parameters": [
+        { "in": "path", "name": "projectId", "required": true, "schema": { "type": "integer", "format": "int64" } },
+        { "in": "path", "name": "alertId", "required": true, "schema": { "type": "integer", "format": "int64" } },
+        { "in": "path", "name": "diagnosisId", "required": true, "schema": { "type": "string", "format": "uuid" } }
+      ],
+      "post": {
+        "operationId": "acceptProjectAlertDiagnosis",
+        "summary": "接受草案并建立冻结发布上的修复任务或回滚",
+        "description": "只执行草案里已经写下的动作和发布。修复要另给开发节点。回滚要项目负责人。只观察的草案不能接受。",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AlertDiagnosisDecision" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/AlertDiagnosis" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "修复缺少开发节点，或回滚多给了节点" },
+          "401": { "description": "身份无效" },
+          "403": { "description": "权限不足" },
+          "404": { "description": "项目或记录不可见" },
+          "409": { "description": "草案不可执行、已经有不同的决定，或原处置冲突" }
+        }
+      }
+    },
+    "/api/projects/{projectId}/operations/alerts/{alertId}/diagnoses/{diagnosisId}/reject": {
+      "parameters": [
+        { "in": "path", "name": "projectId", "required": true, "schema": { "type": "integer", "format": "int64" } },
+        { "in": "path", "name": "alertId", "required": true, "schema": { "type": "integer", "format": "int64" } },
+        { "in": "path", "name": "diagnosisId", "required": true, "schema": { "type": "string", "format": "uuid" } }
+      ],
+      "post": {
+        "operationId": "rejectProjectAlertDiagnosis",
+        "summary": "拒绝草案，不建立修复任务也不回滚",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AlertDiagnosisRequest" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/AlertDiagnosis" }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "身份无效" },
+          "403": { "description": "权限不足" },
+          "404": { "description": "项目或记录不可见" },
+          "409": { "description": "这份草案已经有不同的决定" }
+        }
+      }
+    },
     "/api/projects/{projectId}/operations/dependencies": {
       "parameters": [
         {
@@ -772,6 +911,46 @@
           "environment": { "type": "string", "enum": ["dev", "test", "prod"] },
           "service": { "type": "string", "maxLength": 64 },
           "instanceId": { "type": "integer", "format": "int64" }
+        }
+      },
+      "AlertDiagnosisRequest": {
+        "type": "object",
+        "required": ["requestId"],
+        "properties": {
+          "requestId": { "type": "string", "format": "uuid" }
+        }
+      },
+      "AlertDiagnosisDecision": {
+        "type": "object",
+        "required": ["requestId"],
+        "properties": {
+          "requestId": { "type": "string", "format": "uuid" },
+          "buildNode": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true,
+            "description": "接受修复时指定开发或测试节点。接受回滚时留空。"
+          }
+        }
+      },
+      "AlertDiagnosis": {
+        "type": "object",
+        "required": ["diagnosisId", "alertId", "actorId", "releaseId", "service", "commitSha", "suggestedAction", "summary", "rationale", "source", "status", "actionId", "createdAt", "decidedAt"],
+        "properties": {
+          "diagnosisId": { "type": "string", "format": "uuid" },
+          "alertId": { "type": "integer", "format": "int64" },
+          "actorId": { "type": "integer", "format": "int64" },
+          "releaseId": { "type": "string", "format": "uuid", "nullable": true },
+          "service": { "type": "string", "nullable": true },
+          "commitSha": { "type": "string", "nullable": true },
+          "suggestedAction": { "type": "string", "enum": ["repair", "rollback", "observe"] },
+          "summary": { "type": "string" },
+          "rationale": { "type": "string" },
+          "source": { "type": "string", "description": "目前只有 rules，表示文本来自已记下的发布，不是模型输出。" },
+          "status": { "type": "string", "enum": ["drafted", "accepted", "rejected"] },
+          "actionId": { "type": "string", "format": "uuid", "nullable": true },
+          "createdAt": { "type": "string", "format": "date-time", "description": "UTC" },
+          "decidedAt": { "type": "string", "format": "date-time", "nullable": true, "description": "UTC" }
         }
       },
       "ConnectionCheckRequest": {
