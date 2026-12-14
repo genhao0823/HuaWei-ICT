@@ -109,6 +109,127 @@ def probe(url, marker):
     raise RuntimeError("业务探针未就绪")
 
 
+NAME = re.compile(r"[a-z][a-z0-9-]{0,62}")
+SECRET_HINT = re.compile(r"(?i).*(password|secret|token|credential|private-key).*")
+
+
+def env_name(key):
+    return key.replace("-", "_").upper()
+
+
+def frozen_config(control, task):
+    """只接受中控冻结的那一版。像密钥的名字或值在写进程前拒绝，不写进文件。"""
+    version = task.get("configVersionId")
+    if not version:
+        return {"entries": [], "secretRefs": []}
+    if not re.fullmatch(r"[0-9a-fA-F-]{36}", str(version)):
+        raise ValueError("配置版本标识无效")
+    data = control.json(str(task["id"]) + "/config")
+    if (not isinstance(data, dict) or data.get("id") != version
+            or data.get("environment") != task.get("environment")
+            or data.get("service") != task.get("service")):
+        raise ValueError("配置与发布冻结的版本不符")
+    entries = data.get("entries") or []
+    refs = data.get("secretRefs") or []
+    if not isinstance(entries, list) or not isinstance(refs, list) or len(entries) > 32 or len(refs) > 16:
+        raise ValueError("冻结配置无法读取")
+    seen = set()
+    clean = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError("冻结配置无法读取")
+        key, value = entry.get("key"), entry.get("value")
+        if (not isinstance(key, str) or not isinstance(value, str) or not NAME.fullmatch(key)
+                or not value or len(value) > 256 or any(ord(ch) < 32 for ch in value)):
+            raise ValueError("冻结配置无法读取")
+        if SECRET_HINT.search(key) or SECRET_HINT.search(value):
+            raise ValueError("配置含有不能写入进程的内容")
+        if key in seen:
+            raise ValueError("冻结配置无法读取")
+        seen.add(key)
+        clean.append({"key": key, "value": value})
+    clean.sort(key=lambda item: item["key"])
+    ref_names = []
+    for ref in refs:
+        if not isinstance(ref, str) or not NAME.fullmatch(ref) or SECRET_HINT.search(ref) or ref in seen:
+            raise ValueError("配置含有不能写入进程的内容")
+        seen.add(ref)
+        ref_names.append(ref)
+    ref_names.sort()
+    mapped = [env_name(item["key"]) for item in clean]
+    mapped += ["CLOIDE_SECRET_REF_" + env_name(ref) for ref in ref_names]
+    if len(mapped) != len(set(mapped)):
+        raise ValueError("配置项映射到了同一个进程变量")
+    return {"entries": clean, "secretRefs": ref_names}
+
+
+def env_line(key, value):
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("$", "$$")
+    return key + '="' + escaped + '"\n'
+
+
+def env_text(material):
+    lines = [env_line(env_name(item["key"]), item["value"]) for item in material["entries"]]
+    lines += [env_line("CLOIDE_SECRET_REF_" + env_name(ref), ref) for ref in material["secretRefs"]]
+    return "".join(lines)
+
+
+def process_pairs(material):
+    pairs = [(env_name(item["key"]), item["value"]) for item in material["entries"]]
+    pairs += [("CLOIDE_SECRET_REF_" + env_name(ref), ref) for ref in material["secretRefs"]]
+    return pairs
+
+
+def save_text(path, text):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as out:
+        tmp = Path(out.name)
+        try:
+            out.write(text)
+            out.flush()
+            os.fsync(out.fileno())
+        finally:
+            out.close()
+    try:
+        os.replace(tmp, path)
+        sync_dir(path.parent)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def remember_config(state, generation, material):
+    # 按代次留下配置，回滚时能放回上一份。不放进版本目录，版本目录是网站根。
+    directory = state / "process-configs"
+    directory.mkdir(exist_ok=True)
+    save(directory / (str(generation) + ".json"), material)
+
+
+def publish_config(state, material):
+    save(state / "runtime-config.json", material)
+    save_text(state / "runtime.env", env_text(material))
+
+
+def material_for(state, link_target):
+    if not link_target:
+        return {"entries": [], "secretRefs": []}
+    generation = Path(link_target).name.split("-", 1)[0]
+    path = state / "process-configs" / (generation + ".json")
+    if not path.is_file():
+        return {"entries": [], "secretRefs": []}
+    return json.loads(path.read_text())
+
+
+def apply_manager(state, material):
+    """一个发布账户只跑这一个服务，用户服务管理器的环境就是该进程重启后继承的环境。"""
+    record = state / "manager-env.json"
+    previous = json.loads(record.read_text()) if record.is_file() else []
+    if previous:
+        run("systemctl", "--user", "unset-environment", *previous)
+    pairs = process_pairs(material)
+    if pairs:
+        run("systemctl", "--user", "set-environment", *[key + "=" + value for key, value in pairs])
+    save(record, [key for key, _ in pairs])
+
+
 class Control:
     def __init__(self, config):
         origin = parse.urlsplit(config["control"])
@@ -190,23 +311,32 @@ def deploy(config, control, task, state):
         raise ValueError("活动版本必须使用执行器管理的符号链接")
     is_jar = task["kind"] == "java-jar"
     version = prepare(config, control, task, state)
-    if is_jar:
-        candidate = state / "candidate"
-        switch(candidate, version)
-        try:
-            unit(config, "restart", "candidate")
-            probe(config["candidate_probe"], config["probe_contains"])
-        finally:
-            unit(config, "stop", "candidate")
+    material = frozen_config(control, task)
+    remember_config(state, task["generation"], material)
     try:
-        switch(active, version)
         if is_jar:
+            candidate = state / "candidate"
+            switch(candidate, version)
+            try:
+                publish_config(state, material)
+                apply_manager(state, material)
+                unit(config, "restart", "candidate")
+                probe(config["candidate_probe"], config["probe_contains"])
+            finally:
+                unit(config, "stop", "candidate")
+        switch(active, version)
+        publish_config(state, material)
+        if is_jar:
+            apply_manager(state, material)
             unit(config, "restart", "active")
         probe(config["active_probe"], config["probe_contains"])
     except Exception as error:
         try:
             switch(active, previous)
+            restored = material_for(state, previous)
+            publish_config(state, restored)
             if is_jar:
+                apply_manager(state, restored)
                 unit(config, "restart" if previous else "stop", "active")
             if previous:
                 probe(config["active_probe"], config["probe_contains"])
