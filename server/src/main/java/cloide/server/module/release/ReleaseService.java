@@ -9,10 +9,13 @@ import jakarta.validation.constraints.*;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.DataClassRowMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -38,6 +41,14 @@ public class ReleaseService {
     /** 制品登记时的架构和目标节点当前架构不一致。reason 为 architecture_mismatch。 */
     public record ArchitectureGate(String artifactArch, String targetArch, Long sourceNodeId, long targetServerId,
             String reason) { }
+    /**
+     * 当前分配节点上，该服务仍在对外服务的健康发布，以及尚未终态的候选。
+     * 活动版本取 healthy 中代次最大的一行；更早的 healthy 仍留在发布历史里，但不算正在服务。
+     */
+    public record NodeVersion(long serverId, String service, String activeReleaseId, Long activeGeneration,
+            String activeArtifactId, String activeSha256, String activeAction, String inflightReleaseId,
+            String inflightStatus) { }
+    public record NodeVersions(List<NodeVersion> nodes, boolean truncated) { }
 
     private static final String SELECT = """
             SELECT r.*, a.sha256, a.kind FROM project_releases r JOIN project_artifacts a
@@ -56,6 +67,64 @@ public class ReleaseService {
         access.requireRead(project);
         return jdbc.query(SELECT + " WHERE r.project_id=? AND r.environment=? ORDER BY r.created_at DESC,r.id LIMIT 100",
                 ROW, project, env);
+    }
+
+    /** 按当前节点分配列出该服务仍在服务的版本。探针正文不进入这份名单。 */
+    public NodeVersions nodeVersions(long project, String env, String service) {
+        access.requireRead(project);
+        if (!Set.of("dev", "test", "prod").contains(env) || service == null
+                || !service.matches("[a-z][a-z0-9-]{0,62}")) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+        }
+        var servers = jdbc.query("""
+                SELECT n.server_id FROM project_nodes n
+                JOIN servers s ON s.id=n.server_id AND s.deleted=0
+                WHERE n.project_id=? AND n.environment=?
+                ORDER BY n.server_id
+                LIMIT 33
+                """, (rs, row) -> rs.getLong(1), project, env);
+        boolean truncated = servers.size() == 33;
+        if (truncated) servers = servers.subList(0, 32);
+        if (servers.isEmpty()) return new NodeVersions(List.of(), false);
+        String marks = servers.stream().map(id -> "?").collect(Collectors.joining(","));
+        var args = new ArrayList<Object>();
+        args.add(project);
+        args.add(env);
+        args.add(service);
+        args.addAll(servers);
+        record Hit(String id, long generation, String artifactId, String sha256, String action, String status) { }
+        var hits = new HashMap<Long, Hit[]>();
+        jdbc.query("""
+                SELECT server_id, id, generation, artifact_id, sha256, action, status FROM (
+                    SELECT r.server_id, r.id, r.generation, r.artifact_id, a.sha256, r.action, r.status,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY r.server_id, CASE WHEN r.status='healthy' THEN 0 ELSE 1 END
+                               ORDER BY r.generation DESC, r.id DESC
+                           ) AS rn
+                    FROM project_releases r
+                    JOIN project_artifacts a ON a.id=r.artifact_id AND a.project_id=r.project_id
+                    WHERE r.project_id=? AND r.environment=? AND r.service=? AND r.server_id IN (%s)
+                      AND r.status IN ('healthy','queued','applying','uncertain')
+                ) AS ranked WHERE rn=1
+                """.formatted(marks), (rs, row) -> {
+            var hit = new Hit(rs.getString("id"), rs.getLong("generation"), rs.getString("artifact_id"),
+                    rs.getString("sha256"), rs.getString("action"), rs.getString("status"));
+            hits.computeIfAbsent(rs.getLong("server_id"), key -> new Hit[2])
+                    ["healthy".equals(hit.status()) ? 0 : 1] = hit;
+            return hit;
+        }, args.toArray());
+        var nodes = new ArrayList<NodeVersion>();
+        for (long server : servers) {
+            Hit[] pair = hits.getOrDefault(server, new Hit[2]);
+            Hit active = pair[0];
+            Hit inflight = pair[1];
+            nodes.add(new NodeVersion(server, service,
+                    active == null ? null : active.id(), active == null ? null : active.generation(),
+                    active == null ? null : active.artifactId(), active == null ? null : active.sha256(),
+                    active == null ? null : active.action(),
+                    inflight == null ? null : inflight.id(), inflight == null ? null : inflight.status()));
+        }
+        return new NodeVersions(List.copyOf(nodes), truncated);
     }
 
     public List<Event> events(long project, String env, String id) {

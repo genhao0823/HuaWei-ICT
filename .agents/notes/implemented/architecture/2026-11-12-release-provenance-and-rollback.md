@@ -28,6 +28,8 @@
 
 发布时再去读源节点当前的 `arch` 会让节点后来换镜像改写所有旧制品。因此架构在登记时冻结。未上报的一侧不猜测成某一种架构，也不因此拒绝发布。
 
+要回答“这个节点现在跑的是哪一版”，只看当前仍分配在该环境的节点，并取该服务 healthy 里代次最大的一行。更早的 healthy 留在发布历史里。queued、applying、uncertain 单独标成候选，这样正在切换的包不会被说成已经在服务。失败和取消不进这份名单，探针正文也不进。把每一条 healthy 都标成活动版本，会让回滚之后的旧代次看起来仍在对外服务。
+
 ## 后果
 
 发布审查可以回查作业、字节、目标和实际健康回执。给定一次发布，可以对照它和同一节点上一次健康发布的提交，并点名变化路径；给定一个提交，可以列出本项目里用过它的环境和服务。补丁正文留在 GitHub，探针正文也不进这两次读取。仓库当前没有唯一的活动绑定时，只返回两个提交，不去问远端。企业需要维护可信构建环境、签名密钥和健康探针。已有证据覆盖签名静态站点的真实切换。Java 长进程与消息消费者交接、跨物理节点滚动切流及业务数据库兼容性需要各自的运行证据。
@@ -43,6 +45,8 @@ V50 双机实测从 ARM64 节点收集 10,240 字节静态包，首次上传确�
 2026-12-14 23:20（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=ReleaseProvenanceTests,GitHubComparePathsTests,ProjectPermissionMatrixTests test`，13 项通过。发布对照会丢掉补丁正文和越界路径；没有上一健康版、提交相同、仓库未绑定或绑定不唯一时不调用 GitHub。超过 2 MiB 的比较响应标记 `diff_too_large` 并不再解析。按提交反查只返回本项目的发布，超过 32 条截断。同一次核对里 OpenAPI 20 份、决策笔记 30 篇、文档链接 211 篇通过。见[变化路径计划](../../../../docs/plans/20261214-发布的变化路径.md)。真实 GitHub 比较没有跑。
 
 2026-12-14 23:30（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=ReleaseServiceTests,ArtifactMergeGateTests,ProjectPermissionMatrixTests test`，16 项通过。amd64 制品发到 arm64 节点时返回 `architecture_mismatch`，发布表保持为空；同一架构可以发布。目标节点后来改成 arm64 后，回滚同样被拒绝，当前健康版本和代次不变。节点上传记下登记时的 amd64，之后能力报告改成 arm64 不会改写该制品。人工上传的 `sourceArch` 为空。见[架构预检计划](../../../../docs/plans/20261214-发布的架构预检.md)。同一次核对里 OpenAPI 20 份、决策笔记 30 篇、文档链接 213 篇通过。双机现场没有跑。MySQL 集成测试未跑，迁移只增加可空列。告警回滚夹具原先没有 `source_arch` 列，发布前的架构读取会让该请求变成 500。2026-12-14 23:36（Asia/Shanghai）补上 V50 与 V68 后，`sh ./mvnw -B -ntp -Dtest=OperationsTests test` 3 项通过。
+
+2026-12-14 23:34（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=ReleaseServiceTests,ProjectPermissionMatrixTests test`，12 项通过。正在切换时活动版本仍是上一健康代次，失败候选离开后活动版本不变，回滚健康后活动版本换成新代次。其他项目的发布不出现在本项目节点上。已删除节点不再列出。超过 32 个节点截断。同一次核对里 OpenAPI 20 份、决策笔记 30 篇、文档链接 215 篇通过。见[节点活动版本](../../../../docs/plans/20261214-节点上的活动版本.md)。没有对照真实节点进程。没有新迁移，MySQL 集成测试未跑。
 
 从仓库根执行，使用专用中控、节点、候选 JAR 与目标架构 Agent，运行机备齐 Python 验收依赖。两个逻辑环境可共用一台物理开发机，记录验收时的真实拓扑。
 

@@ -255,6 +255,89 @@ class ReleaseServiceTests {
                 """, Long.class));
     }
 
+    @Test void eachAssignedNodeShowsTheHealthyVersionStillServing() throws Exception {
+        jdbc.update("INSERT INTO servers VALUES(13,0)");
+        jdbc.update("INSERT INTO project_nodes VALUES(1,13,'test'),(2,11,'test')");
+        var idle = releases.nodeVersions(1, "test", "orders");
+        assertFalse(idle.truncated());
+        assertEquals(List.of(11L, 13L), idle.nodes().stream().map(ReleaseService.NodeVersion::serverId).toList());
+        assertTrue(idle.nodes().stream().allMatch(node -> node.activeReleaseId() == null && node.inflightReleaseId() == null));
+        assertTrue(releases.nodeVersions(2, "test", "orders").nodes().stream()
+                .allMatch(node -> node.activeReleaseId() == null));
+
+        var first = upload("v1");
+        var queued = commit(() -> releases.deploy(1, "test", request(first, 11)));
+        var waiting = version(11);
+        assertNull(waiting.activeReleaseId());
+        assertEquals(queued.id(), waiting.inflightReleaseId());
+        assertEquals("queued", waiting.inflightStatus());
+        assertNull(version(13).inflightReleaseId());
+        assertNull(releases.nodeVersions(2, "test", "orders").nodes().getFirst().inflightReleaseId());
+
+        commit(() -> releases.claim(11, null, null, null));
+        report(11, queued, "healthy");
+        var serving = version(11);
+        assertEquals(queued.id(), serving.activeReleaseId());
+        assertEquals(1L, serving.activeGeneration());
+        assertEquals(first.id(), serving.activeArtifactId());
+        assertEquals(first.sha256(), serving.activeSha256());
+        assertEquals("deploy", serving.activeAction());
+        assertNull(serving.inflightReleaseId());
+        assertTrue(releases.nodeVersions(1, "test", "billing").nodes().stream()
+                .allMatch(node -> node.activeReleaseId() == null));
+
+        var second = upload("v2");
+        var candidate = commit(() -> releases.deploy(1, "test", request(second, 11)));
+        commit(() -> releases.claim(11, null, null, null));
+        var applying = version(11);
+        assertEquals(queued.id(), applying.activeReleaseId());
+        assertEquals(candidate.id(), applying.inflightReleaseId());
+        assertEquals("applying", applying.inflightStatus());
+        report(11, candidate, "failed");
+        assertEquals(queued.id(), version(11).activeReleaseId());
+        assertNull(version(11).inflightReleaseId());
+
+        var third = upload("v3");
+        var upgrade = commit(() -> releases.deploy(1, "test", request(third, 11)));
+        commit(() -> releases.claim(11, null, null, null));
+        report(11, upgrade, "healthy");
+        var rolled = commit(() -> releases.rollback(1, "test", upgrade.id(), new ReleaseService.Retry(UUID.randomUUID())));
+        commit(() -> releases.claim(11, null, null, null));
+        report(11, rolled, "healthy");
+        var current = version(11);
+        assertEquals(rolled.id(), current.activeReleaseId());
+        assertEquals("rollback", current.activeAction());
+        assertEquals(4L, current.activeGeneration());
+        assertEquals(first.sha256(), current.activeSha256());
+
+        jdbc.update("UPDATE servers SET deleted=1 WHERE id=13");
+        assertEquals(List.of(11L), releases.nodeVersions(1, "test", "orders").nodes().stream()
+                .map(ReleaseService.NodeVersion::serverId).toList());
+        assertEquals(List.of(12L), releases.nodeVersions(1, "prod", "orders").nodes().stream()
+                .map(ReleaseService.NodeVersion::serverId).toList());
+        assertEquals(ErrorCode.INVALID_REQUEST_PARAMETER, assertThrows(BusinessException.class,
+                () -> releases.nodeVersions(1, "Prod", "orders")).getErrorCode());
+        assertEquals(ErrorCode.INVALID_REQUEST_PARAMETER, assertThrows(BusinessException.class,
+                () -> releases.nodeVersions(1, "test", "Orders")).getErrorCode());
+    }
+
+    @Test void nodeVersionListStopsAtThirtyTwo() {
+        for (int id = 20; id <= 51; id++) {
+            jdbc.update("INSERT INTO servers VALUES(?,0)", id);
+            jdbc.update("INSERT INTO project_nodes VALUES(1,?,'test')", id);
+        }
+        var page = releases.nodeVersions(1, "test", "orders");
+        assertTrue(page.truncated());
+        assertEquals(32, page.nodes().size());
+        assertEquals(11L, page.nodes().getFirst().serverId());
+        assertEquals(50L, page.nodes().get(31).serverId());
+    }
+
+    private ReleaseService.NodeVersion version(long server) {
+        return releases.nodeVersions(1, "test", "orders").nodes().stream()
+                .filter(node -> node.serverId() == server).findFirst().orElseThrow();
+    }
+
     private void putArch(long server, String arch) {
         jdbc.update("DELETE FROM node_job_capabilities WHERE server_id=?", server);
         jdbc.update("INSERT INTO node_job_capabilities(server_id,details_json) VALUES (?, ? FORMAT JSON)",
