@@ -104,6 +104,18 @@ public class ReleaseService {
      * 人工上传没有构建节点来源时仍是空的 409，不使用这个原因。
      */
     public record PromotionGate(String service, String delivery, String reason) { }
+    /**
+     * 生产新发布的一次性授权。有效期由调用方给出，最长 24 小时，过期不能再开新代次。
+     * 绑定制品、节点、配置版本、迁移声明和链接。换了其中任何一项就对不上。
+     */
+    public record Authorize(@NotNull UUID requestId, @NotNull UUID artifactId, @Positive long serverId,
+            @NotNull @Pattern(regexp="[a-z][a-z0-9-]{0,62}") String service,
+            @Pattern(regexp="none|expand|contract") String migration, UUID configVersionId,
+            @Pattern(regexp="http|consumer") String delivery, @NotNull LocalDateTime expiresAt) { }
+    public record Authorization(String id, String environment, String service, long serverId, String artifactId,
+            String configVersionId, String migrationPhase, String delivery, LocalDateTime expiresAt, long approvedBy) { }
+    /** reason 为 authorization_missing 或 authorization_expired。回滚不使用这个门。 */
+    public record AuthorizationGate(String service, String delivery, String reason) { }
 
     private static final java.util.regex.Pattern NAME = java.util.regex.Pattern.compile("[a-z][a-z0-9-]{0,62}");
     private static final java.util.regex.Pattern SECRET_MATERIAL = java.util.regex.Pattern.compile(
@@ -306,6 +318,8 @@ public class ReleaseService {
         requireConfig(project, env, service, configVersionId);
         requireCompatibleArchitecture(project, server, artifactId);
         requireDelivery(project, service, artifactId, delivery);
+        requireProductionAuthorization(project, env, service, server, artifactId, phase, configVersionId, delivery,
+                rollbackOf);
         String id = UUID.randomUUID().toString();
         jdbc.update("""
                 UPDATE release_targets SET generation=generation+1 WHERE project_id=? AND environment=? AND service=?
@@ -678,6 +692,82 @@ public class ReleaseService {
             throw new BusinessException(ErrorCode.RESOURCE_CONFLICT,
                     new ConfigBinding(env, service, configVersionId, "config_environment"));
         }
+    }
+
+    /**
+     * 生产新发布要先有一份未过期、且对象完全相同的授权。测试和开发不走这道门。
+     * 回滚沿用已经创建的发布路径，不再要求把上一版重新批一次，否则坏版本撤不回来。
+     * 同一 requestId 的发布重放在调用前已经返回，过期不会改写已经排队的那一代。
+     */
+    private void requireProductionAuthorization(long project, String env, String service, long server, String artifactId,
+            String phase, String configVersionId, String delivery, String rollbackOf) {
+        if (rollbackOf != null || !"prod".equals(env)) return;
+        var expires = jdbc.query("""
+                SELECT expires_at FROM release_authorizations
+                WHERE project_id=? AND environment=? AND service=? AND server_id=? AND artifact_id=?
+                  AND migration_phase=? AND delivery=?
+                  AND ((config_version_id IS NULL AND ? IS NULL) OR config_version_id=?)
+                ORDER BY expires_at DESC LIMIT 1
+                """, (rs, row) -> rs.getObject(1, LocalDateTime.class),
+                project, env, service, server, artifactId, phase, delivery, configVersionId, configVersionId);
+        if (expires.isEmpty() || !expires.getFirst().isAfter(now())) {
+            throw new BusinessException(ErrorCode.RESOURCE_CONFLICT, new AuthorizationGate(service, delivery,
+                    expires.isEmpty() ? "authorization_missing" : "authorization_expired"));
+        }
+    }
+
+    /**
+     * 只给生产发授权。同一请求重放返回原行，不把有效期顺延。
+     * 有效期必须晚于现在，并且不超过 24 小时，避免一份授权一直盖住后来的换包。
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Authorization authorize(long project, String env, Authorize request) {
+        requireRelease(project, env);
+        if (!"prod".equals(env)) throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+        String artifactId = request.artifactId().toString();
+        artifacts.find(project, artifactId);
+        if (!assigned(project, env, request.serverId())) throw new BusinessException(ErrorCode.FORBIDDEN);
+        String phase = migrationPhase(request.migration());
+        String delivery = deliveryOf(request.delivery());
+        String configVersionId = request.configVersionId() == null ? null : request.configVersionId().toString();
+        requireConfig(project, env, request.service(), configVersionId);
+        requireDelivery(project, request.service(), artifactId, delivery);
+        long user = access.principal().id();
+        var existing = findAuthorization(project, user, request.requestId().toString());
+        if (existing != null) {
+            if (existing.serverId() != request.serverId() || !request.service().equals(existing.service())
+                    || !artifactId.equals(existing.artifactId()) || !phase.equals(existing.migrationPhase())
+                    || !delivery.equals(existing.delivery())
+                    || !Objects.equals(configVersionId, existing.configVersionId())
+                    || !request.expiresAt().equals(existing.expiresAt())) throw conflict();
+            return existing;
+        }
+        LocalDateTime current = now();
+        if (!request.expiresAt().isAfter(current) || request.expiresAt().isAfter(current.plusHours(24))) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+        }
+        String id = UUID.randomUUID().toString();
+        jdbc.update("""
+                INSERT INTO release_authorizations
+                  (id,request_id,project_id,environment,service,server_id,artifact_id,config_version_id,
+                   migration_phase,delivery,expires_at,approved_by,created_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """, id, request.requestId().toString(), project, env, request.service(), request.serverId(),
+                artifactId, configVersionId, phase, delivery, request.expiresAt(), user, current);
+        return findAuthorization(project, user, request.requestId().toString());
+    }
+
+    private Authorization findAuthorization(long project, long user, String requestId) {
+        return jdbc.query("""
+                SELECT id, environment, service, server_id, artifact_id, config_version_id, migration_phase, delivery,
+                       expires_at, approved_by
+                FROM release_authorizations
+                WHERE project_id=? AND approved_by=? AND request_id=?
+                """, (rs, row) -> new Authorization(rs.getString("id"), rs.getString("environment"),
+                rs.getString("service"), rs.getLong("server_id"), rs.getString("artifact_id"),
+                rs.getString("config_version_id"), rs.getString("migration_phase"), rs.getString("delivery"),
+                rs.getObject("expires_at", LocalDateTime.class), rs.getLong("approved_by")),
+                project, user, requestId).stream().findFirst().orElse(null);
     }
 
     /** 暂停只拒绝新的代次。同一 requestId 的重放在调用前已经返回。 */

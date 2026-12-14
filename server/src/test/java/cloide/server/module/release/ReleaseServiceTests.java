@@ -57,7 +57,8 @@ class ReleaseServiceTests {
                 new ClassPathResource("db/migration/V70__release_migration_phase.sql"),
                 new ClassPathResource("db/migration/V71__service_config_versions.sql"),
                 new ClassPathResource("db/migration/V84__release_delivery.sql"),
-                new ClassPathResource("db/migration/V85__artifact_source_toolchains.sql")).execute(source);
+                new ClassPathResource("db/migration/V85__artifact_source_toolchains.sql"),
+                new ClassPathResource("db/migration/V86__release_authorizations.sql")).execute(source);
         jdbc = new JdbcTemplate(source);
         jdbc.execute("CREATE TABLE servers(id BIGINT,deleted INTEGER)");
         jdbc.execute("CREATE TABLE project_nodes(project_id BIGINT,server_id BIGINT, environment VARCHAR)");
@@ -145,9 +146,10 @@ class ReleaseServiceTests {
         assertThrows(BusinessException.class, () -> commit(() -> releases.deploy(1,"prod",production)),
                 "人工关联成功测试的文件不能独立证明是本次运行的构建产物");
         jdbc.update("UPDATE project_artifacts SET source_node_id=11 WHERE id=?",first.id());
+        allowProd(first, 12, null, null, null);
         var prod = commit(() -> releases.deploy(1,"prod",production));
         assertEquals(first.sha256(), prod.sha256());
-        verify(access, times(3)).requireAdmin();
+        verify(access, times(4)).requireAdmin();
         var upgrade = commit(() -> releases.deploy(1,"test",request(second,11)));
         commit(() -> releases.claim(11,null,null,null));
         report(11, upgrade, "uncertain");
@@ -442,6 +444,14 @@ class ReleaseServiceTests {
         return new ReleaseService.Deploy(UUID.randomUUID(), UUID.fromString(artifact.id()), server, "orders", migration);
     }
 
+    private ReleaseService.Authorization allowProd(ArtifactService.Artifact artifact, long server, String migration,
+            String configId, String delivery) {
+        return commit(() -> releases.authorize(1, "prod", new ReleaseService.Authorize(UUID.randomUUID(),
+                UUID.fromString(artifact.id()), server, "orders", migration,
+                configId == null ? null : UUID.fromString(configId), delivery,
+                LocalDateTime.ofInstant(clock.instant().plus(Duration.ofHours(1)), ZoneOffset.UTC))));
+    }
+
     @Test void configVersionIsFrozenPerEnvironmentAndDoesNotStoreSecretValues() throws Exception {
         var leaked = new ReleaseService.ConfigPublish(UUID.randomUUID(), "orders",
                 List.of(new ReleaseService.ConfigEntry("db-password", "8080")), List.of());
@@ -502,6 +512,7 @@ class ReleaseServiceTests {
         report(11, rolled, "healthy");
 
         jdbc.update("UPDATE project_artifacts SET source_node_id=11 WHERE id=?", first.id());
+        allowProd(first, 12, null, prodConfig.id(), null);
         var production = commit(() -> releases.deploy(1, "prod", deploy(first, 12, prodConfig.id())));
         assertEquals(first.id(), production.artifactId());
         assertEquals(prodConfig.id(), production.configVersionId());
@@ -560,6 +571,7 @@ class ReleaseServiceTests {
         assertEquals(0, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM project_releases WHERE environment='prod'", Integer.class));
 
+        allowProd(jar, 12, null, null, "consumer");
         var promoted = commit(() -> releases.deploy(1, "prod", new ReleaseService.Deploy(UUID.randomUUID(),
                 UUID.fromString(jar.id()), 12L, "orders", null, null, "consumer")));
         assertEquals("consumer", promoted.delivery());
@@ -576,9 +588,85 @@ class ReleaseServiceTests {
                 new ReleaseService.Deploy(UUID.randomUUID(), UUID.fromString(site.id()), 12L, "orders", null, null,
                         "consumer"))));
         assertEquals(new ReleaseService.PromotionGate("orders", "consumer", "test_link_missing"), siteBlocked.getData());
+        allowProd(site, 12, null, null, null);
         var siteProd = commit(() -> releases.deploy(1, "prod", request(site, 12)));
         assertEquals("http", siteProd.delivery());
         assertEquals(site.id(), siteProd.artifactId());
+    }
+
+    @Test void productionAuthorizationBindsTheExactChange() throws Exception {
+        var jar = upload("java-jar", "jar-v1");
+        jdbc.update("UPDATE project_artifacts SET source_node_id=11 WHERE id=?", jar.id());
+        var tested = commit(() -> releases.deploy(1, "test", request(jar, 11)));
+        commit(() -> releases.claim(11, null, null, null));
+        report(11, tested, "healthy");
+
+        assertEquals(ErrorCode.INVALID_REQUEST_PARAMETER, assertThrows(BusinessException.class,
+                () -> releases.authorize(1, "test", new ReleaseService.Authorize(UUID.randomUUID(),
+                        UUID.fromString(jar.id()), 12, "orders", null, null, null,
+                        LocalDateTime.ofInstant(clock.instant().plus(Duration.ofHours(1)), ZoneOffset.UTC))))
+                .getErrorCode());
+        var tooLong = assertThrows(BusinessException.class, () -> releases.authorize(1, "prod",
+                new ReleaseService.Authorize(UUID.randomUUID(), UUID.fromString(jar.id()), 12, "orders", null, null,
+                        null, LocalDateTime.ofInstant(clock.instant().plus(Duration.ofHours(25)), ZoneOffset.UTC))));
+        assertEquals(ErrorCode.INVALID_REQUEST_PARAMETER, tooLong.getErrorCode());
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM release_authorizations", Integer.class));
+
+        var grant = allowProd(jar, 12, null, null, null);
+        assertEquals(grant, commit(() -> releases.authorize(1, "prod", new ReleaseService.Authorize(
+                UUID.fromString(jdbc.queryForObject(
+                        "SELECT request_id FROM release_authorizations WHERE id=?", String.class, grant.id())),
+                UUID.fromString(jar.id()), 12, "orders", null, null, null, grant.expiresAt()))));
+        var otherJar = upload("java-jar", "jar-v2");
+        jdbc.update("UPDATE project_artifacts SET source_node_id=11 WHERE id=?", otherJar.id());
+        var otherTest = commit(() -> releases.deploy(1, "test", request(otherJar, 11)));
+        commit(() -> releases.claim(11, null, null, null));
+        report(11, otherTest, "healthy");
+        var changed = assertThrows(BusinessException.class, () -> commit(() -> releases.deploy(1, "prod",
+                request(otherJar, 12))));
+        assertEquals(new ReleaseService.AuthorizationGate("orders", "http", "authorization_missing"), changed.getData());
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM project_releases WHERE environment='prod'", Integer.class));
+
+        jdbc.update("INSERT INTO servers VALUES(16,0)");
+        jdbc.update("INSERT INTO project_nodes VALUES(1,16,'prod')");
+        var otherNode = assertThrows(BusinessException.class, () -> commit(() -> releases.deploy(1, "prod",
+                request(jar, 16))));
+        assertEquals(new ReleaseService.AuthorizationGate("orders", "http", "authorization_missing"),
+                otherNode.getData());
+
+        var request = request(jar, 12);
+        var prod = commit(() -> releases.deploy(1, "prod", request));
+        commit(() -> releases.claim(12, null, null, null));
+        report(12, prod, "healthy");
+        var later = sweptAfter(Duration.ofHours(2), new AppProperties());
+        assertEquals(prod.id(), commit(() -> later.deploy(1, "prod", request)).id());
+        var next = upload("java-jar", "jar-v3");
+        jdbc.update("UPDATE project_artifacts SET source_node_id=11 WHERE id=?", next.id());
+        var nextTest = commit(() -> releases.deploy(1, "test", request(next, 11)));
+        commit(() -> releases.claim(11, null, null, null));
+        report(11, nextTest, "healthy");
+        var expiredGrant = allowProd(next, 12, null, null, null);
+        var expired = assertThrows(BusinessException.class, () -> commit(() -> later.deploy(1, "prod",
+                request(next, 12))));
+        assertEquals(new ReleaseService.AuthorizationGate("orders", "http", "authorization_expired"), expired.getData());
+        assertEquals(expiredGrant.id(), jdbc.queryForObject(
+                "SELECT id FROM release_authorizations WHERE artifact_id=?", String.class, next.id()));
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM project_releases WHERE environment='prod'", Integer.class));
+
+        var second = upload("java-jar", "jar-v4");
+        jdbc.update("UPDATE project_artifacts SET source_node_id=11 WHERE id=?", second.id());
+        var secondTest = commit(() -> releases.deploy(1, "test", request(second, 11)));
+        commit(() -> releases.claim(11, null, null, null));
+        report(11, secondTest, "healthy");
+        allowProd(second, 12, null, null, null);
+        var upgraded = commit(() -> releases.deploy(1, "prod", request(second, 12)));
+        commit(() -> releases.claim(12, null, null, null));
+        report(12, upgraded, "healthy");
+        var rolled = commit(() -> later.rollback(1, "prod", upgraded.id(), new ReleaseService.Retry(UUID.randomUUID())));
+        assertEquals("rollback", rolled.action());
+        assertEquals(prod.artifactId(), rolled.artifactId());
     }
 
     @Test void httpAndConsumerEachKeepTheNewestHealthyRelease() throws Exception {

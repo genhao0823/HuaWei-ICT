@@ -37,7 +37,9 @@ import cloide.server.module.workspace.service.WorkspaceService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -206,6 +208,9 @@ class ProjectPermissionMatrixTests {
 
         // 平台管理员可把已在测试环境健康、且有节点来源的同一制品提升到生产：只多出这一条发布请求。
         login(ADMIN);
+        releases.authorize(A, "prod", new ReleaseService.Authorize(UUID.randomUUID(),
+                UUID.fromString(fx.artifactId), PROD_NODE, "orders", null, null, null,
+                LocalDateTime.ofInstant(clock.instant().plus(Duration.ofHours(1)), ZoneOffset.UTC)));
         var promoted = (ReleaseService.Release) prodDeploy.call(A);
         assertEquals("queued", promoted.status());
         assertEquals(before.get("project_releases") + 1, fx.count("project_releases"));
