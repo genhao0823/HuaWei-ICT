@@ -145,6 +145,27 @@ class WorkspaceBaselineTests {
     }
 
     @Test
+    void retargetRejectsCleanTreeWhoseHeadLeftTheRecordedBaseline() {
+        insertSync(SNAPSHOT, "ready");
+        insertSync(SNAPSHOT_B, "ready");
+        var row = workspaces.register(PROJECT, NODE, OWNER, "Orders", "orders", true, SNAPSHOT);
+        login(2);
+        workspaces.observe(NODE, row.id(), 1, "running");
+        String drifted = "d".repeat(40);
+        workspaces.reportWorkingTree(NODE, row.id(), 1, drifted, true, 0, List.of());
+        var error = assertThrows(BusinessException.class,
+                () -> tx.execute(s -> workspaces.retarget(PROJECT, row.id(), UUID.randomUUID(), 1, SNAPSHOT_B)));
+        assertEquals(ErrorCode.WORKSPACE_BASELINE_BLOCKED, error.getErrorCode());
+        var data = (Map<?, ?>) error.getData();
+        assertEquals("head_diverged", data.get("reason"));
+        assertEquals(COMMIT, data.get("recordedCommitSha"));
+        assertEquals(drifted, data.get("headSha"));
+        assertEquals("c".repeat(40), data.get("targetCommitSha"));
+        assertEquals(SNAPSHOT, jdbc.queryForObject("SELECT snapshot_id FROM workspaces WHERE id=?", String.class, row.id()));
+        assertEquals(1L, jdbc.queryForObject("SELECT runtime_generation FROM workspaces WHERE id=?", Long.class, row.id()));
+    }
+
+    @Test
     void revokedBindingDoesNotCreateWorkspace() {
         jdbc.update("UPDATE project_repository_bindings SET active=NULL WHERE remote_id=?", REMOTE);
         insertSync(SNAPSHOT, "ready");

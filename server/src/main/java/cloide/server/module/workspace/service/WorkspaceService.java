@@ -308,6 +308,10 @@ public class WorkspaceService {
             if (!Boolean.TRUE.equals(tree.clean()) || (tree.untracked() != null && tree.untracked() > 0)) {
                 throw blocked("working_tree_dirty", row, tree);
             }
+            // 干净但 HEAD 已经不是账本上的基线时，不能把换基线写成成功。调用方要同时看到原提交、现场提交和目标提交。
+            if (row.commitSha() != null && !row.commitSha().equals(tree.head())) {
+                throw diverged(row, tree, baseline.commitSha());
+            }
         }
         long nextGeneration = row.generation + 1;
         jdbc.update("""
@@ -425,6 +429,17 @@ public class WorkspaceService {
             data.put("summary", tree.summary());
             data.put("headSha", tree.head());
         }
+        return new BusinessException(ErrorCode.WORKSPACE_BASELINE_BLOCKED, data);
+    }
+
+    private static BusinessException diverged(Workspace row, TreeState tree, String targetCommitSha) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("reason", "head_diverged");
+        data.put("generation", row.generation);
+        data.put("expectedGeneration", row.generation);
+        data.put("recordedCommitSha", row.commitSha());
+        data.put("headSha", tree.head());
+        data.put("targetCommitSha", targetCommitSha);
         return new BusinessException(ErrorCode.WORKSPACE_BASELINE_BLOCKED, data);
     }
 

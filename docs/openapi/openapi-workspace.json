@@ -643,7 +643,7 @@
             "description": "工作区或快照不可见"
           },
           "409": {
-            "description": "代次不匹配、工作树不干净或未上报（40913），快照来源或同步未就绪（40910/40911/40912），或幂等键冲突"
+            "description": "代次不匹配、工作树不干净、未上报，或上报的 HEAD 与已记录基线提交不一致（40913，data.reason 为 head_diverged 时同时给出 recordedCommitSha、headSha、targetCommitSha），快照来源或同步未就绪（40910/40911/40912），或幂等键冲突"
           }
         }
       }
