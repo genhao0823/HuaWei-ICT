@@ -4,7 +4,7 @@
 
 ## 先说结论
 
-测试和生产使用同一份带摘要的制品。生产部署要求制品来自已登记的构建节点，并已在该服务的测试环境健康发布。回滚以新的发布代次切回上一健康版本，生产请求和已发生的业务事务保留各自记录。
+测试和生产使用同一份带摘要的制品。生产部署要求制品来自已登记的构建节点，并已在该服务的测试环境健康发布。回滚以新的发布代次切回上一健康版本，生产请求和已发生的业务事务保留各自记录。HTTP 站点和后台消费者使用各自的链接：消费者发布失败时，站点活动链接留在原地。
 
 ## 问题
 
@@ -23,6 +23,8 @@
 库结构只按发布上的声明排序：none、expand、contract。没有健康的 expand 时拒绝 contract。最近一次健康的结构声明是 expand 时，兼容窗口开着，回滚应用仍然允许。这份声明变成健康的 contract 之后，窗口关上，回滚被拒绝，当前健康版本留下。失败的 contract 不算关上窗口。回滚行自己的声明是 none，不把已收缩的结构改回去。中控不执行这些 SQL，也不记录备份字节。
 
 环境配置按项目、环境、服务发版本。发布若指明版本，就冻结这个 ID；缺省保持空，不自动改成当时的最新版本。之后再发新版本，不改写已经记下的发布。回滚沿用被恢复的那次发布的配置版本。测试配置不能拿去发生产。条目里的名字或值一旦像密钥，整次发布拒绝，表里不留那次内容。密钥引用只存名字。正在执行的目标节点才能读到这份冻结配置。
+
+一次发布在创建时冻结投递方式，缺省是 `http`。`http` 切换站点活动链接。`consumer` 只接受 `java-jar`；静态包在增加代次之前返回 `consumer_requires_jar`。执行器只在本机配置与这次发布同为 `consumer` 时切换 `consumer` 链接和消费者单元，不移动 `active`。两边不一致时，在下载制品和切换之前失败。回滚沿用当前健康发布的投递方式，把上一健康制品装回同一条链接。未声明的旧发布保持 `http`，不会改去动消费者链接。
 
 节点认领后失联时，applying 不能只靠节点回执离开，否则该服务的发布和回滚会被一直拒绝。中控每 30 秒扫描一次，把超过 `cloide.release.applying-timeout-minutes`（默认 30 分钟）仍是 applying 的发布转为 uncertain；之后节点的三种回执都能覆盖它。人工核实后可以取消作废，作废后该服务才能重新发布。被作废的发布收到迟到回执只记一条 `late_receipt` 事件，不改状态：节点执行器每轮先补报未确认回执，拒绝会让它停在补报上，不再领取任何新发布。
 
@@ -44,11 +46,15 @@
 
 把 `runtime.env` 放进版本目录，静态站点的网站根就会把这份文件发出去。因此配置留在状态目录。每代去改已经装好的单元文件，会让安装方准备的端口和探针路径被执行器重写。一个发布账户只跑这一个服务，所以只更新该用户服务管理器的环境。
 
+让消费者和 HTTP 共用 `active`。一次消费者探针失败就会把正在服务的站点切走。因此消费者使用 `consumer` 链接。把投递方式留到认领时再读最新配置，排队中的发布会被后来的修改改道。因此在创建时冻结。缺省若是 `consumer`，旧的站点发布会去动消费者链接。因此缺省是 `http`。
+
 ## 后果
 
 发布审查可以回查作业、字节、目标和实际健康回执。给定一次发布，可以对照它和同一节点上一次健康发布的提交，并点名变化路径；给定一个提交，可以列出本项目里用过它的环境和服务。补丁正文留在 GitHub，探针正文也不进这两次读取。仓库当前没有唯一的活动绑定时，只返回两个提交，不去问远端。企业需要维护可信构建环境、签名密钥和健康探针。已有证据覆盖签名静态站点的真实切换。Java 长进程与消息消费者交接、跨物理节点滚动切流及业务数据库兼容性需要各自的运行证据。
 
 超时扫描让卡住的发布可见、可处理，代价是慢发布会被转成待核实，需要人工看一眼；部署确实很慢的环境应调大时限。作废只改中控记录，不回滚节点上已经切换的版本，实际状态以人工核实为准。配置版本在中控冻结。执行器把非密钥项和密钥引用名写到版本目录外的 `runtime-config.json`、`runtime.env`，并按代次留在 `process-configs`。Java 重启前交给该发布账户的 systemd 用户管理器；引用名不是密钥值。像密钥的名字或值在写文件前拒绝。静态站点不调用 systemctl。一个发布账户只跑这一个服务，所以用 `set-environment`，不改已经装好的单元文件。真实环境上两个环境跑同一制品仍未核对。
+
+消费者和站点的链接已经分开。中控不探测消费者进程，健康与否仍以节点回执为准。真实节点上的消费者交接、不停机切换和多节点切流仍未做。
 
 ## 验证
 
@@ -70,6 +76,8 @@ V50 双机实测从 ARM64 节点收集 10,240 字节静态包，首次上传确�
 
 2026-12-15 00:49（Asia/Shanghai）在 `deploy/release` 运行 `python3 -m unittest -v test_node`，6 项通过。同一制品在两个状态目录得到不同的 `runtime.env`，配置文件不出现在活动版本目录里。Java 探针失败后正式单元回到上一份地址；下一份没有配置时清掉上一份变量。像密钥的值不出现在回执和状态目录的任何文件里。见[发布进程配置](../../../../docs/plans/20261215-发布进程配置.md)。决策笔记 30 篇通过，文档链接检查 231 篇通过。真实双环境进程没有跑。没有新的服务端接口，OpenAPI 未改。
 
+2026-12-15 02:53（Asia/Shanghai）在 `deploy/release` 运行 `python3 -m unittest -v test_node`，8 项通过。消费者探针失败后 `consumer` 链接回到上一版，`active` 仍不存在；随后的 HTTP 发布只切换 `active`。本机仍是消费者时，HTTP 任务在下载前失败。同一次在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=ReleaseServiceTests,OperationsTests,ProjectPermissionMatrixTests test`，31 项通过。静态包声明 `consumer` 时返回 `consumer_requires_jar`，发布表保持为空。Java 包冻结为 `consumer`，回滚沿用该投递方式并装回上一健康制品。见[后台消费者投递](../../../../docs/plans/20261215-后台消费者投递.md)。同一次 02:55（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp test`，1222 项，0 失败。`SourceSyncTests` 22 项错误仍是本机 Git `gpg.format=ssh` 被 JGit 拒绝。OpenAPI 20 份通过，决策笔记 31 篇通过，文档链接 260 篇通过。真实节点上的消费者交接没有跑。MySQL 集成测试未在本机跑，迁移只增加带默认值的非空列。
+
 从仓库根执行，使用专用中控、节点、候选 JAR 与目标架构 Agent，运行机备齐 Python 验收依赖。两个逻辑环境可共用一台物理开发机，记录验收时的真实拓扑。
 
 ```sh
@@ -78,4 +86,4 @@ python scripts/api-test/run-project-jobs-e2e.py --central CENTRAL_ALIAS --worker
 
 ## 适用范围
 
-`server/src/main/java/cloide/server/module/release/`、`GitHubApp.changedPaths`、`deploy/agent/publish-build.py`、`deploy/release/` 和[节点构建制品协议](../../../../docs/protocol/node-jobs-v1.md)。
+`server/src/main/java/cloide/server/module/release/`、`server/src/main/resources/db/migration/V84__release_delivery.sql`、`GitHubApp.changedPaths`、`deploy/agent/publish-build.py`、`deploy/release/` 和[节点构建制品协议](../../../../docs/protocol/node-jobs-v1.md)。

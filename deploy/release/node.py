@@ -304,12 +304,34 @@ def unit(config, op, slot):
     run("systemctl", "--user", op, name)
 
 
+def delivery_of(task, config):
+    """本机配置和这次发布必须是同一种投递。未声明按 HTTP，避免旧任务改走消费者链接。"""
+    requested = task.get("delivery") or "http"
+    local = config.get("delivery") or "http"
+    if requested not in ("http", "consumer") or local not in ("http", "consumer"):
+        raise ValueError("发布投递方式无效")
+    if requested != local:
+        raise ValueError("发布投递方式与本机服务不符")
+    if requested == "consumer":
+        if task.get("kind") != "java-jar":
+            raise ValueError("后台消费者只接受 Java 包")
+        for key in ("consumer_unit", "consumer_probe", "candidate_unit", "candidate_probe"):
+            if not config.get(key):
+                raise ValueError("后台消费者缺少本机单元或探针")
+    return requested
+
+
 def deploy(config, control, task, state):
-    active = state / "active"
-    previous = os.readlink(active) if active.is_symlink() else None
-    if active.exists() and previous is None:
+    delivery = delivery_of(task, config)
+    # 消费者用自己的链接和单元。站点活动链接留给 HTTP，失败时也不去动它。
+    link_name = "consumer" if delivery == "consumer" else "active"
+    link = state / link_name
+    previous = os.readlink(link) if link.is_symlink() else None
+    if link.exists() and previous is None:
         raise ValueError("活动版本必须使用执行器管理的符号链接")
     is_jar = task["kind"] == "java-jar"
+    probe_url = config["consumer_probe"] if delivery == "consumer" else config["active_probe"]
+    unit_slot = "consumer" if delivery == "consumer" else "active"
     version = prepare(config, control, task, state)
     material = frozen_config(control, task)
     remember_config(state, task["generation"], material)
@@ -324,25 +346,27 @@ def deploy(config, control, task, state):
                 probe(config["candidate_probe"], config["probe_contains"])
             finally:
                 unit(config, "stop", "candidate")
-        switch(active, version)
+        switch(link, version)
         publish_config(state, material)
         if is_jar:
             apply_manager(state, material)
-            unit(config, "restart", "active")
-        probe(config["active_probe"], config["probe_contains"])
+            unit(config, "restart", unit_slot)
+        probe(probe_url, config["probe_contains"])
     except Exception as error:
         try:
-            switch(active, previous)
+            switch(link, previous)
             restored = material_for(state, previous)
             publish_config(state, restored)
             if is_jar:
                 apply_manager(state, restored)
-                unit(config, "restart" if previous else "stop", "active")
+                unit(config, "restart" if previous else "stop", unit_slot)
             if previous:
-                probe(config["active_probe"], config["probe_contains"])
+                probe(probe_url, config["probe_contains"])
         except Exception:
             return "uncertain", "恢复上一版本时无法确认健康状态，请核对节点和业务探针"
         return "failed", "候选版本切换失败，已恢复发布前的目标；" + type(error).__name__
+    if delivery == "consumer":
+        return "healthy", "制品签名和摘要校验成功，后台消费者探针通过"
     return "healthy", "制品签名和摘要校验成功，活动版本业务探针通过"
 
 

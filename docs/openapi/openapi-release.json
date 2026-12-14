@@ -295,7 +295,7 @@
             "description": "指定范围内未找到资源"
           },
           "409": {
-            "description": "状态冲突、数据损坏、幂等冲突或未满足提升条件。制品登记架构与目标节点当前架构都不为空且不相等时，data 含 artifactArch、targetArch、sourceNodeId、targetServerId 和 reason=architecture_mismatch，并且不新增发布。服务处于暂停时，data 为 ReleaseHold 且 paused 为 true，同样不新增发布。migration 为 contract 但还没有健康的 expand 时，data 为 MigrationGate 且 reason=contract_without_expand，不新增发布。configVersionId 属于别的环境或服务时，data 为 ConfigBinding 且 reason=config_environment，不新增发布"
+            "description": "状态冲突、数据损坏、幂等冲突或未满足提升条件。制品登记架构与目标节点当前架构都不为空且不相等时，data 含 artifactArch、targetArch、sourceNodeId、targetServerId 和 reason=architecture_mismatch，并且不新增发布。服务处于暂停时，data 为 ReleaseHold 且 paused 为 true，同样不新增发布。migration 为 contract 但还没有健康的 expand 时，data 为 MigrationGate 且 reason=contract_without_expand，不新增发布。configVersionId 属于别的环境或服务时，data 为 ConfigBinding 且 reason=config_environment，不新增发布。delivery 为 consumer 但制品不是 java-jar 时，data 为 DeliveryGate 且 reason=consumer_requires_jar，不新增发布"
           }
         }
       },
@@ -437,7 +437,7 @@
             "description": "指定范围内未找到资源"
           },
           "409": {
-            "description": "状态冲突、数据损坏、幂等冲突或未满足提升条件。上一健康制品的登记架构与该节点当前架构都不为空且不相等时，data 含 artifactArch、targetArch、sourceNodeId、targetServerId 和 reason=architecture_mismatch，当前健康版本保持不变。服务处于暂停时，data 为 ReleaseHold 且 paused 为 true，当前健康版本同样保持不变。最近一次健康的结构声明已是 contract 时，data 为 MigrationGate 且 reason=schema_contracted，当前健康版本保持不变"
+            "description": "状态冲突、数据损坏、幂等冲突或未满足提升条件。上一健康制品的登记架构与该节点当前架构都不为空且不相等时，data 含 artifactArch、targetArch、sourceNodeId、targetServerId 和 reason=architecture_mismatch，当前健康版本保持不变。服务处于暂停时，data 为 ReleaseHold 且 paused 为 true，当前健康版本同样保持不变。最近一次健康的结构声明已是 contract 时，data 为 MigrationGate 且 reason=schema_contracted，当前健康版本保持不变。当前发布是 consumer 但上一健康制品不是 java-jar 时，data 为 DeliveryGate 且 reason=consumer_requires_jar，当前健康版本保持不变"
           }
         }
       }
@@ -1501,6 +1501,11 @@
             "format": "uuid",
             "nullable": true,
             "description": "发布时冻结的配置版本。未声明为空，之后发布的新配置版本不改写它。回滚沿用被恢复制品那次发布的配置版本"
+          },
+          "delivery": {
+            "type": "string",
+            "enum": ["http", "consumer"],
+            "description": "创建时冻结。http 切换站点活动链接，consumer 切换后台消费者链接。回滚沿用当前健康发布的投递方式，把上一健康制品装回同一条链接。未声明的发布是 http"
           }
         },
         "required": [
@@ -1523,7 +1528,8 @@
           "claimedAt",
           "reportedAt",
           "migrationPhase",
-          "configVersionId"
+          "configVersionId",
+          "delivery"
         ]
       },
       "ReleaseEvent": {
@@ -1605,6 +1611,11 @@
             "type": "string",
             "format": "uuid",
             "description": "缺省不绑定配置，也不会自动改成当时的最新版本"
+          },
+          "delivery": {
+            "type": "string",
+            "enum": ["http", "consumer"],
+            "description": "缺省为 http。consumer 只接受 java-jar，执行器切换 consumer 链接，不移动站点活动链接"
           }
         },
         "required": [
@@ -1892,6 +1903,16 @@
           "service": { "type": "string" },
           "migration": { "type": "string", "enum": ["none", "expand", "contract"] },
           "reason": { "type": "string", "enum": ["contract_without_expand", "schema_contracted"] }
+        }
+      },
+      "DeliveryGate": {
+        "type": "object",
+        "required": ["service", "delivery", "kind", "reason"],
+        "properties": {
+          "service": { "type": "string" },
+          "delivery": { "type": "string", "enum": ["http", "consumer"] },
+          "kind": { "type": "string", "enum": ["java-jar", "static-tar"] },
+          "reason": { "type": "string", "enum": ["consumer_requires_jar"] }
         }
       },
       "ConfigEntry": {

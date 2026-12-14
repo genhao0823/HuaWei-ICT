@@ -50,6 +50,7 @@ final class AcceptanceFixture {
                 script("V69__release_holds.sql"),
                 script("V70__release_migration_phase.sql"),
                 script("V71__service_config_versions.sql"),
+                script("V84__release_delivery.sql"),
                 script("V51__repository_source_identity.sql"),
                 script("V52__project_runs_sweep_index.sql"),
                 script("V53__source_syncs.sql"),
