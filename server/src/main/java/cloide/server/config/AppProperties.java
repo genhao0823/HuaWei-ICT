@@ -2094,9 +2094,9 @@ public class AppProperties {
     }
 
     /**
-     * 发布收敛配置：节点认领后失联时，applying 不能只靠节点回执离开，否则该服务的发布和回滚被一直拒绝。
-     *
-     * <p>超过时限仍是 applying 的发布由定时扫描转为 uncertain，之后节点补报可以覆盖，人工核实后可以作废。</p>
+     * 发布收敛配置。超过时限仍无人认领的 queued 由扫描取消，因为节点没有拿到它。
+     * 超过时限仍是 applying 的发布转为 uncertain，之后节点补报可以覆盖，人工核实后可以作废。
+     * 否则这条链接上的发布和回滚会被一直拒绝。
      */
     public static class Release {
 

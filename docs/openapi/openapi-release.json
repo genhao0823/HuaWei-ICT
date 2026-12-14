@@ -1530,7 +1530,7 @@
           },
           "status": {
             "type": "string",
-            "description": "queued 排队；applying 节点已认领；healthy、failed 节点探针结论；uncertain 结果待核实（节点补报可以覆盖，人工核实后可以取消作废）；cancelled 已取消或已作废",
+            "description": "queued 排队；applying 节点已认领；healthy、failed 节点探针结论；uncertain 结果待核实（节点补报可以覆盖，人工核实后可以取消作废）；cancelled 已取消或已作废。超过 cloide.release.applying-timeout-minutes 仍无人认领的 queued 由扫描取消，证据写明发布未下发；同一时限内已认领仍无回执的 applying 转为 uncertain",
             "enum": [
               "queued",
               "applying",
