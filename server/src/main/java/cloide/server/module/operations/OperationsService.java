@@ -39,13 +39,14 @@ public class OperationsService {
     public record ServiceNode(String environment, long serverId, String nodeName, String agentStatus, String service,
             String desiredRelease, String desiredSha, String desiredStatus, String healthyRelease, String healthySha,
             LocalDateTime lastHealthyAt, String role, Long instanceId, String instancePath, String productImage,
-            Long directoryFreeBytes, LocalDateTime directorySampledAt) {}
+            Long directoryFreeBytes, LocalDateTime directorySampledAt, String delivery) {}
     public record MiddlewarePlacement(long instanceId, String name, String kind, String instancePath,
             String productImage, Long directoryFreeBytes, LocalDateTime directorySampledAt) {}
     public record Alert(long id, long serverId, String environment, String metric, String level, String status,
             BigDecimal currentValue, BigDecimal thresholdValue, LocalDateTime triggeredAt, LocalDateTime resolvedAt) {}
     public record Change(String id, String service, String status, String sha256, String repository, String commitSha,
-            String previousHealthyId, LocalDateTime claimedAt, LocalDateTime reportedAt, LocalDateTime matchedAt) {}
+            String previousHealthyId, LocalDateTime claimedAt, LocalDateTime reportedAt, LocalDateTime matchedAt,
+            String delivery) {}
     public record Action(String id, long alertId, long actorId, String action, String releaseId, Long buildNode,
             String rationale, String resultId, String resultStatus, LocalDateTime createdAt) {}
     public record Recovery(String operationId, long actorId, long serverId, String action, String status,
@@ -71,7 +72,7 @@ public class OperationsService {
             """;
     private static final String CHANGE = """
             SELECT r.id,r.service,r.status,a.sha256,a.repository,a.commit_sha,r.previous_healthy_id,r.claimed_at,r.reported_at,
-                   CASE WHEN r.reported_at < ? THEN r.reported_at ELSE r.claimed_at END AS matched_at
+                   CASE WHEN r.reported_at < ? THEN r.reported_at ELSE r.claimed_at END AS matched_at,r.delivery
             FROM project_releases r JOIN project_artifacts a ON a.id=r.artifact_id AND a.project_id=r.project_id
             WHERE r.project_id=? AND r.server_id=? AND r.environment=?
             """;
@@ -86,8 +87,8 @@ public class OperationsService {
     private static final String HEALTHY_AT_TIME = """
              AND r.status='healthy' AND r.reported_at < ? AND NOT EXISTS (
                SELECT 1 FROM project_releases later WHERE later.project_id=r.project_id AND later.environment=r.environment
-               AND later.server_id=r.server_id AND later.service=r.service AND later.generation>r.generation
-               AND later.status='healthy' AND later.reported_at < ?)
+               AND later.server_id=r.server_id AND later.service=r.service AND later.delivery=r.delivery
+               AND later.generation>r.generation AND later.status='healthy' AND later.reported_at < ?)
             """;
 
     // This synchronous event is published within alert evaluation's database transaction.
@@ -121,19 +122,20 @@ public class OperationsService {
                        da.sha256 AS desired_sha,d.status AS desired_status,h.id AS healthy_release,
                        ha.sha256 AS healthy_sha,h.reported_at AS last_healthy_at,
                        'release' AS role,NULL AS instance_id,NULL AS instance_path,NULL AS product_image,
-                       NULL AS directory_free_bytes,NULL AS directory_sampled_at
+                       NULL AS directory_free_bytes,NULL AS directory_sampled_at,d.delivery AS delivery
                 FROM project_nodes n JOIN servers s ON s.id=n.server_id AND s.deleted=0
                 LEFT JOIN project_releases d ON d.project_id=n.project_id AND d.server_id=n.server_id AND d.environment=n.environment
                   AND NOT EXISTS (SELECT 1 FROM project_releases later WHERE later.project_id=d.project_id
                     AND later.server_id=d.server_id AND later.environment=d.environment AND later.service=d.service
-                    AND later.generation>d.generation)
+                    AND later.delivery=d.delivery AND later.generation>d.generation)
                 LEFT JOIN project_artifacts da ON da.id=d.artifact_id AND da.project_id=n.project_id
                 LEFT JOIN project_releases h ON h.project_id=n.project_id AND h.server_id=n.server_id AND h.environment=n.environment
-                  AND h.service=d.service AND h.status='healthy' AND NOT EXISTS (
+                  AND h.service=d.service AND h.delivery=d.delivery AND h.status='healthy' AND NOT EXISTS (
                     SELECT 1 FROM project_releases later WHERE later.project_id=h.project_id AND later.server_id=h.server_id
-                    AND later.environment=h.environment AND later.service=h.service AND later.status='healthy' AND later.generation>h.generation)
+                    AND later.environment=h.environment AND later.service=h.service AND later.delivery=h.delivery
+                    AND later.status='healthy' AND later.generation>h.generation)
                 LEFT JOIN project_artifacts ha ON ha.id=h.artifact_id AND ha.project_id=n.project_id
-                WHERE n.project_id=? ORDER BY n.environment,n.server_id,d.service
+                WHERE n.project_id=? ORDER BY n.environment,n.server_id,d.service,d.delivery
                 """,new DataClassRowMapper<>(ServiceNode.class),project);
         var samples = new HashMap<Long, Optional<ServerResourcesSnapshotVo>>();
         var middleware = jdbc.query("""
@@ -153,7 +155,7 @@ public class OperationsService {
                             rs.getString("node_name"), rs.getString("agent_status"), rs.getString("service"),
                             rs.getString("desired_release"), null, "registered", null, null, null, "middleware",
                             rs.getLong("instance_id"), path, productImage(rs.getString("evidence_json")),
-                            space.freeBytes(), space.sampledAt());
+                            space.freeBytes(), space.sampledAt(), null);
                 }, project);
         var all = new ArrayList<ServiceNode>(releases.size() + middleware.size());
         all.addAll(releases);
