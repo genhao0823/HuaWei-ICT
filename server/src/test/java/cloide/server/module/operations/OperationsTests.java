@@ -469,6 +469,46 @@ class OperationsTests {
                 .andExpect(jsonPath("$.data.length()").value(1));
     }
 
+    @Test void consumerReleaseLeavesTheHttpNodeOnTheConnectionCheck() throws Exception {
+        jdbc.update("INSERT INTO servers VALUES(13,'api',0,'online'),(14,'worker',0,'online')");
+        jdbc.update("INSERT INTO project_nodes VALUES(13,10,'test'),(14,10,'test')");
+        String artifact = jdbc.queryForObject(
+                "SELECT artifact_id FROM project_releases WHERE id=?", String.class, later);
+        jdbc.update("""
+                INSERT INTO project_releases(id,request_id,project_id,environment,service,server_id,generation,action,
+                artifact_id,status,requested_by,created_at,delivery)
+                VALUES ('rel-http',?,10,'test','api',13,4,'deploy',?,'healthy',2,CURRENT_TIMESTAMP(6),'http'),
+                       ('rel-consumer',?,10,'test','api',14,5,'deploy',?,'healthy',2,CURRENT_TIMESTAMP(6),'consumer')
+                """, UUID.randomUUID().toString(), artifact, UUID.randomUUID().toString(), artifact);
+        jdbc.update("INSERT INTO release_targets VALUES(10,'test','worker',1)");
+        jdbc.update("""
+                INSERT INTO project_releases(id,request_id,project_id,environment,service,server_id,generation,action,
+                artifact_id,status,requested_by,created_at,delivery)
+                VALUES ('rel-only-consumer',?,10,'test','worker',14,1,'deploy',?,'healthy',2,CURRENT_TIMESTAMP(6),'consumer')
+                """, UUID.randomUUID().toString(), artifact);
+        jdbc.update("""
+                INSERT INTO project_middleware_instances
+                  (project_id,server_id,name,kind,instance_path,created_by,created_at)
+                VALUES (10,11,'orders-pg','postgres','/srv/cloide/orders-pg',2,CURRENT_TIMESTAMP(6))
+                """);
+        long postgres = jdbc.queryForObject(
+                "SELECT id FROM project_middleware_instances WHERE name='orders-pg'", Long.class);
+        backup(postgres, "{\"sha256\":\"" + "ab".repeat(32) + "\",\"bytes\":4,\"listenHost\":\"10.8.0.4\",\"listenPort\":5432}");
+        login(3);
+        long api = dependencyId(mvc.perform(post(OPS + "/dependencies").contentType("application/json")
+                .content(dependency(postgres, "test", "api"))).andExpect(status().isOk()));
+        long worker = dependencyId(mvc.perform(post(OPS + "/dependencies").contentType("application/json")
+                .content(dependency(postgres, "test", "worker"))).andExpect(status().isOk()));
+        mvc.perform(post(OPS + "/dependencies/" + api + "/connection-checks")
+                .contentType("application/json").content("{\"requestId\":\"" + UUID.randomUUID() + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.appServerId").value(13));
+        mvc.perform(post(OPS + "/dependencies/" + worker + "/connection-checks")
+                .contentType("application/json").content("{\"requestId\":\"" + UUID.randomUUID() + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.appServerId").value(14));
+    }
+
     private long dependencyId(ResultActions result) throws Exception {
         Number id = com.jayway.jsonpath.JsonPath.read(result.andReturn().getResponse().getContentAsString(), "$.data.id");
         return id.longValue();
