@@ -22,7 +22,8 @@ class ProjectRunStore {
     private final JdbcTemplate jdbc;
     private static final String COLUMNS = """
             SELECT job_id, project_id, server_id, created_by, repository, commit_sha, snapshot_id,
-                   status, exit_code, output, created_at, cancel_reason FROM project_runs
+                   status, exit_code, output, created_at, cancel_reason, action_version, parameter_digest, deadline_at
+                   FROM project_runs
             """;
     private static final RowMapper<ProjectRun> ROW = (rs, row) -> new ProjectRun(
             rs.getString("job_id"), rs.getLong("project_id"), rs.getLong("server_id"),
@@ -30,15 +31,19 @@ class ProjectRunStore {
             rs.getString("snapshot_id"),
             rs.getString("status"), rs.getObject("exit_code", Integer.class), rs.getString("output"),
             rs.getObject("created_at", LocalDateTime.class).atOffset(ZoneOffset.UTC),
-            rs.getString("cancel_reason"));
+            rs.getString("cancel_reason"), rs.getInt("action_version"), rs.getString("parameter_digest"),
+            rs.getObject("deadline_at", LocalDateTime.class) == null ? null
+                    : rs.getObject("deadline_at", LocalDateTime.class).atOffset(ZoneOffset.UTC));
 
-    ProjectRun insertOrRead(String jobId, long projectId, long operatorId, RunRequest request, LocalDateTime now) {
+    ProjectRun insertOrRead(String jobId, long projectId, long operatorId, RunRequest request, LocalDateTime now,
+            int actionVersion, String digest, LocalDateTime deadlineAt) {
         jdbc.update("""
                 INSERT INTO project_runs
-                  (job_id, request_id, project_id, created_by, server_id, repository, commit_sha, snapshot_id, status, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?) ON DUPLICATE KEY UPDATE id = id
+                  (job_id, request_id, project_id, created_by, server_id, repository, commit_sha, snapshot_id,
+                   status, created_at, action_version, parameter_digest, deadline_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?) ON DUPLICATE KEY UPDATE id = id
                 """, jobId, request.requestId().toString(), projectId, operatorId, request.serverId(),
-                request.repository(), request.commitSha(), request.snapshotId(), now);
+                request.repository(), request.commitSha(), request.snapshotId(), now, actionVersion, digest, deadlineAt);
         return jdbc.queryForObject(COLUMNS + " WHERE project_id = ? AND created_by = ? AND request_id = ? FOR UPDATE",
                 ROW, projectId, operatorId, request.requestId().toString());
     }
@@ -82,16 +87,22 @@ class ProjectRunStore {
      * 从未派发的作业不可能已经启动进程，所以到截止时间就可以直接取消。
      * 语句按当前读判定状态：与 next() 的行锁撞上时，等对方提交后看到它已派发，就不会再取消。
      */
-    void cancelExpiredQueued(LocalDateTime deadline, LocalDateTime recordedAt) {
-        // 状态和事件放进同一个事务。扫描语句仍按当前读等行锁，提交后才让派发看到结果。
+    void cancelExpiredQueued(LocalDateTime deadlineCutoff, LocalDateTime createdCutoff, LocalDateTime recordedAt) {
+        // 状态和事件放进同一个事务。已冻结截止时间的作业按 deadline_at；迁移前的空值仍看创建时间。
         inTransaction(() -> {
             jdbc.update("""
                     UPDATE project_runs SET status = 'cancelled', cancel_reason = ?
-                    WHERE status = 'queued' AND created_at <= ?
-                    """, ProjectRun.CANCEL_DEADLINE_EXCEEDED, deadline);
-            recordSweep("cancelled", ProjectRun.CANCEL_DEADLINE_EXCEEDED, recordedAt,
-                    "r.status = 'cancelled' AND r.cancel_reason = ? AND r.created_at <= ?",
-                    ProjectRun.CANCEL_DEADLINE_EXCEEDED, deadline);
+                    WHERE status = 'queued' AND (
+                      (deadline_at IS NOT NULL AND deadline_at <= ?)
+                      OR (deadline_at IS NULL AND created_at <= ?)
+                    )
+                    """, ProjectRun.CANCEL_DEADLINE_EXCEEDED, deadlineCutoff, createdCutoff);
+            recordSweep("cancelled", ProjectRun.CANCEL_DEADLINE_EXCEEDED, recordedAt, """
+                    r.status = 'cancelled' AND r.cancel_reason = ? AND (
+                      (r.deadline_at IS NOT NULL AND r.deadline_at <= ?)
+                      OR (r.deadline_at IS NULL AND r.created_at <= ?)
+                    )
+                    """, ProjectRun.CANCEL_DEADLINE_EXCEEDED, deadlineCutoff, createdCutoff);
         });
     }
 
@@ -100,12 +111,22 @@ class ProjectRunStore {
                 status, exitCode, output, jobId);
     }
 
-    void expireStale(LocalDateTime before, LocalDateTime recordedAt) {
+    void expireStale(LocalDateTime deadlineBefore, LocalDateTime createdBefore, LocalDateTime recordedAt) {
         // 服务端超时兜底：宽限期后仍未收敛的活跃作业转 uncertain 终态，节点回归后仍可被真实回执覆盖核实。
         inTransaction(() -> {
-            jdbc.update("UPDATE project_runs SET status = 'uncertain' WHERE status IN ('dispatched','running','cancelling') AND created_at < ?",
-                    before);
-            recordSweep("uncertain", "", recordedAt, "r.status = 'uncertain' AND r.created_at < ?", before);
+            jdbc.update("""
+                    UPDATE project_runs SET status = 'uncertain'
+                    WHERE status IN ('dispatched','running','cancelling') AND (
+                      (deadline_at IS NOT NULL AND deadline_at < ?)
+                      OR (deadline_at IS NULL AND created_at < ?)
+                    )
+                    """, deadlineBefore, createdBefore);
+            recordSweep("uncertain", "", recordedAt, """
+                    r.status = 'uncertain' AND (
+                      (r.deadline_at IS NOT NULL AND r.deadline_at < ?)
+                      OR (r.deadline_at IS NULL AND r.created_at < ?)
+                    )
+                    """, deadlineBefore, createdBefore);
         });
     }
 

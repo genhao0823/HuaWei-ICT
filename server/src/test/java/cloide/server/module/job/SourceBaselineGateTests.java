@@ -70,6 +70,7 @@ class SourceBaselineGateTests {
                 new ClassPathResource("db/migration/V54__snapshot_baselines.sql"),
                 new ClassPathResource("db/migration/V64__project_runs_cancel_reason.sql"),
                 new ClassPathResource("db/migration/V73__project_run_events.sql"),
+                new ClassPathResource("db/migration/V74__project_run_frozen_request.sql"),
                 new ClassPathResource("db/migration/V55__coding_snapshot_baselines.sql"),
                 new ClassPathResource("db/migration/V56__workspace_snapshot_baselines.sql")).execute(db);
         jdbc.update("INSERT INTO users VALUES (1,'admin','approved'),(2,'user','approved'),(4,'user','approved')");

@@ -50,7 +50,8 @@ class ProjectRunServiceTests {
                 new ClassPathResource("db/migration/V54__snapshot_baselines.sql"),
                 new ClassPathResource("db/migration/V64__project_runs_cancel_reason.sql"),
                 new ClassPathResource("db/migration/V72__project_run_steps.sql"),
-                new ClassPathResource("db/migration/V73__project_run_events.sql")).execute(db);
+                new ClassPathResource("db/migration/V73__project_run_events.sql"),
+                new ClassPathResource("db/migration/V74__project_run_frozen_request.sql")).execute(db);
         jdbc = new JdbcTemplate(db);
         tx = new TransactionTemplate(new DataSourceTransactionManager(db));
         service = new ProjectRunService(new ProjectRunStore(jdbc), access,
@@ -143,7 +144,7 @@ class ProjectRunServiceTests {
         assertTrue(committed(() -> service.next(NODE)).isEmpty());
         var next = new RunRequest(NODE, "orders", request.commitSha(), UUID.randomUUID(), null);
         String expired = committed(() -> service.create(PROJECT, USER, next)).jobId();
-        jdbc.update("UPDATE project_runs SET created_at = ? WHERE job_id = ?", LocalDateTime.now(clock).minusMinutes(31), expired);
+        backdate(expired, LocalDateTime.now(clock).minusMinutes(31));
         assertTrue(committed(() -> service.next(NODE)).isEmpty());
         assertEquals("cancelled", service.read(PROJECT, expired).status());
         // 节点来取作业时发现过了截止时间：与超时扫描同一个原因。
@@ -155,8 +156,7 @@ class ProjectRunServiceTests {
     void staleQueuedRunsAreCancelledByTheSweepWithoutTheNodeComingBack() {
         String expired = enqueue();
         // 卡片是把时钟拨快 3 小时；这里用固定时钟，改为把创建时间拨回 3 小时。
-        jdbc.update("UPDATE project_runs SET created_at = ? WHERE job_id = ?",
-                LocalDateTime.now(clock).minusHours(3), expired);
+        backdate(expired, LocalDateTime.now(clock).minusHours(3));
         String fresh = enqueueOther();
 
         service.expireStaleRuns();
@@ -175,8 +175,7 @@ class ProjectRunServiceTests {
     @Test
     void queuedRunsBeforeTheDeadlineAreLeftAloneByTheSweep() {
         String id = enqueue();
-        jdbc.update("UPDATE project_runs SET created_at = ? WHERE job_id = ?",
-                LocalDateTime.now(clock).minusMinutes(29), id);
+        backdate(id, LocalDateTime.now(clock).minusMinutes(29));
 
         service.expireStaleRuns();
 
@@ -190,8 +189,7 @@ class ProjectRunServiceTests {
         String id = enqueue();
         committed(() -> service.next(NODE));
         assertEquals("cancelling", committed(() -> service.cancel(PROJECT, id)).status());
-        jdbc.update("UPDATE project_runs SET created_at = ? WHERE job_id = ?",
-                LocalDateTime.now(clock).minusMinutes(31), id);
+        backdate(id, LocalDateTime.now(clock).minusMinutes(31));
 
         assertEquals("job.cancel", committed(() -> service.next(NODE)).orElseThrow().type());
 
@@ -239,7 +237,7 @@ class ProjectRunServiceTests {
         service.accepted(NODE, id);
         // 创建时间回拨越过 35 分钟宽限（30 分钟 deadline + 5 分钟）：活跃作业落 uncertain 终态，
         // 节点永久离线时这是唯一收敛路径（next() 依赖活会话）。
-        jdbc.update("UPDATE project_runs SET created_at = ? WHERE job_id = ?", LocalDateTime.now(clock).minusMinutes(36), id);
+        backdate(id, LocalDateTime.now(clock).minusMinutes(36));
         service.expireStaleRuns();
         assertEquals("uncertain", service.read(PROJECT, id).status());
         // uncertain 是终态：不再阻塞节点的串行队列。
@@ -362,8 +360,7 @@ class ProjectRunServiceTests {
         assertEquals("", service.events(PROJECT, id).get(3).detail());
 
         String swept = enqueueOther();
-        jdbc.update("UPDATE project_runs SET created_at = ? WHERE job_id = ?",
-                LocalDateTime.now(clock).minusHours(3), swept);
+        backdate(swept, LocalDateTime.now(clock).minusHours(3));
         tx.executeWithoutResult(status -> {
             service.expireStaleRuns();
             status.setRollbackOnly();
@@ -374,6 +371,36 @@ class ProjectRunServiceTests {
         service.expireStaleRuns();
         assertEquals(List.of("queued", "cancelled"), kinds(swept));
         assertEquals("deadline_exceeded", service.events(PROJECT, swept).get(1).detail());
+    }
+
+    @Test
+    void createFreezesTheActionVersionDigestAndDeadline() {
+        ProjectRun created = committed(() -> service.create(PROJECT, USER, request));
+        assertEquals(1, created.actionVersion());
+        assertEquals(ProjectRun.digest(request), created.parameterDigest());
+        assertEquals(64, created.parameterDigest().length());
+        assertEquals(created.createdAt().plusMinutes(30), created.deadlineAt());
+        var sameParameters = new RunRequest(NODE, "orders", request.commitSha(), UUID.randomUUID(), null);
+        assertEquals(created.parameterDigest(), ProjectRun.digest(sameParameters));
+        ProjectRun replay = committed(() -> service.create(PROJECT, USER, request));
+        assertEquals(created.parameterDigest(), replay.parameterDigest());
+        assertEquals(created.deadlineAt(), replay.deadlineAt());
+
+        jdbc.update("UPDATE project_runs SET created_at = ? WHERE job_id = ?",
+                LocalDateTime.now(clock).minusHours(3), created.jobId());
+        service.expireStaleRuns();
+        assertEquals("queued", service.read(PROJECT, created.jobId()).status());
+
+        jdbc.update("UPDATE project_runs SET deadline_at = ? WHERE job_id = ?",
+                LocalDateTime.now(clock).minusMinutes(1), created.jobId());
+        service.expireStaleRuns();
+        assertEquals("cancelled", service.read(PROJECT, created.jobId()).status());
+        assertEquals("deadline_exceeded", service.read(PROJECT, created.jobId()).cancelReason());
+    }
+
+    private void backdate(String jobId, LocalDateTime createdAt) {
+        jdbc.update("UPDATE project_runs SET created_at = ?, deadline_at = ? WHERE job_id = ?",
+                createdAt, createdAt.plusMinutes(30), jobId);
     }
 
     private List<String> kinds(String jobId) {

@@ -74,6 +74,7 @@
 | V71 | service_config_versions、service_config_entries、service_config_secret_refs、service_config_heads、project_releases.config_version_id | 环境配置版本只存非密钥项和密钥引用名。发布冻结当时的版本，未声明为空 |
 | V72 | project_run_steps | 作业已经到达中控的开始和外部效果。进度在日志，终态在 project_runs。一个作业最多 32 步 |
 | V73 | project_run_events | 作业状态变更。与 project_runs 的同一次写入一起提交。说明只放取消原因 |
+| V74 | project_runs.action_version / parameter_digest / deadline_at | 创建时冻结协议版本、参数摘要和截止时间。迁移前的作业摘要为空、截止时间为空，仍按创建时间加 30 分钟 |
 
 ## 3. 关键约束与幂等
 

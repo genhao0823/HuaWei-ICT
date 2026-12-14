@@ -24,6 +24,8 @@
 
 状态本身的变更另记一条事件，种类就是变更后的状态：`queued`、`dispatched`、`running`、`cancelling`、`cancelled`、`succeeded`、`failed`、`uncertain`。它和 `project_runs` 的那一次更新一起提交。事务回滚时，作业行和事件一起消失。同一请求号再次创建、终态原样重放、超时扫描再跑一轮，都不新增事件。说明只放取消原因。输出仍在作业行上，不抄进事件。
 
+新作业在创建时冻结协议版本、参数摘要和截止时间。协议版本当前是 1，以后升级协议不回写历史作业。参数摘要是目标节点、仓库、提交和快照的 SHA-256，请求号不参与，因为请求号只用来识别同一次请求。截止时间是创建时刻加 30 分钟。扫描和派发看这个时刻。只改 `created_at` 不会让作业提前过期。V74 之前的作业没有截止时间，仍按创建时间加 30 分钟。节点的 `job.execute` 不增加字段，避免升级前已经接单的作业在重发时被节点当成另一份参数。
+
 ### 不要这样做
 
 - 只在 `next()` 里判定截止时间。`next()` 由节点取作业时触发，节点离线时没有机会运行。
@@ -41,7 +43,7 @@
 
 把每行日志都当成步骤会让 256 个片段变成另一份日志。因此步骤只有开始和外部效果。终态仍是 `job.result`，避免两套结束状态。未到达中控的步骤不在扫描时编造。
 
-状态事件没有写入 `message_outbox`。那张出箱表投递的是指标，没有作业消费者。写进去会变成无人接收、反复重试的消息。节点仍用 `job.ready` 来取作业，丢失的进程内唤醒由下一轮取作业补上。动作版本、参数摘要、调度租约和环境级串行化仍不在这条事件里。
+状态事件没有写入 `message_outbox`。那张出箱表投递的是指标，没有作业消费者。写进去会变成无人接收、反复重试的消息。节点仍用 `job.ready` 来取作业，丢失的进程内唤醒由下一轮取作业补上。调度租约和环境级串行化仍不在这条事件里。
 
 ## 后果
 
@@ -64,6 +66,8 @@ cd server && ./mvnw test -Dtest='ProjectRunServiceTests'
 同日 00:04 用 Go 1.23.4 在 `agent/` 运行 `go test ./internal/jobs/`，通过。节点账本在终态前留下开始和第一次输出的外部效果，重连时先重放这两步再重放终态。本机自带的 Go 1.22.2 读不了 `go 1.23` 模块，所以这次使用单独下载的 1.23.4。MySQL 集成测试未跑。没有在真实节点上断线核对。
 
 2026-12-15 00:16（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=ProjectRunServiceTests,ProjectPermissionMatrixTests,MergeBuildTests,ProjectRunBaselineTests,SourceBaselineGateTests,MergeRunReconcilerTests,ReleaseProvenanceTests test`，55 项通过。回滚时作业行和状态事件一起消失。同一请求再次创建不补第二条。终态原样重放不新增。超时扫描再跑一轮，取消事件仍是一条，原因是 `deadline_exceeded`。待核实被真实成功回执覆盖后，事件依次是排队、派发、运行、待核实、成功。见[作业状态事件](../../../../docs/plans/20261214-作业状态事件.md)。同一次核对里 OpenAPI 20 份（作业契约 7 个端点）、决策笔记 30 篇、文档链接 225 篇通过。隔离 MySQL 未跑。
+
+2026-12-15 00:23（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=ProjectRunServiceTests,ProjectPermissionMatrixTests,MergeBuildTests,ProjectRunBaselineTests,SourceBaselineGateTests,MergeRunReconcilerTests,ReleaseProvenanceTests,ReleaseServiceTests,ArtifactMergeGateTests test`，74 项通过。新作业的协议版本是 1，参数摘要是 64 位，同一参数的另一个请求号得到同一摘要。只把创建时间拨回 3 小时而截止时间仍在将来时，扫描不取消。把截止时间拨到 1 分钟前，扫描取消并写下 `deadline_exceeded`。见[作业冻结参数](../../../../docs/plans/20261214-作业冻结参数.md)。同一次核对里 OpenAPI 20 份、决策笔记 30 篇、文档链接 227 篇通过。隔离 MySQL 未跑。节点执行帧没有改。
 
 在隔离 MySQL 上验证 V64 的列定义，以及扫描与派发撞上同一行时扫描不会取消已派发的作业：
 
