@@ -139,7 +139,7 @@ class AcceptanceMySqlValidationIT {
         assertEquals(0, evidence.job().exitCode());
         assertEquals(artifactId, evidence.artifacts().getFirst().artifactId());
         assertEquals(List.of("prod_release_missing"), evidence.gaps());
-        assertTrue(evidence.releases().stream().anyMatch(r -> "test".equals(r.environment())));
+        assertTrue(evidence.releases().stream().anyMatch(r -> "test".equals(r.environment()) && "http".equals(r.delivery())));
     }
 
     @Test

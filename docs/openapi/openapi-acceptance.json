@@ -611,6 +611,12 @@
           },
           "artifactId": {
             "type": "string"
+          },
+          "delivery": {
+            "type": "string",
+            "nullable": true,
+            "enum": ["http", "consumer"],
+            "description": "这次发布冻结的链接。新汇总的行一定有值。更早冻结的证据没有这个字段，读出来为空，不改写成 http。"
           }
         }
       },
@@ -676,14 +682,16 @@
                 "coding_task_missing",
                 "approval_missing",
                 "test_release_missing",
+                "test_consumer_release_missing",
                 "prod_release_missing",
+                "prod_consumer_release_missing",
                 "declared_model_missing",
                 "declared_cost_missing",
                 "measured_cost_unpriced",
                 "declared_usage_mismatch"
               ]
             },
-            "description": "前五项阻塞签为 accepted。declared_model_missing / declared_cost_missing 在网关实测已覆盖模型或已计价费用时不再出现；measured_cost_unpriced（实测 token 无单价或币种不一）与 declared_usage_mismatch（申报的模型、token 或同币种费用与实测不符）只提示、不阻塞。"
+            "description": "前五项阻塞签为 accepted。test_release_missing 与 prod_release_missing 只看站点链接，健康的消费者不能把它们关掉。test_consumer_release_missing 与 prod_consumer_release_missing 只在该环境已经有消费者发布、且其中没有健康发布时出现。这四项和审批、申报缺口一样只提示、不阻塞。declared_model_missing / declared_cost_missing 在网关实测已覆盖模型或已计价费用时不再出现；measured_cost_unpriced（实测 token 无单价或币种不一）与 declared_usage_mismatch（申报的模型、token 或同币种费用与实测不符）只提示、不阻塞。"
           }
         }
       },
