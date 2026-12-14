@@ -75,6 +75,7 @@
 | V72 | project_run_steps | 作业已经到达中控的开始和外部效果。进度在日志，终态在 project_runs。一个作业最多 32 步 |
 | V73 | project_run_events | 作业状态变更。与 project_runs 的同一次写入一起提交。说明只放取消原因 |
 | V74 | project_runs.action_version / parameter_digest / deadline_at | 创建时冻结协议版本、参数摘要和截止时间。迁移前的作业摘要为空、截止时间为空，仍按创建时间加 30 分钟 |
+| V75 | node_dispatch_leases | 节点派发租约。持有者才能发出或重发该节点的作业，30 秒后其它中控实例可以接管 |
 
 ## 3. 关键约束与幂等
 

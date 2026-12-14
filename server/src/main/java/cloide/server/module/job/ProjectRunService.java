@@ -35,6 +35,7 @@ public class ProjectRunService {
     private final SourceBaselineService baselines;
     private final Clock clock;
     private final ObjectProvider<RunWakeupEvents> wakeups;
+    private final String dispatchHolder = UUID.randomUUID().toString();
     private ObjectProvider<MergeBuildService> mergeBuilds;
 
     @Autowired
@@ -176,6 +177,10 @@ public class ProjectRunService {
 
     @Transactional
     public Optional<Dispatch> next(long serverId) {
+        LocalDateTime now = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
+        if (!store.claimDispatchLease(serverId, dispatchHolder, now.plus(ProjectRun.DISPATCH_LEASE), now)) {
+            return Optional.empty();
+        }
         Optional<ProjectRun> next = store.lockNext(serverId);
         if (next.isEmpty()) {
             return Optional.empty();

@@ -26,6 +26,8 @@
 
 新作业在创建时冻结协议版本、参数摘要和截止时间。协议版本当前是 1，以后升级协议不回写历史作业。参数摘要是目标节点、仓库、提交和快照的 SHA-256，请求号不参与，因为请求号只用来识别同一次请求。截止时间是创建时刻加 30 分钟。扫描和派发看这个时刻。只改 `created_at` 不会让作业提前过期。V74 之前的作业没有截止时间，仍按创建时间加 30 分钟。节点的 `job.execute` 不增加字段，避免升级前已经接单的作业在重发时被节点当成另一份参数。
 
+同一节点的派发权每次只给一个中控实例，租约 30 秒。持有者每次派发都续期。其它实例在到期前不能发出或重发。到期后接管的实例重发原来的作业，不另开一次。超时扫描不看这张租约，持有者停掉以后，过期的排队作业仍会被取消。作业本身没有环境字段，所以这次没有把测试作业按环境串起来。同一环境同一服务的发布串行仍在发布代次上。
+
 ### 不要这样做
 
 - 只在 `next()` 里判定截止时间。`next()` 由节点取作业时触发，节点离线时没有机会运行。
@@ -34,6 +36,7 @@
 - 把日志片段再抄进步骤表。步骤只回答「开始了没有、有没有已经发生的外部效果」。
 - 在终态已经写下之后再追加步骤。迟到的新事实不能改写已经成功、失败或取消的作业。
 - 把作业输出或密钥写进状态事件。事件只回答「状态变成了什么」，取消原因用既有的短枚举。
+- 让超时扫描也等派发租约。持有者停掉以后，过期的排队作业必须还能被取消。
 
 ## 考虑过的备选方案
 
@@ -43,7 +46,9 @@
 
 把每行日志都当成步骤会让 256 个片段变成另一份日志。因此步骤只有开始和外部效果。终态仍是 `job.result`，避免两套结束状态。未到达中控的步骤不在扫描时编造。
 
-状态事件没有写入 `message_outbox`。那张出箱表投递的是指标，没有作业消费者。写进去会变成无人接收、反复重试的消息。节点仍用 `job.ready` 来取作业，丢失的进程内唤醒由下一轮取作业补上。调度租约和环境级串行化仍不在这条事件里。
+状态事件没有写入 `message_outbox`。那张出箱表投递的是指标，没有作业消费者。写进去会变成无人接收、反复重试的消息。节点仍用 `job.ready` 来取作业，丢失的进程内唤醒由下一轮取作业补上。环境级串行化仍不在这条事件里。
+
+用一把全局锁让所有节点排队会把不相关的节点也卡住。租约按节点分，一个节点的派发权不影响另一个节点。租约不替代作业行锁：行锁避免同一行被两个事务同时改，租约避免两个中控实例同时对一个节点发出作业。
 
 ## 后果
 
@@ -68,6 +73,8 @@ cd server && ./mvnw test -Dtest='ProjectRunServiceTests'
 2026-12-15 00:16（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=ProjectRunServiceTests,ProjectPermissionMatrixTests,MergeBuildTests,ProjectRunBaselineTests,SourceBaselineGateTests,MergeRunReconcilerTests,ReleaseProvenanceTests test`，55 项通过。回滚时作业行和状态事件一起消失。同一请求再次创建不补第二条。终态原样重放不新增。超时扫描再跑一轮，取消事件仍是一条，原因是 `deadline_exceeded`。待核实被真实成功回执覆盖后，事件依次是排队、派发、运行、待核实、成功。见[作业状态事件](../../../../docs/plans/20261214-作业状态事件.md)。同一次核对里 OpenAPI 20 份（作业契约 7 个端点）、决策笔记 30 篇、文档链接 225 篇通过。隔离 MySQL 未跑。
 
 2026-12-15 00:23（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=ProjectRunServiceTests,ProjectPermissionMatrixTests,MergeBuildTests,ProjectRunBaselineTests,SourceBaselineGateTests,MergeRunReconcilerTests,ReleaseProvenanceTests,ReleaseServiceTests,ArtifactMergeGateTests test`，74 项通过。新作业的协议版本是 1，参数摘要是 64 位，同一参数的另一个请求号得到同一摘要。只把创建时间拨回 3 小时而截止时间仍在将来时，扫描不取消。把截止时间拨到 1 分钟前，扫描取消并写下 `deadline_exceeded`。见[作业冻结参数](../../../../docs/plans/20261214-作业冻结参数.md)。同一次核对里 OpenAPI 20 份、决策笔记 30 篇、文档链接 227 篇通过。隔离 MySQL 未跑。节点执行帧没有改。
+
+2026-12-15 00:27（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=ProjectRunServiceTests,ProjectPermissionMatrixTests,MergeBuildTests,ProjectRunBaselineTests,SourceBaselineGateTests,MergeRunReconcilerTests,ReleaseProvenanceTests test`，57 项通过。一个实例派发之后，另一个实例在 30 秒内拿不到这节点的作业。过了 31 秒，后者重发同一作业，派发事件仍是一条。见[节点派发租约](../../../../docs/plans/20261214-节点派发租约.md)。隔离 MySQL 未跑。两台中控进程的真实切换尚未演练。
 
 在隔离 MySQL 上验证 V64 的列定义，以及扫描与派发撞上同一行时扫描不会取消已派发的作业：
 

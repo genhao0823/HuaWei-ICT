@@ -21,6 +21,8 @@ public record ProjectRun(String jobId, long projectId, long serverId, @JsonIgnor
     static final int ACTION_VERSION = 1;
     /** 作业截止时间：创建后 30 分钟，过了就不再派发。新作业把这个时刻冻进 deadline_at。 */
     static final Duration DEADLINE = Duration.ofMinutes(30);
+    /** 一个中控实例持有某节点派发权的时间。到期后其它实例可以接管。 */
+    static final Duration DISPATCH_LEASE = Duration.ofSeconds(30);
     /** 截止之后的宽限期，活跃作业超过它仍未回执则转 uncertain。 */
     static final Duration GRACE = Duration.ofMinutes(5);
     /** 服务端自动请求取消的原因：超过了截止时间。 */

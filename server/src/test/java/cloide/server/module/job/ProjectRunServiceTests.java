@@ -16,6 +16,7 @@ import java.io.IOException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
@@ -51,7 +52,8 @@ class ProjectRunServiceTests {
                 new ClassPathResource("db/migration/V64__project_runs_cancel_reason.sql"),
                 new ClassPathResource("db/migration/V72__project_run_steps.sql"),
                 new ClassPathResource("db/migration/V73__project_run_events.sql"),
-                new ClassPathResource("db/migration/V74__project_run_frozen_request.sql")).execute(db);
+                new ClassPathResource("db/migration/V74__project_run_frozen_request.sql"),
+                new ClassPathResource("db/migration/V75__node_dispatch_leases.sql")).execute(db);
         jdbc = new JdbcTemplate(db);
         tx = new TransactionTemplate(new DataSourceTransactionManager(db));
         service = new ProjectRunService(new ProjectRunStore(jdbc), access,
@@ -396,6 +398,27 @@ class ProjectRunServiceTests {
         service.expireStaleRuns();
         assertEquals("cancelled", service.read(PROJECT, created.jobId()).status());
         assertEquals("deadline_exceeded", service.read(PROJECT, created.jobId()).cancelReason());
+        assertEquals("deadline_exceeded", service.events(PROJECT, created.jobId()).get(1).detail());
+    }
+
+    @Test
+    void anotherInstanceWaitsUntilTheDispatchLeaseExpires() {
+        var moving = new MutableClock(Instant.parse("2026-11-12T10:00:00Z"));
+        ProjectRunService first = serviceWith(moving);
+        ProjectRunService second = serviceWith(moving);
+        String id = tx.execute(status -> first.create(PROJECT, USER, request).jobId());
+        assertEquals("job.execute", tx.execute(status -> first.next(NODE)).orElseThrow().type());
+        assertTrue(tx.execute(status -> second.next(NODE)).isEmpty());
+        assertEquals("dispatched", service.read(PROJECT, id).status());
+        moving.set(moving.instant().plusSeconds(31));
+        assertEquals(id, tx.execute(status -> second.next(NODE)).orElseThrow().payload().get("job_id"));
+        assertEquals(List.of("queued", "dispatched"), kinds(id));
+    }
+
+    private ProjectRunService serviceWith(Clock clock) {
+        return new ProjectRunService(new ProjectRunStore(jdbc), access,
+                new SourceBaselineService(jdbc, access, new SourceSyncStore(jdbc)), clock,
+                new DefaultListableBeanFactory().getBeanProvider(RunWakeupEvents.class));
     }
 
     private void backdate(String jobId, LocalDateTime createdAt) {
@@ -405,5 +428,32 @@ class ProjectRunServiceTests {
 
     private List<String> kinds(String jobId) {
         return service.events(PROJECT, jobId).stream().map(ProjectRunStore.RunEvent::kind).toList();
+    }
+
+    private static final class MutableClock extends Clock {
+        private volatile Instant instant;
+
+        MutableClock(Instant instant) {
+            this.instant = instant;
+        }
+
+        void set(Instant instant) {
+            this.instant = instant;
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return instant;
+        }
     }
 }

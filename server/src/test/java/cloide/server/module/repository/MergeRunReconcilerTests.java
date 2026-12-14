@@ -70,6 +70,7 @@ class MergeRunReconcilerTests {
                 script("V64__project_runs_cancel_reason.sql"),
                 script("V73__project_run_events.sql"),
                 script("V74__project_run_frozen_request.sql"),
+                script("V75__node_dispatch_leases.sql"),
                 script("V58__merge_build_runs.sql"), script("V59__repository_entry_origin.sql"),
                 script("V63__merge_run_reconcile.sql")).execute(db);
         jdbc = new JdbcTemplate(db);
