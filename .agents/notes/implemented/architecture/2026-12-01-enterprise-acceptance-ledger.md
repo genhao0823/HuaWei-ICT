@@ -4,7 +4,7 @@
 
 ## 先说结论
 
-A5 要求“从模板新建”和“导入已有工程”各完成一次订单需求并由企业签收。中控现在给每个仓库绑定代次记下入口来源（V59），并新增签收账本（V60）：开发者以一次 A4 合并运行为锚点登记需求，中控自己从库里汇总 PR、编码任务与人工审批、合并 SHA、测试作业、制品和各环境发布，列出缺口；项目负责人或平台管理员（不能是登记人本人）签收或驳回，签收时证据冻结并记下 SHA-256。模型、令牌用量和费用目前只能由登记人申报，响应中单独放在 `declared`，中控不核实。真实 GitHub、模型计费与双机发布仍要在企业试点中产生，本包不替代它们。
+A5 要求“从模板新建”和“导入已有工程”各完成一次订单需求并由企业签收。中控现在给每个仓库绑定代次记下入口来源（V59），并新增签收账本（V60）：开发者以一次 A4 合并运行为锚点登记需求，中控自己从库里汇总 PR、编码任务与人工审批、合并 SHA、测试作业、制品和各环境发布，列出缺口；项目负责人或平台管理员（不能是登记人本人）签收或驳回，签收时证据冻结并记下 SHA-256。模型、令牌用量和费用目前只能由登记人申报，响应中单独放在 `declared`，中控不核实。每次发布在证据里写明投递方式。健康的消费者不能把测试或生产的站点缺口关掉；没有尝试过消费者的服务不多出这个缺口。更早冻结、没有该字段的证据保持空，不改写成 `http`。真实 GitHub、模型计费与双机发布仍要在企业试点中产生，本包不替代它们。
 
 ## 问题
 
@@ -16,7 +16,7 @@ A5 要求“从模板新建”和“导入已有工程”各完成一次订单�
 
 **签收记录以合并运行为锚点。** `POST /api/projects/{projectId}/acceptance-records` 要求同项目的 `mergeRunId`，一条合并运行至多一条记录。登记人需是项目开发者及以上。`requestId` 按 `(项目, 登记人, requestId)` 幂等，参数摘要不同就返回 409（费用按数值比较，标题去首尾空白）。
 
-**证据由中控汇总，不收客户端提交。** 链路是：合并运行 → 绑定代次（入口来源）→ `project_github_pulls`（PR 与编码任务）→ `project_coding_decisions`（每次人工审批）→ `project_runs`（状态、退出码、检出提交）→ 该作业的 `project_artifacts` → 这些制品的 `project_releases`。任一环节缺失只写进 `gaps`，不抛错，签收人能看到完整现状。缺口码中 `merge_sha_unconfirmed`、`job_missing`、`job_not_succeeded`、`artifact_missing`、`artifact_commit_mismatch` 阻塞签为 `accepted`（返回 40915）；审批、测试/生产发布和申报字段缺失只列出，由签收人判断。
+**证据由中控汇总，不收客户端提交。** 链路是：合并运行 → 绑定代次（入口来源）→ `project_github_pulls`（PR 与编码任务）→ `project_coding_decisions`（每次人工审批）→ `project_runs`（状态、退出码、检出提交）→ 该作业的 `project_artifacts` → 这些制品的 `project_releases`。任一环节缺失只写进 `gaps`，不抛错，签收人能看到完整现状。缺口码中 `merge_sha_unconfirmed`、`job_missing`、`job_not_succeeded`、`artifact_missing`、`artifact_commit_mismatch` 阻塞签为 `accepted`（返回 40915）；审批、测试/生产发布和申报字段缺失只列出，由签收人判断。`test_release_missing` 与 `prod_release_missing` 只看站点链接。某一环境已经有消费者发布、且其中没有健康发布时，另列 `test_consumer_release_missing` 或 `prod_consumer_release_missing`，同样不阻塞。新汇总的发布行带上 `delivery`。旧冻结 JSON 没有该字段时读出来保持空，不回写，也不改 SHA-256。
 
 **签收时冻结。** `POST .../{recordId}/sign-off` 需要项目负责人或平台管理员，且不能是登记人（40303）。服务在同一事务里 `SELECT ... FOR UPDATE` 锁住记录，重算证据，把 JSON 原文写入 `evidence_json` 并记录其 SHA-256，之后读取一律返回冻结版本，上游数据被回滚或改写也不影响。已签收的记录不能改；同一签收人以相同结论重放返回原结果，其他情况 409。
 
@@ -48,6 +48,10 @@ A5 要求“从模板新建”和“导入已有工程”各完成一次订单�
 
 存储更省，但上游行被回滚或清理后就无法复现签收时看到的内容。冻结完整 JSON（MEDIUMTEXT）加 SHA-256 更符合审计要求，代价是每条签收多存几 KB。
 
+### 任意一次健康发布都关掉站点缺口
+
+改动最小，旧测试也不用分链接。但后健康的消费者会让签收人以为站点已经换成这次制品，而站点链接上仍可能是上一版。因此站点缺口只认非 `consumer` 的健康发布；消费者是否健康单独列出，没有尝试过就不列。
+
 ### 由中控读取模型网关的真实用量
 
 更可信，但 B1 统一模型出口尚未实现，节点各自持有模型凭据。现阶段只能申报，并在响应中明确区分。
@@ -55,13 +59,15 @@ A5 要求“从模板新建”和“导入已有工程”各完成一次订单�
 ## 后果
 
 - 收益：两种入口的每次需求都有同一口径的可审计记录；签收不再依赖人工抄写，A5-01 权限矩阵可在 CI 中复跑。
-- 代价：签收证据只到中控已知的事实为止。节点侧真实执行、模型计费和企业网络都要等试点补证；冻结 JSON 会随签收数量增长。
+- 代价：签收证据只到中控已知的事实为止。节点侧真实执行、模型计费和企业网络都要等试点补证；冻结 JSON 会随签收数量增长。健康的消费者不再代表站点已经发布；旧证据里空的投递方式不能事后补成 `http`。
 - 重新评估的触发条件：B1 统一模型出口落地（改为读取真实用量）；需要多级会签或企业外部审批系统时。
 - 2026-12-03 后续：B1 实测用量已作为 `measuredUsage` 进入证据，申报值保留并与实测比对，见[网关实测用量进入签收证据](2026-12-03-gateway-usage-in-acceptance.md)。
 
 ## 验证
 
 从仓库根加载 JDK 21 环境，在 `server/` 运行 `sh ./mvnw -B -ntp test`，并运行 `node scripts/check-openapi.mjs`。聚焦用例：`AcceptanceServiceTests`（完整链路、冻结、幂等、自签拒绝、阻塞缺口、驳回、历史代次 unknown）、`ProjectPermissionMatrixTests`（A5-01 矩阵）、`GitHubIntegrationTests.bindingGenerationsRecordTemplateOrImportEntry`、`ReleaseProvenanceTests`。隔离 MySQL 用 `AcceptanceMySqlValidationIT`。实测命令、数字与时间见[开发日志](../../../../docs/logs/20261201-A5两种入口与企业签收.md)。
+
+2026-12-15 03:44（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=AcceptanceServiceTests test`，20 项通过。03:45 的全量 `sh ./mvnw -B -ntp test` 跑了 1230 项；`SourceSyncTests` 22 项仍因本机 Git 配置 `gpg.format=ssh` 被 JGit 拒绝，与签收改动无关，其余没有失败。覆盖健康的消费者不关掉站点缺口、失败的消费者单独列出，以及更早冻结、没有投递方式的证据仍能读出且 SHA-256 不改。没有新增迁移。同日 OpenAPI 20 份、决策笔记 31 篇、文档链接 272 篇通过。隔离 MySQL 上的 `AcceptanceMySqlValidationIT` 没有在本机跑。真实试点签收没有做。
 
 ## 适用范围
 
@@ -76,4 +82,6 @@ A5 要求“从模板新建”和“导入已有工程”各完成一次订单�
 - `server/src/test/java/cloide/server/module/acceptance/AcceptanceMySqlValidationIT.java`
 - `docs/openapi/openapi-acceptance.json`
 - `docs/plans/20261201-A5两种入口与企业签收.md`
+- `docs/plans/20261215-签收按投递方式区分.md`
 - `docs/logs/20261201-A5两种入口与企业签收.md`
+- `docs/logs/20261215-签收按投递方式区分.md`
