@@ -196,7 +196,27 @@ def parse_status(raw, truncated):
                 changed.append(text[:256])
     if truncated:
         clean=False
-    return clean,untracked,(changed+untracked_paths)[:32]
+    return clean,untracked,(changed+untracked_paths)[:32],untracked_paths
+
+
+def safe_relative(text):
+    if not text or len(text)>256 or text.startswith("/") or text.startswith("~") or "\\" in text or "\0" in text:
+        return False
+    return all(part and part not in (".","..") for part in text.split("/"))
+
+
+def untracked_sizes(repo, paths):
+    """lstat only. Symlinks are not followed and file bytes are not read."""
+    files=[]
+    for text in paths:
+        size=None
+        if safe_relative(text):
+            try:
+                size=repo.joinpath(*text.split("/")).lstat().st_size
+            except OSError:
+                size=None
+        files.append({"path":text[:256],"bytes":size})
+    return files
 
 
 def working_tree(repo, generation):
@@ -211,14 +231,15 @@ def working_tree(repo, generation):
     status=git_bytes(repo,["status","--porcelain=v1","-z","--untracked-files=all","--ignore-submodules=dirty"])
     if status is None:
         return None
-    clean,untracked,dirty=parse_status(status[0],status[1])
+    clean,untracked,dirty,untracked_paths=parse_status(status[0],status[1])
+    files=untracked_sizes(repo,untracked_paths)
     diff=tracked_diff(repo)
     if diff is None:
         # 状态已经证明干净或脏；差异命令失败时不要把整份上报丢掉，只标明差异没采到。
         return {"generation":generation,"headSha":sha,"clean":clean,"untrackedCount":untracked,
-                "dirtyPaths":dirty,"trackedDiff":None,"diffTruncated":False}
+                "dirtyPaths":dirty,"untrackedFiles":files,"trackedDiff":None,"diffTruncated":False}
     return {"generation":generation,"headSha":sha,"clean":clean,"untrackedCount":untracked,
-            "dirtyPaths":dirty,"trackedDiff":diff[0],"diffTruncated":diff[1]}
+            "dirtyPaths":dirty,"untrackedFiles":files,"trackedDiff":diff[0],"diffTruncated":diff[1]}
 
 
 def tracked_diff(repo):

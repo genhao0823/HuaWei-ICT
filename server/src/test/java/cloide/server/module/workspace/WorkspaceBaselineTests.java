@@ -7,6 +7,7 @@ import cloide.server.module.project.service.ProjectAccess;
 import cloide.server.module.repository.SourceBaselineService;
 import cloide.server.module.repository.SourceSyncStore;
 import cloide.server.module.workspace.service.WorkspaceService;
+import cloide.server.module.workspace.service.WorkspaceService.UntrackedFile;
 import cloide.server.security.AuthenticatedUser;
 import java.time.Clock;
 import java.time.Instant;
@@ -56,7 +57,8 @@ class WorkspaceBaselineTests {
                 new ClassPathResource("db/migration/V51__repository_source_identity.sql"),
                 new ClassPathResource("db/migration/V53__source_syncs.sql"),
                 new ClassPathResource("db/migration/V56__workspace_snapshot_baselines.sql"),
-                new ClassPathResource("db/migration/V65__workspace_tracked_diff.sql")).execute(db);
+                new ClassPathResource("db/migration/V65__workspace_tracked_diff.sql"),
+                new ClassPathResource("db/migration/V67__workspace_untracked_sizes.sql")).execute(db);
         jdbc.update("INSERT INTO users VALUES (1,'admin','approved'),(2,'user','approved'),(3,'user','approved'),(4,'user','approved')");
         jdbc.update("INSERT INTO servers VALUES (13,0)");
         jdbc.update("INSERT INTO projects(id,name) VALUES (50,'orders')");
@@ -198,6 +200,30 @@ class WorkspaceBaselineTests {
         assertEquals(ErrorCode.INVALID_REQUEST_PARAMETER, assertThrows(BusinessException.class,
                 () -> workspaces.reportWorkingTree(NODE, row.id(), 2, "c".repeat(40), false, 0, List.of(),
                         "x".repeat(65537), true)).getErrorCode());
+    }
+
+    @Test
+    void ownerReadsUntrackedSizesWithoutFileBytes() {
+        insertSync(SNAPSHOT, "ready");
+        insertSync(SNAPSHOT_B, "ready");
+        var row = workspaces.register(PROJECT, NODE, OWNER, "Orders", "orders", true, SNAPSHOT);
+        login(2);
+        workspaces.observe(NODE, row.id(), 1, "running");
+        workspaces.reportWorkingTree(NODE, row.id(), 1, COMMIT, false, 1, List.of("extra.txt"), "", false);
+        assertNull(workspaces.readWorkingTree(PROJECT, row.id()).untrackedFiles());
+        var files = List.of(new UntrackedFile("notes/extra.txt", 4L), new UntrackedFile("notes/missing.txt", null));
+        workspaces.reportWorkingTree(NODE, row.id(), 1, COMMIT, false, 2, List.of("notes/extra.txt"), "", false, files);
+        assertEquals(files, workspaces.readWorkingTree(PROJECT, row.id()).untrackedFiles());
+        var dirty = assertThrows(BusinessException.class,
+                () -> tx.execute(s -> workspaces.retarget(PROJECT, row.id(), UUID.randomUUID(), 1, SNAPSHOT_B)));
+        assertEquals(files, ((Map<?, ?>) dirty.getData()).get("untrackedFiles"));
+        assertEquals(ErrorCode.INVALID_REQUEST_PARAMETER, assertThrows(BusinessException.class,
+                () -> workspaces.reportWorkingTree(NODE, row.id(), 1, COMMIT, false, 1, List.of(), "", false,
+                        List.of(new UntrackedFile("../secret.txt", 1L)))).getErrorCode());
+        workspaces.reportWorkingTree(NODE, row.id(), 1, COMMIT, true, 0, List.of(), "", false, List.of());
+        assertEquals(List.of(), workspaces.readWorkingTree(PROJECT, row.id()).untrackedFiles());
+        tx.execute(s -> workspaces.retarget(PROJECT, row.id(), UUID.randomUUID(), 1, SNAPSHOT_B));
+        assertNull(workspaces.readWorkingTree(PROJECT, row.id()).untrackedFiles());
     }
 
     @Test
