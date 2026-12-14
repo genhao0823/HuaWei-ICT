@@ -59,6 +59,8 @@ public class AgentJobChannel {
         switch (message.type()) {
             case "job.accepted" -> runs.accepted(serverId, jobId);
             case "job.log" -> runs.log(serverId, jobId, integer(payload, "seq"), text(payload, "text"));
+            case "job.step" -> runs.step(serverId, jobId, text(payload, "step_key"), text(payload, "phase"),
+                    text(payload, "detail"));
             case "job.result" -> {
                 runs.finish(serverId, jobId, text(payload, "status"), integer(payload, "exit_code"), text(payload, "output"));
                 // finish 的事务已经提交，回执即使失联，节点仍能重放同一个结果。

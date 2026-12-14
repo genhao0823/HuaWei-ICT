@@ -48,7 +48,8 @@ class ProjectRunServiceTests {
                 new ClassPathResource("db/migration/V39__create_project_runs.sql"),
                 new ClassPathResource("db/migration/V52__project_runs_sweep_index.sql"),
                 new ClassPathResource("db/migration/V54__snapshot_baselines.sql"),
-                new ClassPathResource("db/migration/V64__project_runs_cancel_reason.sql")).execute(db);
+                new ClassPathResource("db/migration/V64__project_runs_cancel_reason.sql"),
+                new ClassPathResource("db/migration/V72__project_run_steps.sql")).execute(db);
         jdbc = new JdbcTemplate(db);
         tx = new TransactionTemplate(new DataSourceTransactionManager(db));
         service = new ProjectRunService(new ProjectRunStore(jdbc), access,
@@ -285,5 +286,54 @@ class ProjectRunServiceTests {
         channel.handle(reconnected, result);
         verify(nextSocket).sendMessage(argThat(frame -> frame.getPayload().toString().contains("job.result.ack")));
         assertEquals("done", service.read(PROJECT, id).output());
+    }
+
+    @Test
+    void stepsKeepTheFirstFactAndCloseAfterATerminalResult() {
+        String id = enqueue();
+        assertEquals(ErrorCode.RESOURCE_CONFLICT, assertThrows(BusinessException.class,
+                () -> service.step(NODE, id, "run", "started", "")).getErrorCode());
+        assertTrue(service.steps(PROJECT, id).isEmpty());
+        committed(() -> service.next(NODE));
+        service.step(NODE, id, "run", "started", "");
+        service.step(NODE, id, "run", "started", "");
+        assertEquals(ErrorCode.RESOURCE_CONFLICT, assertThrows(BusinessException.class,
+                () -> service.step(NODE, id, "run", "effect", "")).getErrorCode());
+        assertEquals(ErrorCode.INVALID_REQUEST_PARAMETER, assertThrows(BusinessException.class,
+                () -> service.step(NODE, id, "run", "started", "secret-value")).getErrorCode());
+        service.step(NODE, id, "test", "effect", "output");
+        var steps = service.steps(PROJECT, id);
+        assertEquals(2, steps.size());
+        assertEquals("run", steps.get(0).stepKey());
+        assertEquals("started", steps.get(0).phase());
+        assertEquals("", steps.get(0).detail());
+        assertEquals("test", steps.get(1).stepKey());
+        var second = new RunRequest(NODE, "orders", "b".repeat(40), UUID.randomUUID(), null);
+        String queued = committed(() -> service.create(PROJECT, USER, second)).jobId();
+        assertEquals(ErrorCode.RESOURCE_CONFLICT, assertThrows(BusinessException.class,
+                () -> service.step(NODE, queued, "run", "started", "")).getErrorCode());
+        assertTrue(service.steps(PROJECT, queued).isEmpty());
+        tx.executeWithoutResult(ignored -> service.finish(NODE, id, "succeeded", 0, "1 passed"));
+        service.step(NODE, id, "run", "started", "");
+        assertEquals(ErrorCode.RESOURCE_CONFLICT, assertThrows(BusinessException.class,
+                () -> service.step(NODE, id, "cleanup", "effect", "done")).getErrorCode());
+        assertEquals(2, service.steps(PROJECT, id).size());
+        assertEquals(ErrorCode.RESOURCE_NOT_FOUND, assertThrows(BusinessException.class,
+                () -> service.step(100L, id, "run", "started", "")).getErrorCode());
+    }
+
+    @Test
+    void stepListStopsAtThirtyTwoEvenAfterTheRunBecomesUncertain() {
+        String id = enqueue();
+        committed(() -> service.next(NODE));
+        for (int n = 1; n <= 31; n++) {
+            service.step(NODE, id, "s" + n, "effect", "done");
+        }
+        jdbc.update("UPDATE project_runs SET status = 'uncertain' WHERE job_id = ?", id);
+        service.step(NODE, id, "s32", "effect", "done");
+        assertEquals(32, service.steps(PROJECT, id).size());
+        assertEquals(ErrorCode.INVALID_REQUEST_PARAMETER, assertThrows(BusinessException.class,
+                () -> service.step(NODE, id, "s33", "effect", "done")).getErrorCode());
+        assertEquals(32, jdbc.queryForObject("SELECT COUNT(*) FROM project_run_steps WHERE job_id = ?", Integer.class, id));
     }
 }

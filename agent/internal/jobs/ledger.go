@@ -15,6 +15,14 @@ type record struct {
 	Request Request `json:"request"`
 	Result  *Result `json:"result,omitempty"`
 	Acked   bool    `json:"acknowledged,omitempty"`
+	Steps   []Step  `json:"steps,omitempty"`
+}
+
+// Step 是节点已经落盘的开始或外部效果。进度仍走日志，结束仍走终态回执。
+type Step struct {
+	Key    string `json:"step_key"`
+	Phase  string `json:"phase"`
+	Detail string `json:"detail"`
 }
 
 func recordDirectory(base, backend string, server int64) string {

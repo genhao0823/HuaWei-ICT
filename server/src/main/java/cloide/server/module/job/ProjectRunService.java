@@ -14,6 +14,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -24,6 +25,11 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 public class ProjectRunService {
+    private static final Pattern STEP_KEY = Pattern.compile("[a-z][a-z0-9-]{0,62}");
+    private static final Pattern SECRET_MATERIAL = Pattern.compile("(?i).*(password|secret|token|credential|private-key).*");
+    private static final Set<String> STEP_PHASES = Set.of("started", "effect");
+    private static final Set<String> OPEN_FOR_STEPS = Set.of("dispatched", "running", "cancelling", "uncertain");
+    private static final int STEP_LIMIT = 32;
     private final ProjectRunStore store;
     private final ProjectAccess access;
     private final SourceBaselineService baselines;
@@ -96,6 +102,48 @@ public class ProjectRunService {
     public List<ProjectRunStore.LogLine> logs(long projectId, String jobId, int after) {
         read(projectId, jobId);
         return store.logs(jobId, after);
+    }
+
+    public List<ProjectRunStore.RunStep> steps(long projectId, String jobId) {
+        read(projectId, jobId);
+        return store.steps(jobId);
+    }
+
+    /**
+     * 节点上报已经发生的步骤。进度仍走日志，结束仍走终态回执。
+     * 同一键再次上报必须与第一次的阶段和说明一致；作业进入 succeeded、failed、cancelled 后不再接收新步骤。
+     */
+    @Transactional
+    public void step(long serverId, String jobId, String stepKey, String phase, String detail) {
+        if (stepKey == null || !STEP_KEY.matcher(stepKey).matches() || phase == null || !STEP_PHASES.contains(phase)
+                || detail == null || detail.length() > 512 || hasControl(detail)
+                || SECRET_MATERIAL.matcher(stepKey).find() || SECRET_MATERIAL.matcher(detail).find()) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+        }
+        ProjectRun run = store.lockForNode(serverId, jobId);
+        var existing = store.findStep(jobId, stepKey);
+        if (existing.isPresent()) {
+            if (!existing.get().phase().equals(phase) || !existing.get().detail().equals(detail)) {
+                throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
+            }
+            return;
+        }
+        if (!OPEN_FOR_STEPS.contains(run.status())) {
+            throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
+        }
+        if (store.countSteps(jobId) >= STEP_LIMIT) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+        }
+        store.insertStep(jobId, stepKey, phase, detail, LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
+    }
+
+    private static boolean hasControl(String detail) {
+        for (int i = 0; i < detail.length(); i++) {
+            if (detail.charAt(i) < 32) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
