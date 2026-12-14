@@ -35,13 +35,13 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 public class AlertDiagnosisService {
     public record Diagnosis(String diagnosisId, long alertId, long actorId, String releaseId, String service,
-            String commitSha, String suggestedAction, String summary, String rationale, String source, String status,
-            String actionId, LocalDateTime createdAt, LocalDateTime decidedAt) {}
+            String commitSha, String suggestedAction, String summary, String rationale, String logExcerpt,
+            String source, String status, String actionId, LocalDateTime createdAt, LocalDateTime decidedAt) {}
 
     private record Stored(String diagnosisId, long alertId, long actorId, String releaseId, String service,
-            String commitSha, String suggestedAction, String summary, String rationale, String source, String status,
-            String actionId, String decisionRequestId, Long decidedBy, LocalDateTime createdAt,
-            LocalDateTime decidedAt) {}
+            String commitSha, String suggestedAction, String summary, String rationale, String logExcerpt,
+            String source, String status, String actionId, String decisionRequestId, Long decidedBy,
+            LocalDateTime createdAt, LocalDateTime decidedAt) {}
 
     private record Proposal(String releaseId, String service, String commitSha, String action, String summary,
             String rationale, String source) {}
@@ -53,7 +53,7 @@ public class AlertDiagnosisService {
 
     private static final String SELECT = """
             SELECT diagnosis_id,alert_id,actor_id,release_id,service,commit_sha,suggested_action,summary,rationale,
-                   source,status,action_id,decision_request_id,decided_by,created_at,decided_at
+                   log_excerpt,source,status,action_id,decision_request_id,decided_by,created_at,decided_at
             FROM project_alert_diagnoses
             """;
 
@@ -97,17 +97,19 @@ public class AlertDiagnosisService {
             }
             return publicOf(existing);
         }
-        // 模型调用放在写事务外面。发布名单先读出来，模型不能改这组编号。
+        // 模型调用放在写事务外面。发布名单和日志摘录先读出来，模型不能改这组编号。
         OperationsService.Detail detail = operations.detail(project, alertId);
-        Proposal proposal = choose(actor, detail);
-        Diagnosis stored = transactions.execute(status -> insert(project, alertId, requestId, actor, proposal));
+        String excerpt = DiagnosisLogExcerpt.load(jdbc, project, detail.alert());
+        Proposal proposal = choose(actor, detail, excerpt);
+        Diagnosis stored = transactions.execute(status -> insert(project, alertId, requestId, actor, proposal, excerpt));
         if (stored == null) {
             throw new BusinessException(ErrorCode.DATABASE_ERROR);
         }
         return stored;
     }
 
-    private Diagnosis insert(long project, long alertId, UUID requestId, long actor, Proposal proposal) {
+    private Diagnosis insert(long project, long alertId, UUID requestId, long actor, Proposal proposal,
+            String logExcerpt) {
         Stored existing = find(project, actor, requestId.toString());
         if (existing != null) {
             if (existing.alertId != alertId) {
@@ -124,11 +126,11 @@ public class AlertDiagnosisService {
             jdbc.update("""
                     INSERT INTO project_alert_diagnoses
                       (diagnosis_id,project_id,alert_id,request_id,actor_id,release_id,service,commit_sha,
-                       suggested_action,summary,rationale,source,status,created_at)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 'drafted',?)
+                       suggested_action,summary,rationale,log_excerpt,source,status,created_at)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?, 'drafted',?)
                     """, diagnosisId, project, alertId, requestId.toString(), actor, proposal.releaseId(),
                     proposal.service(), proposal.commitSha(), proposal.action(), proposal.summary(),
-                    proposal.rationale(), proposal.source(), created);
+                    proposal.rationale(), logExcerpt, proposal.source(), created);
         } catch (DuplicateKeyException clash) {
             Stored again = find(project, actor, requestId.toString());
             if (again != null && again.alertId == alertId) {
@@ -140,14 +142,14 @@ public class AlertDiagnosisService {
     }
 
     /** 模型的发布编号、提交和动作都必须落在已经记下的名单里，否则仍用规则草案。 */
-    private Proposal choose(long actor, OperationsService.Detail detail) {
+    private Proposal choose(long actor, OperationsService.Detail detail, String logExcerpt) {
         Proposal rules = propose(detail);
         AlertDiagnosisAdvisor advisor = advisors.getIfAvailable();
         if (advisor == null) {
             return rules;
         }
         try {
-            Optional<AlertDiagnosisAdvisor.Choice> choice = advisor.advise(actor, detail);
+            Optional<AlertDiagnosisAdvisor.Choice> choice = advisor.advise(actor, detail, logExcerpt);
             if (choice.isEmpty()) {
                 return rules;
             }
@@ -432,7 +434,7 @@ public class AlertDiagnosisService {
 
     private static Diagnosis publicOf(Stored row) {
         return new Diagnosis(row.diagnosisId, row.alertId, row.actorId, row.releaseId, row.service, row.commitSha,
-                row.suggestedAction, row.summary, row.rationale, row.source, row.status, row.actionId,
+                row.suggestedAction, row.summary, row.rationale, row.logExcerpt, row.source, row.status, row.actionId,
                 row.createdAt, row.decidedAt);
     }
 
@@ -441,7 +443,7 @@ public class AlertDiagnosisService {
         return new Stored(rs.getString("diagnosis_id"), rs.getLong("alert_id"), rs.getLong("actor_id"),
                 rs.getString("release_id"), rs.getString("service"), rs.getString("commit_sha"),
                 rs.getString("suggested_action"), rs.getString("summary"), rs.getString("rationale"),
-                rs.getString("source"), rs.getString("status"), rs.getString("action_id"),
+                rs.getString("log_excerpt"), rs.getString("source"), rs.getString("status"), rs.getString("action_id"),
                 rs.getString("decision_request_id"), rs.wasNull() ? null : decidedBy,
                 rs.getObject("created_at", LocalDateTime.class), rs.getObject("decided_at", LocalDateTime.class));
     }
