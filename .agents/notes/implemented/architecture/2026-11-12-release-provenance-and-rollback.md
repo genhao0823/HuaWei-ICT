@@ -10,6 +10,8 @@
 
 服务在这个环境记下了中间件依赖之后，新的发布还要有一次 24 小时内拨通的检查。拨测节点必须仍分配在这个环境。最近一次失败不能用更早的成功代替。没有依赖的服务不走这道门。回滚也不看它。
 
+超过同一时限仍无人认领的排队发布由扫描取消，证据写明没有下发。已经认领的仍进入待核实。同一请求重放不会再排一笔。
+
 ## 问题
 
 同一提交重新打包可能得到不同字节，登记人关联一个成功的测试作业也不能证明所上传的文件由该作业生成。部署后已有订单继续变化，遇到坏版本时直接恢复整库会抹去发布后的合法交易。
@@ -40,7 +42,7 @@
 
 节点活动版本按链接分列。`active` 只表示 `http` 里代次最大的 healthy，`consumer` 只表示 `consumer` 里代次最大的 healthy。`inflight` 只表示站点上的未终态，`consumerInflight` 表示消费者上的未终态。两条链接可以同时各有一笔。这份名单不改回滚时上一健康发布的选取。缺省和旧发布都落在 `http`。
 
-节点认领后失联时，applying 不能只靠节点回执离开，否则该服务的发布和回滚会被一直拒绝。中控每 30 秒扫描一次，把超过 `cloide.release.applying-timeout-minutes`（默认 30 分钟）仍是 applying 的发布转为 uncertain；之后节点的三种回执都能覆盖它。人工核实后可以取消作废，作废后该服务才能重新发布。被作废的发布收到迟到回执只记一条 `late_receipt` 事件，不改状态：节点执行器每轮先补报未确认回执，拒绝会让它停在补报上，不再领取任何新发布。
+节点认领后失联时，applying 不能只靠节点回执离开，否则该服务的发布和回滚会被一直拒绝。中控每 30 秒扫描一次，把超过 `cloide.release.applying-timeout-minutes`（默认 30 分钟）仍是 applying 的发布转为 uncertain；之后节点的三种回执都能覆盖它。同一时限内仍是 queued 的发布直接取消：节点从未拿到它，不能把它留成待核实，否则这条链接一直被占住。同一 requestId 重放仍返回这行已取消的发布，要换一个请求才能再排。人工核实后可以取消作废 uncertain，作废后该服务才能重新发布。被作废的发布收到迟到回执只记一条 `late_receipt` 事件，不改状态：节点执行器每轮先补报未确认回执，拒绝会让它停在补报上，不再领取任何新发布。
 
 ## 考虑过的备选方案
 
@@ -86,6 +88,8 @@
 
 回滚也要一份未过期的拨通记录。检查一过期，坏版本就撤不回来。因此回滚不看这道门。
 
+把没人认领的排队也转成 uncertain。节点根本没拿到这次发布，待核实会让这条链接继续被占住，看起来又像是外部效果可能已经发生。因此超时的 queued 直接取消，applying 才进入待核实。
+
 ## 后果
 
 发布审查可以回查作业、字节、目标和实际健康回执。节点登记的制品还带上当时的工具链标签；人工上传和未上报的为空。更换工具链不会改写已经入库的制品。给定一次发布，可以对照它和同一节点上一次健康发布的提交，并点名变化路径和两边的投递方式；给定一个提交，可以列出本项目里用过它的环境、服务和链接。补丁正文留在 GitHub，探针正文也不进这两次读取。仓库当前没有唯一的活动绑定时，只返回两个提交，不去问远端。企业需要维护可信构建环境、签名密钥和健康探针。已有证据覆盖签名静态站点的真实切换。Java 长进程与消息消费者交接、跨物理节点滚动切流及业务数据库兼容性需要各自的运行证据。
@@ -95,6 +99,8 @@
 生产新发布没有未过期且对象相同的授权时，不增加代次。测试和开发不受这道门影响。回滚不要求把上一版重新批一次。已经创建的发布在授权过期后重放，仍返回原来的那一代。
 
 已记下依赖的服务，没有 24 小时内拨通的检查时不增加代次。没有依赖的服务不受影响。回滚不看这道门。已经创建的发布在后来的失败检查之后重放，仍返回原来的那一代。
+
+无人认领的排队发布超过时限后被取消，这条链接可以再排新的请求。同一 requestId 仍返回已取消的那一行。已经认领的发布不会被这次扫描直接取消。
 
 
 
@@ -144,6 +150,8 @@ python scripts/api-test/run-project-jobs-e2e.py --central CENTRAL_ALIAS --worker
 
 2026-12-15 04:52（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=ReleaseServiceTests#freshDependencyCheckIsRequiredBeforeTheNextGeneration,ProjectPermissionMatrixTests test`，新用例与权限矩阵 4 项通过。04:53 的 `sh ./mvnw -B -ntp -Dtest=ReleaseServiceTests test` 18 项通过。别的服务的依赖不挡住这次发布。没有检查、拨测节点不在该环境时返回 `dependency_unverified`，最近一次失败返回 `dependency_unreachable`，都不增加代次。同一请求在后来的失败检查之后重放仍返回原发布。超过 24 小时的成功记录不再放行。回滚仍创建新代次。04:54 全量 1238 项，0 失败；`SourceSyncTests` 22 项仍因本机 Git 配置 `gpg.format=ssh` 被 JGit 拒绝，与这次改动无关。同日 OpenAPI 20 份、决策笔记 31 篇、文档链接 290 篇通过。没有新增迁移。MySQL 集成测试未跑。真实端口没有拨。见[发布前要有拨通的依赖](../../../../docs/plans/20261215-发布前要有拨通的依赖.md)。
 
+2026-12-15 05:01（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=ReleaseServiceTests#unclaimedReleaseIsCancelledAndTheSameRequestStaysCancelled,ReleaseServiceTests#staleApplyingSweepMarksUncertainWithoutLoginPrincipalAndNodeEvidenceStillWins test`，2 项通过。05:02 全量 `sh ./mvnw -B -ntp test` 跑了 1239 项，0 失败；`ReleaseServiceTests` 19 项通过。`SourceSyncTests` 22 项仍因本机 Git 配置 `gpg.format=ssh` 被 JGit 拒绝，与这次扫描无关。未到 30 分钟的排队发布保持 queued。到时后该服务的排队发布变为 cancelled，证据写明没有下发；同一节点上已经认领的另一服务仍变为 uncertain。扫描不经过登录主体。同一 requestId 重放仍是已取消的那一行，换一个请求可以再排。没有新增迁移。同日 OpenAPI 20 份、决策笔记 31 篇、文档链接 292 篇通过。MySQL 集成测试未跑。节点离线现场没有做。见[无人认领的发布到时取消](../../../../docs/plans/20261215-无人认领的发布到时取消.md)和 `docs/logs/20261215-无人认领的发布到时取消.md`。
+
 ## 适用范围
 
-`server/src/main/java/cloide/server/module/release/`、`server/src/main/resources/db/migration/V84__release_delivery.sql`、`server/src/main/resources/db/migration/V85__artifact_source_toolchains.sql`、`server/src/main/resources/db/migration/V86__release_authorizations.sql`、`GitHubApp.changedPaths`、`deploy/agent/publish-build.py`、`deploy/release/`、[生产提升留在同一条链接](../../../../docs/plans/20261215-生产提升留在同一条链接.md)、[生产发布授权](../../../../docs/plans/20261215-生产发布授权.md)、[发布前要有拨通的依赖](../../../../docs/plans/20261215-发布前要有拨通的依赖.md)、[认领按投递方式分开](../../../../docs/plans/20261215-认领按投递方式分开.md)、[未终态按链接分开](../../../../docs/plans/20261215-未终态按链接分开.md)、[制品记下工具链](../../../../docs/plans/20261215-制品记下工具链.md)和[节点构建制品协议](../../../../docs/protocol/node-jobs-v1.md)。
+`server/src/main/java/cloide/server/module/release/`、`server/src/main/resources/db/migration/V84__release_delivery.sql`、`server/src/main/resources/db/migration/V85__artifact_source_toolchains.sql`、`server/src/main/resources/db/migration/V86__release_authorizations.sql`、`GitHubApp.changedPaths`、`deploy/agent/publish-build.py`、`deploy/release/`、[生产提升留在同一条链接](../../../../docs/plans/20261215-生产提升留在同一条链接.md)、[生产发布授权](../../../../docs/plans/20261215-生产发布授权.md)、[发布前要有拨通的依赖](../../../../docs/plans/20261215-发布前要有拨通的依赖.md)、[无人认领的发布到时取消](../../../../docs/plans/20261215-无人认领的发布到时取消.md)、[认领按投递方式分开](../../../../docs/plans/20261215-认领按投递方式分开.md)、[未终态按链接分开](../../../../docs/plans/20261215-未终态按链接分开.md)、[制品记下工具链](../../../../docs/plans/20261215-制品记下工具链.md)和[节点构建制品协议](../../../../docs/protocol/node-jobs-v1.md)。
