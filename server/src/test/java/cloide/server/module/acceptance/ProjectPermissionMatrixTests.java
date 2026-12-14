@@ -116,6 +116,7 @@ class ProjectPermissionMatrixTests {
         reads.put("artifact.list", p -> artifacts.list(p));
         reads.put("release.list", p -> releases.list(p, "prod"));
         reads.put("release.nodeVersions", p -> releases.nodeVersions(p, "prod", "orders"));
+        reads.put("release.hold", p -> releases.hold(p, "prod", "orders"));
         reads.put("release.provenance", p -> provenance.read(p, fx.prodReleaseId));
         reads.put("pull.list", p -> repositories.pulls(p, REMOTE));
         reads.put("coding.events", p -> coding.events(p, UUID.fromString(fx.taskId), 0));
@@ -166,6 +167,13 @@ class ProjectPermissionMatrixTests {
         expect("release.prod", PENDING, Outcome.FORBIDDEN, A, prodDeploy);
         for (long actor : List.of(VIEWER, DEVELOPER)) {
             expect("release.test", actor, Outcome.FORBIDDEN, A, testDeploy);
+            expect("release.pause.test", actor, Outcome.FORBIDDEN, A,
+                    p -> releases.setPaused(p, "test", "orders", true));
+        }
+        expect("release.pause.test", B_USER, Outcome.NOT_FOUND, A, p -> releases.setPaused(p, "test", "orders", true));
+        expect("release.pause.test", PENDING, Outcome.FORBIDDEN, A, p -> releases.setPaused(p, "test", "orders", true));
+        for (long actor : List.of(VIEWER, DEVELOPER, OWNER)) {
+            expect("release.pause.prod", actor, Outcome.FORBIDDEN, A, p -> releases.setPaused(p, "prod", "orders", true));
         }
         expect("release.test", B_USER, Outcome.NOT_FOUND, A, testDeploy);
         expect("job.create", VIEWER, Outcome.FORBIDDEN, A, run);
