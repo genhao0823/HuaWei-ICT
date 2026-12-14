@@ -20,7 +20,7 @@
 
 审核可以撤回，停用复用审核状态。管理员可以把已通过审核的普通用户改回已拒绝，被拒绝的用户也可以重新通过审核；目标状态与当前状态相同时返回冲突。过滤器每个请求都回查审核状态，所以撤销审核立即让该用户的所有令牌失效，不需要新增字段或接口。平台没有单独的禁用状态，界面上的「已拒绝」同时表示「待审核被拒」和「已停用」。
 
-取消作业和取消编码任务只给发起人、项目负责人和平台管理员，两个模块用同一个口径（`ProjectRunService.cancel()` 对照 `CodingService.manageable()`）。能在节点上派发决定谁可以发起，不决定谁可以取消。其它开发者取消别人的作业或任务返回 403。
+取消作业和取消编码任务只给发起人、项目负责人和平台管理员，两个模块用同一个口径（`ProjectRunService.cancel()` 对照 `CodingService.manageable()`）。能在节点上派发决定谁可以发起，不决定谁可以取消。其它开发者取消别人的作业或任务返回 403。编码任务进入 `cancelling` 后，已经记下的文件改动保留；节点不能再追加文件、补丁或文本，只能回执 `finished` 且 `status` 为 `cancelled`。已经派发的测试作业仍接受节点的真实终态回执，因为那次取消是在核实效果，不是改写已经发生的退出码。
 
 ## 考虑过的备选方案
 
@@ -38,7 +38,7 @@
 
 ## 验证
 
-ProjectFlowTests 覆盖成员权限和节点归属，ProjectIsolationMonitorTests 核对旧订阅权限，[双机验收](../../../../docs/logs/20261112-中控与内网节点作业双机验收.md)覆盖一次性节点登记及测试节点分配。`SourceSyncTests` 覆盖节点被移出项目、发起人被移出项目、账号被拒绝审核之后同步被作废，以及调度线程上没有登录主体时准备任务仍可出包。`AdminUserReviewFlowTests` 用真实过滤器、控制器、服务和 Mapper XML 覆盖两种审核流转、停用后令牌返回 401 和批量拒绝；`AdminUserServiceTests` 覆盖流转规则；`UserMapperMybatisTests` 覆盖 `updateReviewStatus` 的 SQL 条件。`ProjectPermissionMatrixTests` 用真实的 `ProjectAccess` 按角色核对取消作业的结果，`ProjectRunServiceTests` 覆盖服务在什么情况下做负责人校验。
+ProjectFlowTests 覆盖成员权限和节点归属，ProjectIsolationMonitorTests 核对旧订阅权限，[双机验收](../../../../docs/logs/20261112-中控与内网节点作业双机验收.md)覆盖一次性节点登记及测试节点分配。`SourceSyncTests` 覆盖节点被移出项目、发起人被移出项目、账号被拒绝审核之后同步被作废，以及调度线程上没有登录主体时准备任务仍可出包。`AdminUserReviewFlowTests` 用真实过滤器、控制器、服务和 Mapper XML 覆盖两种审核流转、停用后令牌返回 401 和批量拒绝；`AdminUserServiceTests` 覆盖流转规则；`UserMapperMybatisTests` 覆盖 `updateReviewStatus` 的 SQL 条件。`ProjectPermissionMatrixTests` 用真实的 `ProjectAccess` 按角色核对取消作业的结果，`ProjectRunServiceTests` 覆盖服务在什么情况下做负责人校验。2026-12-14 23:04（Asia/Shanghai）`CodingServiceTests` 5 项通过，其中取消后的新文件事件被拒绝，取消前的改动仍可读取。见[取消留痕计划](../../../../docs/plans/20261214-取消后保留已记下的改动.md)。
 
 ## 适用范围
 
@@ -50,3 +50,4 @@ ProjectFlowTests 覆盖成员权限和节点归属，ProjectIsolationMonitorTest
 - `server/src/main/java/cloide/server/module/admin/service/AdminUserServiceImpl.java`
 - `server/src/main/resources/mapper/auth/UserMapper.xml`
 - `server/src/main/java/cloide/server/module/job/ProjectRunService.java`
+- `server/src/main/java/cloide/server/module/coding/CodingService.java`

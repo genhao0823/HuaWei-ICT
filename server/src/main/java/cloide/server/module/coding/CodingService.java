@@ -211,6 +211,11 @@ public class CodingService {
         if (!access.canRun(t.createdBy(),t.projectId(),node)) {
             if (!"finished".equals(type) || !"cancelled".equals(event.path("status").asText())) throw conflict();
         }
+        // 用户已经取消时，已记下的文件改动保留；节点不能再追加正文，只能回执 cancelled。
+        if ("cancelling".equals(state)
+                && !("finished".equals(type) && "cancelled".equals(event.path("status").asText()))) {
+            throw conflict();
+        }
         switch (type) {
             case "started" -> { if (body.seq()!=1) throw conflict(); }
             case "text" -> requiredText(event,"text",16000);
