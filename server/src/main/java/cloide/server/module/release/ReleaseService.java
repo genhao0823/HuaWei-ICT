@@ -132,6 +132,7 @@ public class ReleaseService {
             """;
     private static final DataClassRowMapper<Release> ROW = new DataClassRowMapper<>(Release.class);
     private static final String APPLYING_TIMEOUT = "节点认领后超过时限仍未回报，转为待核实；节点补报可覆盖，人工核实后可作废";
+    private static final String UNCLAIMED_TIMEOUT = "节点在时限内没有认领，发布未下发，已取消";
     private static final String VOID_UNCERTAIN = "人工核实后作废待核实发布";
     private final JdbcTemplate jdbc;
     private final ProjectAccess access;
@@ -444,24 +445,35 @@ public class ReleaseService {
     }
 
     /**
-     * 发布收敛：节点认领后崩溃、被下线或不再补报时，applying 只能靠节点回执离开，该服务的发布和
-     * 回滚会被一直拒绝。超过时限的 applying 转为 uncertain，之后节点仍可按真实回执核实，或由人工
-     * 核实后作废（见 cancel）。调度线程没有登录主体，这里不经过 ProjectAccess；时限按应用时钟的
-     * UTC 计算，不依赖数据库当前时间。
+     * 发布收敛。调度线程没有登录主体，这里不经过 ProjectAccess；时限按应用时钟的 UTC 计算。
+     * 还没人认领的 queued 超过同一时限就取消：节点没拿到它，不能把它留成待核实，否则这条链接一直被占住。
+     * 已经认领的 applying 仍转为 uncertain，因为外部效果可能已经发生，节点补报可以覆盖。
      */
     @Scheduled(fixedDelay = 30000)
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public int sweepStaleApplying() {
+        var cutoff = now().minusMinutes(properties.getRelease().getApplyingTimeoutMinutes());
+        var unclaimed = jdbc.queryForList("""
+                SELECT id FROM project_releases WHERE status='queued' AND created_at<?
+                ORDER BY created_at,id LIMIT 100 FOR UPDATE
+                """, String.class, cutoff);
+        for (String id : unclaimed) {
+            jdbc.update("""
+                    UPDATE project_releases SET status='cancelled',evidence=?,reported_at=?
+                    WHERE id=? AND status='queued'
+                    """, UNCLAIMED_TIMEOUT, now(), id);
+            event(id, "cancelled", "system", null, UNCLAIMED_TIMEOUT);
+        }
         var stale = jdbc.queryForList("""
                 SELECT id FROM project_releases WHERE status='applying' AND claimed_at<?
                 ORDER BY claimed_at,id LIMIT 100 FOR UPDATE
-                """, String.class, now().minusMinutes(properties.getRelease().getApplyingTimeoutMinutes()));
+                """, String.class, cutoff);
         for (String id : stale) {
             jdbc.update("UPDATE project_releases SET status='uncertain',evidence=?,reported_at=? WHERE id=?",
                     APPLYING_TIMEOUT, now(), id);
             event(id, "uncertain", "system", null, APPLYING_TIMEOUT);
         }
-        return stale.size();
+        return unclaimed.size() + stale.size();
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
