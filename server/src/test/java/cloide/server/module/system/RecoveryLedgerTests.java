@@ -206,7 +206,7 @@ class RecoveryLedgerTests {
                 .andExpect(jsonPath("$.data.releases.total").value(1))
                 .andExpect(jsonPath("$.data.releases.items[0].id").value("rel-open"))
                 .andExpect(jsonPath("$.data.releases.items[0].status").value("applying"))
-                .andExpect(jsonPath("$.data.releases.items[0].detail").value("test api"))
+                .andExpect(jsonPath("$.data.releases.items[0].detail").value("test api http"))
                 .andExpect(jsonPath("$.data.syncs.total").value(1))
                 .andExpect(jsonPath("$.data.syncs.items[0].id").value("sync-open"))
                 .andExpect(jsonPath("$.data.middlewareOperations.total").value(1))
@@ -248,6 +248,23 @@ class RecoveryLedgerTests {
                 .andExpect(jsonPath("$.data.footprint.nodeClaims.items[2].serverId").value(12))
                 .andExpect(jsonPath("$.data.footprint.nodeClaims.items[2].claim").value("unclaimed"))
                 .andExpect(content().string(not(containsString("ab".repeat(32)))));
+    }
+
+    @Test void openConsumerStaysBesideTheOpenHttpRelease() throws Exception {
+        jdbc.update("""
+                INSERT INTO project_releases(id,request_id,project_id,environment,service,server_id,generation,action,
+                    artifact_id,status,requested_by,created_at,delivery)
+                VALUES ('rel-consumer-open',?,10,'test','api',10,4,'deploy','art-current','applying',2,
+                        '2026-12-14 08:04:00','consumer')
+                """, UUID.randomUUID().toString());
+        login("admin", "approved");
+        mvc.perform(get("/api/system/recovery-ledger")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.releases.total").value(2))
+                .andExpect(jsonPath("$.data.releases.items[?(@.id=='rel-open')].detail",
+                        contains("test api http")))
+                .andExpect(jsonPath("$.data.releases.items[?(@.id=='rel-consumer-open')].detail",
+                        contains("test api consumer")))
+                .andExpect(jsonPath("$.data.deployments.total").value(1));
     }
 
     @Test void consumerHealthyLeavesTheHttpReleaseInTheLedger() throws Exception {
