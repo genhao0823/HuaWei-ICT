@@ -383,7 +383,7 @@ def execute(config, control, state):
         save(journal, record)
     selection = {"projectId": config["project_id"], "environment": config["environment"],
                  "service": config["service"]}
-    task = control.json("next", selection)
+    task = control.json("next", {**selection, "delivery": config.get("delivery") or "http"})
     if not task:
         return
     if (any(task.get(k) != v for k, v in selection.items())

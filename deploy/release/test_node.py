@@ -28,6 +28,7 @@ class Controller:
         self.receipts = []
         self.lose = False
         self.config = None
+        self.queries = []
 
     def open(self, route):
         self.downloads += 1
@@ -35,6 +36,7 @@ class Controller:
 
     def json(self, route, query=None, body=None):
         if route == "next":
+            self.queries.append(query)
             return self.task
         if str(route).endswith("/config"):
             return self.config
@@ -100,6 +102,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.central.downloads, 1)
         self.assertEqual(self.central.receipts[0], self.central.receipts[1])
         self.assertEqual(self.central.receipts[-1]["status"], "healthy")
+        self.assertEqual("http", self.central.queries[0]["delivery"])
         original = os.readlink(self.root / "active")
         self.enqueue(archive("index.html", b"unhealthy"))
         self.run_node()
@@ -255,6 +258,7 @@ class ReleaseTests(unittest.TestCase):
         payload = b"jar-bytes"
         self.enqueue(payload, kind="java-jar", delivery="consumer")
         self.run_node()
+        self.assertEqual("consumer", self.central.queries[-1]["delivery"])
         self.assertEqual("healthy", self.central.receipts[-1]["status"])
         self.assertIn("后台消费者", self.central.receipts[-1]["evidence"])
         original = os.readlink(self.root / "consumer")

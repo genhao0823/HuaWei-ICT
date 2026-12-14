@@ -341,16 +341,26 @@ public class ReleaseService {
         }
     }
 
+    /**
+     * 只把与执行器同一条链接的发布交给它。未声明按 HTTP：旧的站点执行器不能把消费者发布认领走再记失败。
+     */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Release claim(long server, Long project, String env, String service) {
+        return claim(server, project, env, service, null);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Release claim(long server, Long project, String env, String service, String delivery) {
+        String link = deliveryOf(delivery);
         List<Release> rows;
-        String filter = " WHERE r.server_id=? AND r.status IN ('applying','queued')";
+        String filter = " WHERE r.server_id=? AND r.status IN ('applying','queued')"
+                + " AND CASE WHEN r.delivery='consumer' THEN 'consumer' ELSE 'http' END=?";
         String order = " ORDER BY CASE WHEN r.status='applying' THEN 0 ELSE 1 END,r.created_at,r.id LIMIT 1 FOR UPDATE";
         if (project == null && env == null && service == null) {
-            rows = jdbc.query(SELECT + filter + order, ROW, server);
+            rows = jdbc.query(SELECT + filter + order, ROW, server, link);
         } else if (project != null && env != null && service != null) {
             rows = jdbc.query(SELECT + filter + " AND r.project_id=? AND r.environment=? AND r.service=?" + order,
-                    ROW, server, project, env, service);
+                    ROW, server, link, project, env, service);
         } else {
             throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
         }
