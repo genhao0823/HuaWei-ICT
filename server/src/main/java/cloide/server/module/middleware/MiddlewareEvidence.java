@@ -25,6 +25,8 @@ final class MiddlewareEvidence {
                     && !supportedImage(kind, text(evidence, "productImage"))) {
                 throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
             }
+            // 监听地址可缺。带了就必须是节点能拨的内网或回环地址，不能是调用方写的公网或域名。
+            ListenEndpoint.read(evidence);
             return;
         }
         switch (kind) {

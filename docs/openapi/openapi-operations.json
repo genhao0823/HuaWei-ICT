@@ -403,6 +403,53 @@
           "404": { "description": "这条依赖不在本项目" }
         }
       }
+    },
+    "/api/projects/{projectId}/operations/dependencies/{dependencyId}/connection-checks": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "projectId",
+          "required": true,
+          "schema": { "type": "integer", "format": "int64" }
+        },
+        {
+          "in": "path",
+          "name": "dependencyId",
+          "required": true,
+          "schema": { "type": "integer", "format": "int64" }
+        }
+      ],
+      "get": {
+        "operationId": "listDependencyConnectionChecks",
+        "summary": "列出这条依赖最近的 TCP 检查",
+        "description": "reachable 只在发布节点回报后才有值。没有回报时为空。",
+        "responses": {
+          "200": { "description": "成功" },
+          "401": { "description": "身份无效" },
+          "403": { "description": "权限不足" },
+          "404": { "description": "这条依赖不在本项目" }
+        }
+      },
+      "post": {
+        "operationId": "recordDependencyConnectionCheck",
+        "summary": "请发布所在节点拨一次已上报的监听地址",
+        "description": "请求只带幂等标识。地址取最近一次成功备份回执里的监听地址，结果由节点拨测写入。没有这份地址，或这个服务还没有发布到某台节点时拒绝。不表示应用账号已经登录。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ConnectionCheckRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "已记下或返回同一次请求" },
+          "401": { "description": "身份无效" },
+          "403": { "description": "权限不足" },
+          "404": { "description": "依赖不存在，或服务还没有发布到节点" },
+          "409": { "description": "最近一次成功备份没有可用的监听地址" }
+        }
+      }
     }
   },
   "components": {
@@ -725,6 +772,28 @@
           "environment": { "type": "string", "enum": ["dev", "test", "prod"] },
           "service": { "type": "string", "maxLength": 64 },
           "instanceId": { "type": "integer", "format": "int64" }
+        }
+      },
+      "ConnectionCheckRequest": {
+        "type": "object",
+        "required": ["requestId"],
+        "properties": {
+          "requestId": { "type": "string", "format": "uuid" }
+        }
+      },
+      "ConnectionCheck": {
+        "type": "object",
+        "required": ["checkId", "dependencyId", "appServerId", "listenHost", "listenPort", "status", "reachable", "detail", "createdAt"],
+        "properties": {
+          "checkId": { "type": "string", "format": "uuid" },
+          "dependencyId": { "type": "integer", "format": "int64" },
+          "appServerId": { "type": "integer", "format": "int64", "description": "执行拨测的发布节点" },
+          "listenHost": { "type": "string" },
+          "listenPort": { "type": "integer" },
+          "status": { "type": "string" },
+          "reachable": { "type": "boolean", "nullable": true },
+          "detail": { "type": "string", "nullable": true },
+          "createdAt": { "type": "string", "format": "date-time", "description": "UTC" }
         }
       },
       "ServiceDependency": {

@@ -108,6 +108,12 @@ dest.mkdir(parents=True, exist_ok=True)
 	if err := os.Mkdir(instance, 0700); err != nil {
 		t.Fatal(err)
 	}
+	compose := `{"services":{"service":{"ports":[
+		{"target":15672,"published":"15672","host_ip":"127.0.0.1"},
+		{"target":5432,"published":"5432","host_ip":"10.8.0.4"}]}}}`
+	if err := os.WriteFile(filepath.Join(instance, "compose.json"), []byte(compose), 0600); err != nil {
+		t.Fatal(err)
+	}
 	exec := NewExecutor(tools, []Instance{{Kind: "postgres", InstancePath: instance}})
 	backup := exec.Execute(context.Background(), Request{
 		ID: testOperationID, Project: 50, Action: "backup", Kind: "postgres", Mode: "logical",
@@ -122,5 +128,8 @@ dest.mkdir(parents=True, exist_ok=True)
 	}
 	if evidence["productImage"] != "postgres:18.6-alpine3.23" || evidence["bytes"] != float64(11) {
 		t.Fatalf("backup evidence = %v", evidence)
+	}
+	if evidence["listenHost"] != "10.8.0.4" || evidence["listenPort"] != float64(5432) {
+		t.Fatalf("listen evidence = %v", evidence)
 	}
 }

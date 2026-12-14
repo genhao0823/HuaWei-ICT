@@ -20,7 +20,9 @@ public class OperationsController {
                           @NotNull UUID releaseId, @Positive Long buildNode, @NotBlank @Size(max=1200) String rationale) {}
     public record DependencyRequest(@NotBlank @Pattern(regexp = "dev|test|prod") String environment,
             @NotBlank @Size(max = 64) String service, @Positive long instanceId) {}
+    public record CheckRequest(@NotNull UUID requestId) {}
     private final OperationsService operations;
+    private final ConnectionCheckService checks;
 
     @GetMapping("/topology")
     public ApiResponse<List<OperationsService.ServiceNode>> topology(@PathVariable long projectId) {
@@ -60,5 +62,17 @@ public class OperationsController {
     public ApiResponse<OperationsService.ServiceDependency> removeDependency(@PathVariable long projectId,
             @PathVariable long dependencyId) {
         return ApiResponse.success(operations.removeDependency(projectId, dependencyId));
+    }
+
+    @GetMapping("/dependencies/{dependencyId}/connection-checks")
+    public ApiResponse<List<ConnectionCheckService.Check>> connectionChecks(@PathVariable long projectId,
+            @PathVariable long dependencyId) {
+        return ApiResponse.success(checks.list(projectId, dependencyId));
+    }
+
+    @PostMapping("/dependencies/{dependencyId}/connection-checks")
+    public ApiResponse<ConnectionCheckService.Check> recordConnectionCheck(@PathVariable long projectId,
+            @PathVariable long dependencyId, @Valid @RequestBody CheckRequest body) {
+        return ApiResponse.success(checks.record(projectId, dependencyId, body.requestId()));
     }
 }
