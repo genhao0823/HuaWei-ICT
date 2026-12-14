@@ -244,7 +244,7 @@
       ],
       "post": {
         "operationId": "createProjectRelease",
-        "summary": "串行申请发布。生产须由管理员选择构建节点登记的制品，且已取得同服务同制品的测试健康回执",
+        "summary": "串行申请发布。生产须由管理员选择构建节点登记的制品，已取得同服务同链接的测试健康回执，并持有未过期且对象相同的生产授权",
         "requestBody": {
           "required": true,
           "content": {
@@ -1193,6 +1193,57 @@
         }
       }
     },
+    "/api/projects/{projectId}/environments/{environment}/releases/authorizations": {
+      "parameters": [
+        {
+          "name": "projectId",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "integer", "format": "int64" }
+        },
+        {
+          "name": "environment",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "string", "enum": ["dev", "test", "prod"] }
+        }
+      ],
+      "post": {
+        "operationId": "authorizeProjectRelease",
+        "summary": "签发生产发布授权。只接受 prod。绑定制品、节点、配置版本、迁移声明和链接，有效期最长 24 小时",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ReleaseAuthorizationRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功。同一请求重放返回原授权，不顺延有效期。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/ReleaseAuthorization" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "参数不合法、环境不是 prod，或有效期不在现在之后的 24 小时内" },
+          "401": { "description": "身份认证失败" },
+          "403": { "description": "不是该项目负责人兼平台管理员，或目标节点未分配到生产" },
+          "404": { "description": "项目、制品或配置版本不存在" },
+          "409": { "description": "同一请求的对象不一致，或消费者授权用了静态包" }
+        }
+      }
+    },
     "/api/projects/{projectId}/environments/{environment}/service-configs": {
       "parameters": [
         {
@@ -1962,6 +2013,50 @@
           "service": { "type": "string" },
           "delivery": { "type": "string", "enum": ["http", "consumer"] },
           "reason": { "type": "string", "enum": ["test_link_missing"] }
+        }
+      },
+      "ReleaseAuthorizationRequest": {
+        "type": "object",
+        "required": ["requestId", "artifactId", "serverId", "service", "expiresAt"],
+        "properties": {
+          "requestId": { "type": "string", "format": "uuid" },
+          "artifactId": { "type": "string", "format": "uuid" },
+          "serverId": { "type": "integer", "format": "int64", "minimum": 1 },
+          "service": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$" },
+          "migration": { "type": "string", "enum": ["none", "expand", "contract"] },
+          "configVersionId": { "type": "string", "format": "uuid", "nullable": true },
+          "delivery": { "type": "string", "enum": ["http", "consumer"] },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "UTC。必须晚于现在，并且不超过 24 小时。同一请求重放必须带同一个时刻。"
+          }
+        }
+      },
+      "ReleaseAuthorization": {
+        "type": "object",
+        "required": ["id", "environment", "service", "serverId", "artifactId", "migrationPhase", "delivery", "expiresAt", "approvedBy"],
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "environment": { "type": "string", "enum": ["prod"] },
+          "service": { "type": "string" },
+          "serverId": { "type": "integer", "format": "int64" },
+          "artifactId": { "type": "string", "format": "uuid" },
+          "configVersionId": { "type": "string", "format": "uuid", "nullable": true },
+          "migrationPhase": { "type": "string", "enum": ["none", "expand", "contract"] },
+          "delivery": { "type": "string", "enum": ["http", "consumer"] },
+          "expiresAt": { "type": "string", "format": "date-time" },
+          "approvedBy": { "type": "integer", "format": "int64" }
+        }
+      },
+      "AuthorizationGate": {
+        "type": "object",
+        "required": ["service", "delivery", "reason"],
+        "description": "生产新发布没有对上未过期授权。回滚不返回这个对象。",
+        "properties": {
+          "service": { "type": "string" },
+          "delivery": { "type": "string", "enum": ["http", "consumer"] },
+          "reason": { "type": "string", "enum": ["authorization_missing", "authorization_expired"] }
         }
       },
       "DeliveryGate": {
