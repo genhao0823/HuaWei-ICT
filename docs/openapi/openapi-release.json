@@ -613,7 +613,7 @@
     "/api/release-agent/next": {
       "get": {
         "operationId": "claimNodeRelease",
-        "summary": "节点认领待执行发布；无可认领任务时 data 为 null。三个筛选项须一起提供或一起省略",
+        "summary": "节点认领与自己同一条链接的待执行发布；无可认领任务时 data 为 null。项目、环境、服务三个筛选项须一起提供或一起省略。未传 delivery 只认领 HTTP，不会把消费者发布交给站点执行器",
         "security": [
           {
             "nodeToken": []
@@ -658,6 +658,19 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "delivery",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "http",
+                "consumer"
+              ]
+            },
+            "description": "执行器本机的投递方式。省略时按 http，只返回站点发布"
           }
         ],
         "responses": {

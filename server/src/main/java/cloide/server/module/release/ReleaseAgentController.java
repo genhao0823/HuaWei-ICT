@@ -24,10 +24,11 @@ public class ReleaseAgentController {
     @GetMapping("/next")
     public ResponseEntity<ApiResponse<ReleaseService.Release>> next(@RequestParam long serverId,
             @RequestHeader(value="X-Agent-Token", required=false) String token, @RequestParam(required=false) Long projectId,
-            @RequestParam(required=false) String environment, @RequestParam(required=false) String service) {
+            @RequestParam(required=false) String environment, @RequestParam(required=false) String service,
+            @RequestParam(required=false) String delivery) {
         authentication.authenticate(serverId, token);
         return ResponseEntity.ok().header("Cache-Control", "no-store")
-                .body(ApiResponse.success(recovering ? null : releases.claim(serverId, projectId, environment, service)));
+                .body(ApiResponse.success(recovering ? null : releases.claim(serverId, projectId, environment, service, delivery)));
     }
 
     @GetMapping("/{releaseId}/content")
