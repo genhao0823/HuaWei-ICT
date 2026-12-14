@@ -83,5 +83,51 @@ class WorkingTreeTests(unittest.TestCase):
         self.assertFalse(marker.exists())
 
 
+class AlignCommitTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(self.tmp.name) / "source"
+        self.repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        commit(self.repo)
+        self.first = subprocess.check_output(["git", "-C", str(self.repo), "rev-parse", "HEAD"], text=True).strip()
+        (self.repo / "a.txt").write_text("next")
+        subprocess.run(["git", "-C", str(self.repo), "add", "a.txt"], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "-c", "user.email=test@example.com", "-c", "user.name=test",
+                        "commit", "-qm", "next"], check=True)
+        self.second = subprocess.check_output(["git", "-C", str(self.repo), "rev-parse", "HEAD"], text=True).strip()
+        subprocess.run(["git", "-C", str(self.repo), "checkout", "-q", "--detach", self.first], check=True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def head(self):
+        return subprocess.check_output(["git", "-C", str(self.repo), "rev-parse", "HEAD"], text=True).strip()
+
+    def test_clean_checkout_moves_to_the_recorded_commit(self):
+        self.assertEqual(node.align_commit(self.repo, self.second), "aligned")
+        self.assertEqual(self.head(), self.second)
+        self.assertEqual(node.align_commit(self.repo, self.second), "unchanged")
+
+    def test_dirty_tree_is_left_in_place(self):
+        (self.repo / "a.txt").write_text("local edit")
+        self.assertEqual(node.align_commit(self.repo, self.second), "dirty")
+        self.assertEqual(self.head(), self.first)
+        self.assertIn("local edit", (self.repo / "a.txt").read_text())
+
+    def test_missing_object_does_not_move_head(self):
+        self.assertEqual(node.align_commit(self.repo, "e" * 40), "missing")
+        self.assertEqual(self.head(), self.first)
+        self.assertEqual(node.align_commit(self.repo, None), "unchanged")
+
+    def test_checkout_does_not_run_repo_hooks(self):
+        marker = Path(self.tmp.name) / "hook-ran"
+        hook = self.repo / ".git" / "hooks" / "post-checkout"
+        hook.write_text("#!/bin/sh\ntouch '%s'\n" % marker)
+        hook.chmod(hook.stat().st_mode | stat.S_IEXEC)
+        self.assertEqual(node.align_commit(self.repo, self.second), "aligned")
+        self.assertFalse(marker.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

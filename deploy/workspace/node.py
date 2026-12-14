@@ -52,11 +52,13 @@ class Control:
 
     def desired(self):
         row=self.call("runtime")
+        commit=row.get("commitSha")
         if (row.get("id") != self.workspace or row.get("projectId") != self.project or row.get("serverId") != self.server
                 or row.get("hostname") != self.hostname or row.get("desired") not in ("running","sleeping","observe")
-                or type(row.get("generation")) is not int or row["generation"] < 1):
+                or type(row.get("generation")) is not int or row["generation"] < 1
+                or (commit is not None and re.fullmatch(r"[0-9a-f]{40}",commit) is None)):
             raise ValueError("workspace target mismatch")
-        return row["desired"],row["generation"]
+        return row["desired"],row["generation"],commit
 
 
 class Instance:
@@ -213,6 +215,28 @@ def working_tree(repo, generation):
     return {"generation":generation,"headSha":sha,"clean":clean,"untrackedCount":untracked,"dirtyPaths":dirty}
 
 
+def align_commit(repo, commit):
+    """Move a clean host checkout to the recorded commit. Never discard local edits."""
+    if commit is None:
+        return "unchanged"
+    if not isinstance(commit, str) or re.fullmatch(r"[0-9a-f]{40}", commit) is None:
+        raise ValueError("invalid baseline commit")
+    current=working_tree(repo, 1)
+    if current is None:
+        return "missing"
+    if current["headSha"]==commit:
+        return "unchanged"
+    if not current["clean"] or current["untrackedCount"]!=0:
+        return "dirty"
+    checked=git_bytes(repo, ["checkout","--detach",commit])
+    if checked is None:
+        return "missing"
+    after=working_tree(repo, 1)
+    if after is None or after["headSha"]!=commit:
+        return "missing"
+    return "aligned"
+
+
 def supervise(config):
     control=Control(config)
     instance=Instance(config)
@@ -225,14 +249,22 @@ def supervise(config):
     try:
         while not stop.is_set():
             try:
-                desired,generation=control.desired()
+                desired,generation,commit=control.desired()
                 last_contact=time.monotonic()
+                aligned=align_commit(instance.repo,commit) if desired=="running" else "unchanged"
+                if aligned=="aligned":
+                    instance.stop()
+                    attempted=None
                 if desired=="sleeping":
                     instance.stop()
                     attempted=None
                     state="sleeping"
                 elif desired=="observe":
                     state="running" if instance.ready() else "sleeping"
+                elif aligned=="missing":
+                    instance.stop()
+                    attempted=None
+                    state="failed"
                 else:
                     if attempted!=generation:
                         instance.stop()

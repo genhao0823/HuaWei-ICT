@@ -498,6 +498,12 @@
                             "sleeping",
                             "observe"
                           ]
+                        },
+                        "commitSha": {
+                          "description": "当前基线提交。未绑定时为 null。节点只在期望状态为 running、工作树干净且对象已在本地时检出该提交。",
+                          "nullable": true,
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{40}$"
                         }
                       }
                     }
