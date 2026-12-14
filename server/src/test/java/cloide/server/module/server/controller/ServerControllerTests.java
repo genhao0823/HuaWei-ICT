@@ -4,6 +4,7 @@ import static org.hamcrest.Matchers.blankOrNullString;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
@@ -34,6 +35,7 @@ import cloide.server.module.metrics.mapper.MetricsCleanupMapper;
 import cloide.server.module.alert.mapper.AlertNotificationCleanupMapper;
 import cloide.server.module.metrics.outbox.OutboxCleanupMapper;
 import cloide.server.module.metrics.mapper.IngestionCleanupMapper;
+import cloide.server.module.server.service.ServerDrainService;
 import cloide.server.module.server.service.ServerService;
 import cloide.server.module.server.service.ServerSshService;
 import cloide.server.module.server.vo.ServerStatusVo;
@@ -102,6 +104,9 @@ class ServerControllerTests {
     // 使用模拟 SSH 服务隔离 Controller 测试与网络、凭据解密和数据库写入。
     @MockitoBean
     private ServerSshService serverSshService;
+
+    @MockitoBean
+    private ServerDrainService drains;
 
     @MockitoBean
     private ServerMapper serverMapper;
@@ -690,6 +695,34 @@ class ServerControllerTests {
                 .andExpect(jsonPath("$.code").value(40100));
 
         verify(serverSshService, never()).observeHostKey(any());
+    }
+
+    @Test
+    void drainRequiresAdminAndReturnsTheRecord() throws Exception {
+        authenticateUser();
+        mockMvc.perform(post("/api/servers/1/drain").header(AUTHORIZATION, USER_BEARER))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(delete("/api/servers/1/drain").header(AUTHORIZATION, USER_BEARER))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/servers/1/drain").header(AUTHORIZATION, USER_BEARER))
+                .andExpect(status().isForbidden());
+        verify(drains, never()).start(anyLong(), anyLong());
+
+        authenticateAdmin();
+        var open = new ServerDrainService.Drain(1L, true, 1L, OffsetDateTime.parse("2026-12-15T05:10:00Z"));
+        when(drains.start(1L, 1L)).thenReturn(open);
+        when(drains.get(1L)).thenReturn(open);
+        when(drains.stop(1L)).thenReturn(new ServerDrainService.Drain(1L, false, null, null));
+        mockMvc.perform(post("/api/servers/1/drain").header(AUTHORIZATION, ADMIN_BEARER))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.server_id").value(1))
+                .andExpect(jsonPath("$.data.draining").value(true));
+        mockMvc.perform(get("/api/servers/1/drain").header(AUTHORIZATION, ADMIN_BEARER))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.requested_by").value(1));
+        mockMvc.perform(delete("/api/servers/1/drain").header(AUTHORIZATION, ADMIN_BEARER))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.draining").value(false));
     }
 
     /** 配置管理员 JWT 和数据库最新状态回查。 */

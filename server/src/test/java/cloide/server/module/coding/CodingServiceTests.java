@@ -35,7 +35,8 @@ class CodingServiceTests {
         var db=new JdbcDataSource();
         db.setURL("jdbc:h2:mem:"+UUID.randomUUID()+";MODE=MySQL;DB_CLOSE_DELAY=-1");
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V43__project_coding_tasks.sql"),
-                new ClassPathResource("db/migration/V55__coding_snapshot_baselines.sql")).execute(db);
+                new ClassPathResource("db/migration/V55__coding_snapshot_baselines.sql"),
+                new ClassPathResource("db/migration/V87__server_drains.sql")).execute(db);
         jdbc=new JdbcTemplate(db);
         tx=new TransactionTemplate(new DataSourceTransactionManager(db));
         service=new CodingService(jdbc,access,json,Clock.systemUTC(),
@@ -124,5 +125,18 @@ class CodingServiceTests {
         service.expireLeases();
         assertEquals("uncertain",service.get(2,id).status());
         assertEquals("idle",poll(null).get("action"));
+    }
+
+    @Test void drainingNodeDoesNotStartAQueuedTaskAndKeepsARunningOne() {
+        jdbc.update("INSERT INTO server_drains(server_id,requested_by,requested_at) VALUES (4,1,CURRENT_TIMESTAMP(6))");
+        assertEquals("idle", poll(null).get("action"));
+        assertEquals("cancelled", service.get(2, id).status());
+        jdbc.update("DELETE FROM server_drains WHERE server_id=4");
+        var fresh = new CodingController.Create(UUID.randomUUID(), 4, "orders", "b".repeat(40), "edit", null, false, null);
+        String started = commit(() -> service.create(2, fresh)).taskId();
+        assertEquals("start", poll(null).get("action"));
+        jdbc.update("INSERT INTO server_drains(server_id,requested_by,requested_at) VALUES (4,1,CURRENT_TIMESTAMP(6))");
+        assertEquals("continue", poll(UUID.fromString(started)).get("action"));
+        assertEquals("running", service.get(2, UUID.fromString(started)).status());
     }
 }

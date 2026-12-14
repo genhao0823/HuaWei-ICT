@@ -61,7 +61,8 @@ class MergeBuildTests {
                 new ClassPathResource("db/migration/V74__project_run_frozen_request.sql"),
                 new ClassPathResource("db/migration/V75__node_dispatch_leases.sql"),
                 new ClassPathResource("db/migration/V76__project_run_environment.sql"),
-                new ClassPathResource("db/migration/V58__merge_build_runs.sql")).execute(db);
+                new ClassPathResource("db/migration/V58__merge_build_runs.sql"),
+                new ClassPathResource("db/migration/V87__server_drains.sql")).execute(db);
         jdbc = new JdbcTemplate(db);
         tx = new TransactionTemplate(new DataSourceTransactionManager(db));
         var factory = new DefaultListableBeanFactory();

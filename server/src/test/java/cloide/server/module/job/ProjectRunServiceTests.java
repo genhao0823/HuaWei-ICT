@@ -54,7 +54,8 @@ class ProjectRunServiceTests {
                 new ClassPathResource("db/migration/V73__project_run_events.sql"),
                 new ClassPathResource("db/migration/V74__project_run_frozen_request.sql"),
                 new ClassPathResource("db/migration/V75__node_dispatch_leases.sql"),
-                new ClassPathResource("db/migration/V76__project_run_environment.sql")).execute(db);
+                new ClassPathResource("db/migration/V76__project_run_environment.sql"),
+                new ClassPathResource("db/migration/V87__server_drains.sql")).execute(db);
         jdbc = new JdbcTemplate(db);
         jdbc.execute("""
                 CREATE TABLE project_nodes (
@@ -452,6 +453,28 @@ class ProjectRunServiceTests {
         assertEquals(third, committed(() -> service.next(otherEnvironment)).orElseThrow().payload().get("job_id"));
         tx.executeWithoutResult(status -> service.finish(NODE, first, "succeeded", 0, "ok"));
         assertEquals(second, committed(() -> service.next(same)).orElseThrow().payload().get("job_id"));
+    }
+
+    @Test void drainingNodeCancelsAQueuedJobAndKeepsRedispatchingOneAlreadyStarted() {
+        String waiting = enqueue();
+        drain(NODE);
+        assertTrue(committed(() -> service.next(NODE)).isEmpty());
+        assertEquals("cancelled", service.read(PROJECT, waiting).status());
+        assertEquals("node_draining", service.read(PROJECT, waiting).cancelReason());
+        jdbc.update("DELETE FROM server_drains WHERE server_id=?", NODE);
+        String started = committed(() -> service.create(PROJECT, USER,
+                new RunRequest(NODE, "orders", "1".repeat(40), UUID.randomUUID(), null)).jobId());
+        assertEquals("job.execute", committed(() -> service.next(NODE)).orElseThrow().type());
+        drain(NODE);
+        var again = committed(() -> service.next(NODE)).orElseThrow();
+        assertEquals("job.execute", again.type());
+        assertEquals(started, again.payload().get("job_id"));
+        assertEquals("dispatched", service.read(PROJECT, started).status());
+    }
+
+    private void drain(long server) {
+        jdbc.update("INSERT INTO server_drains(server_id,requested_by,requested_at) VALUES (?,?,?)",
+                server, USER, LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
     }
 
     private ProjectRunService serviceWith(Clock clock) {
