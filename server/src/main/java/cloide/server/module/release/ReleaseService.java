@@ -4,6 +4,7 @@ import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
 import cloide.server.config.AppProperties;
 import cloide.server.module.project.service.ProjectAccess;
+import cloide.server.module.server.service.ServerDrains;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
@@ -121,6 +122,8 @@ public class ReleaseService {
      * reason 为 dependency_unverified 或 dependency_unreachable。没有依赖时不使用。回滚不使用。
      */
     public record DependencyGate(String service, long dependencyId, String reason) { }
+    /** 目标节点正在排空。新的发布和回滚都不增加代次。已经认领的发布仍可结束。 */
+    public record NodeDrain(long serverId, String reason) { }
 
     private static final java.util.regex.Pattern NAME = java.util.regex.Pattern.compile("[a-z][a-z0-9-]{0,62}");
     private static final java.util.regex.Pattern SECRET_MATERIAL = java.util.regex.Pattern.compile(
@@ -327,6 +330,9 @@ public class ReleaseService {
         requireProductionAuthorization(project, env, service, server, artifactId, phase, configVersionId, delivery,
                 rollbackOf);
         requireDependenciesReachable(project, env, service, rollbackOf);
+        if (ServerDrains.active(jdbc, server)) {
+            throw new BusinessException(ErrorCode.RESOURCE_CONFLICT, new NodeDrain(server, ServerDrains.REASON));
+        }
         String id = UUID.randomUUID().toString();
         jdbc.update("""
                 UPDATE release_targets SET generation=generation+1 WHERE project_id=? AND environment=? AND service=?
@@ -399,6 +405,11 @@ public class ReleaseService {
         if (!assigned(release.projectId(), release.environment(), server) || !authorized(release)) {
             boolean sent = "applying".equals(release.status());
             terminal(release, sent ? "uncertain" : "cancelled", "system", null, "发布授权或目标节点分配已变更");
+            return null;
+        }
+        // 还没下发的排队发布不能在排空期间被领走，否则这条链接会一直被占住。已经认领的仍交回去做完。
+        if ("queued".equals(release.status()) && ServerDrains.active(jdbc, server)) {
+            terminal(release, "cancelled", "system", null, "节点正在排空");
             return null;
         }
         if ("queued".equals(release.status())) {

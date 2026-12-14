@@ -68,7 +68,8 @@ class ModelGatewayTests {
                 new ClassPathResource("db/migration/V43__project_coding_tasks.sql"),
                 new ClassPathResource("db/migration/V55__coding_snapshot_baselines.sql"),
                 new ClassPathResource("db/migration/V61__project_model_gateway.sql"),
-                new ClassPathResource("db/migration/V62__model_gateway_pricing.sql")).execute(db);
+                new ClassPathResource("db/migration/V62__model_gateway_pricing.sql"),
+                new ClassPathResource("db/migration/V87__server_drains.sql")).execute(db);
         jdbc = new JdbcTemplate(db);
         tx = new TransactionTemplate(new DataSourceTransactionManager(db));
         SecretKey key = new SecretKeySpec("0123456789abcdef0123456789abcdef".getBytes(StandardCharsets.UTF_8), "AES");

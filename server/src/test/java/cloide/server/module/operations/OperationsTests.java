@@ -72,6 +72,7 @@ class OperationsTests {
                     "V43__project_coding_tasks.sql","V49__project_alert_maintenance.sql","V55__coding_snapshot_baselines.sql",
                     "V57__middleware_operations.sql","V66__middleware_operation_alert.sql",
                     "V78__project_service_dependencies.sql","V79__project_connection_checks.sql",
+                    "V87__server_drains.sql",
                     "V80__project_alert_diagnoses.sql","V81__alert_diagnosis_log_excerpt.sql",
                     "V82__alert_diagnosis_metric_excerpt.sql","V83__alert_diagnosis_recovery_excerpt.sql")) {
                 migrations.addScript(new ClassPathResource("db/migration/"+file));
@@ -339,6 +340,26 @@ class OperationsTests {
                 .andExpect(jsonPath("$.data.middleware[1].directoryFreeBytes").value(20))
                 .andExpect(jsonPath("$.data.middleware[2].directoryFreeBytes").value(1));
         mvc.perform(get(OPS + "/alerts/51")).andExpect(jsonPath("$.data.middleware.length()").value(0));
+    }
+
+    @Test void drainingNodeDoesNotHandOutAQueuedConnectionCheck() {
+        jdbc.update("INSERT INTO server_drains(server_id,requested_by,requested_at) VALUES (11,1,CURRENT_TIMESTAMP(6))");
+        jdbc.update("""
+                INSERT INTO project_connection_checks
+                  (check_id,project_id,dependency_id,request_id,actor_id,app_server_id,listen_host,listen_port,
+                   status,deadline,created_at)
+                VALUES ('check-drain',10,1,?,2,11,'10.8.0.4',5432,'queued',CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6))
+                """, UUID.randomUUID().toString());
+        assertThat(checks.next(11L)).isEmpty();
+        assertThat(jdbc.queryForObject(
+                "SELECT status FROM project_connection_checks WHERE check_id='check-drain'", String.class))
+                .isEqualTo("cancelled");
+        jdbc.update("""
+                UPDATE project_connection_checks SET status='accepted', detail=NULL
+                WHERE check_id='check-drain'
+                """);
+        var dispatched = checks.next(11L).orElseThrow();
+        assertThat(dispatched.payload().get("check_id")).isEqualTo("check-drain");
     }
 
     private void backup(long instanceId, String evidence) {

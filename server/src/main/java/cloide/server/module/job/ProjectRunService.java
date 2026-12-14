@@ -206,6 +206,11 @@ public class ProjectRunService {
             }
             return Optional.of(new Dispatch("job.cancel", Map.of("job_id", run.jobId())));
         }
+        if (run.status().equals("queued") && store.draining(serverId)) {
+            store.status(run.jobId(), "cancelled", ProjectRun.CANCEL_NODE_DRAINING);
+            remember(run.jobId(), "cancelled", ProjectRun.CANCEL_NODE_DRAINING);
+            return Optional.empty();
+        }
         if (run.status().equals("queued")) {
             store.status(run.jobId(), "dispatched");
             remember(run.jobId(), "dispatched", "");

@@ -29,6 +29,8 @@ public record ProjectRun(String jobId, long projectId, long serverId, @JsonIgnor
     static final String CANCEL_DEADLINE_EXCEEDED = "deadline_exceeded";
     /** 服务端自动请求取消的原因：发起人已不能在这个节点上运行。 */
     static final String CANCEL_AUTHORIZATION_REVOKED = "authorization_revoked";
+    /** 服务端自动请求取消的原因：节点正在排空，这笔作业还没开始。 */
+    static final String CANCEL_NODE_DRAINING = "node_draining";
 
     /** 已冻结的截止时间。迁移前的作业没有这一列的值，仍按创建时间加 30 分钟。 */
     OffsetDateTime deadline() {

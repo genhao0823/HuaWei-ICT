@@ -113,7 +113,8 @@ public class SourceSyncService {
      * {@link SourceIdentityService#loadSnapshot}。经 {@code ProjectAccess.requireRead}
      * 的接口路径读取在这里必然 UNAUTHORIZED，会被下面的 catch 归成 failed/internal。</p>
      *
-     * <p>出包前按发起人复核授权（见 {@link #accessAllows}），不通过则不出包、直接作废。</p>
+     * <p>出包前按发起人复核授权（见 {@link #accessAllows}），不通过则不出包、直接作废。
+     * 目标节点正在排空时，排队中的同步直接取消，不生成 bundle。已经进入 transferring 的仍由 next 派发。</p>
      */
     @Scheduled(fixedDelay = 10000)
     public void prepareNext() {
@@ -126,8 +127,12 @@ public class SourceSyncService {
             }
             if (next.isPresent()) {
                 var current = next.get();
-                store.complete(current.syncId(), "preparing", null,
-                        LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
+                LocalDateTime now = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
+                if (store.draining(current.serverId())) {
+                    store.complete(current.syncId(), "cancelled", "node_draining", now);
+                    return null;
+                }
+                store.complete(current.syncId(), "preparing", null, now);
                 return current;
             }
             return null;

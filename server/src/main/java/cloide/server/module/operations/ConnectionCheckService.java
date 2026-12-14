@@ -4,6 +4,7 @@ import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
 import cloide.server.module.middleware.ListenEndpoint;
 import cloide.server.module.project.service.ProjectAccess;
+import cloide.server.module.server.service.ServerDrains;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Clock;
@@ -91,14 +92,23 @@ public class ConnectionCheckService {
     @Transactional
     public Optional<Dispatch> next(long serverId) {
         var row = jdbc.query("""
-                SELECT check_id,listen_host,listen_port,deadline FROM project_connection_checks
+                SELECT check_id,listen_host,listen_port,deadline,status FROM project_connection_checks
                 WHERE app_server_id=? AND status IN ('queued','accepted') ORDER BY id LIMIT 1 FOR UPDATE
                 """, (rs, n) -> new Object[] {rs.getString("check_id"), rs.getString("listen_host"),
-                        rs.getInt("listen_port"), rs.getObject("deadline", LocalDateTime.class)}, serverId);
+                        rs.getInt("listen_port"), rs.getObject("deadline", LocalDateTime.class),
+                        rs.getString("status")}, serverId);
         if (row.isEmpty()) {
             return Optional.empty();
         }
         Object[] found = row.getFirst();
+        if ("queued".equals(found[4]) && ServerDrains.active(jdbc, serverId)) {
+            jdbc.update("""
+                    UPDATE project_connection_checks
+                    SET status='cancelled', detail=?, finished_at=?
+                    WHERE check_id=? AND status='queued'
+                    """, ServerDrains.REASON, LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC), found[0]);
+            return next(serverId);
+        }
         var payload = new java.util.LinkedHashMap<String, Object>();
         payload.put("check_id", found[0]);
         payload.put("host", found[1]);

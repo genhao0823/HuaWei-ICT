@@ -210,6 +210,10 @@ public class MiddlewareService {
             store.complete(row.operationId(), "cancelled", null, "actor_revoked", now());
             return next(serverId);
         }
+        if ("queued".equals(row.status()) && store.draining(serverId)) {
+            store.complete(row.operationId(), "cancelled", null, "node_draining", now());
+            return next(serverId);
+        }
         MiddlewareInstance instance = store.requireInstance(row.projectId(), row.instanceId());
         Map<String, Object> payload = new java.util.LinkedHashMap<>();
         payload.put("operation_id", row.operationId());

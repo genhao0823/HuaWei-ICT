@@ -544,6 +544,80 @@
         }
       }
     },
+    "/api/servers/{id}/drain": {
+      "get": {
+        "tags": ["servers"],
+        "summary": "查看节点是否在排空",
+        "description": "Admin only. 只读排空记录，不探测节点上的进程。",
+        "operationId": "getServerDrain",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "$ref": "#/components/parameters/ServerId" },
+          { "$ref": "#/components/parameters/XCorrelationId" }
+        ],
+        "responses": {
+          "200": {
+            "description": "排空状态",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ServerDrainResponse" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "post": {
+        "tags": ["servers"],
+        "summary": "开始排空节点",
+        "description": "Admin only. 进行中的发布和作业可以结束，新的不再开始。重复调用返回原来的开始时间。",
+        "operationId": "startServerDrain",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "$ref": "#/components/parameters/ServerId" },
+          { "$ref": "#/components/parameters/XCorrelationId" }
+        ],
+        "responses": {
+          "200": {
+            "description": "节点已在排空",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ServerDrainResponse" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "delete": {
+        "tags": ["servers"],
+        "summary": "停止排空节点",
+        "description": "Admin only. 节点恢复接受新的发布和作业。没有排空记录时也成功。",
+        "operationId": "stopServerDrain",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "$ref": "#/components/parameters/ServerId" },
+          { "$ref": "#/components/parameters/XCorrelationId" }
+        ],
+        "responses": {
+          "200": {
+            "description": "节点已恢复接受新工作",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ServerDrainResponse" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
     "/api/servers/{id}/agent/register": {
       "post": {
         "tags": [
@@ -1866,6 +1940,27 @@
             "format": "date-time"
           }
         }
+      },
+      "ServerDrain": {
+        "type": "object",
+        "required": ["server_id", "draining"],
+        "properties": {
+          "server_id": { "type": "integer", "format": "int64", "minimum": 1 },
+          "draining": { "type": "boolean" },
+          "requested_by": { "type": "integer", "format": "int64", "nullable": true },
+          "requested_at": { "type": "string", "format": "date-time", "nullable": true }
+        }
+      },
+      "ServerDrainResponse": {
+        "allOf": [
+          { "$ref": "#/components/schemas/ApiResponse" },
+          {
+            "type": "object",
+            "properties": {
+              "data": { "$ref": "#/components/schemas/ServerDrain" }
+            }
+          }
+        ]
       },
       "ServerStatus": {
         "type": "object",

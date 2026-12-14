@@ -54,7 +54,8 @@ class MiddlewarePostgresTests {
                 new ClassPathResource("db/migration/V49__project_alert_maintenance.sql"),
                 new ClassPathResource("db/migration/V57__middleware_operations.sql"),
                 new ClassPathResource("db/migration/V66__middleware_operation_alert.sql"),
-                new ClassPathResource("db/migration/V77__middleware_upgrade_checks.sql")).execute(db);
+                new ClassPathResource("db/migration/V77__middleware_upgrade_checks.sql"),
+                new ClassPathResource("db/migration/V87__server_drains.sql")).execute(db);
         jdbc.update("INSERT INTO users VALUES (1,'admin','approved'),(2,'user','approved'),(4,'user','approved'),(5,'user','approved')");
         jdbc.update("INSERT INTO servers VALUES (13,0)");
         jdbc.update("INSERT INTO projects(id,name) VALUES (50,'orders'),(51,'other')");
@@ -103,6 +104,26 @@ class MiddlewarePostgresTests {
                 "/mnt/backup/orders-pg-001", null, null, null, null);
         assertEquals(created.operationId(), replay.operationId());
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM project_middleware_operations", Integer.class));
+    }
+
+    @Test void drainingNodeCancelsAQueuedOperationAndStillDispatchesAnAcceptedOne() {
+        var waiting = middleware.create(PROJECT, UUID.randomUUID(), instanceId, "backup", "logical",
+                "/mnt/backup/orders-pg-002", null, null, null, null);
+        jdbc.update("INSERT INTO server_drains(server_id,requested_by,requested_at) VALUES (?,?,CURRENT_TIMESTAMP(6))",
+                NODE, 5L);
+        assertTrue(tx.execute(s -> middleware.next(NODE)).isEmpty());
+        assertEquals("cancelled", middleware.read(PROJECT, waiting.operationId()).status());
+        assertEquals("node_draining", middleware.read(PROJECT, waiting.operationId()).lastError());
+        jdbc.update("DELETE FROM server_drains WHERE server_id=?", NODE);
+        var started = middleware.create(PROJECT, UUID.randomUUID(), instanceId, "backup", "logical",
+                "/mnt/backup/orders-pg-003", null, null, null, null);
+        tx.executeWithoutResult(s -> middleware.next(NODE));
+        tx.executeWithoutResult(s -> middleware.accepted(NODE, started.operationId()));
+        jdbc.update("INSERT INTO server_drains(server_id,requested_by,requested_at) VALUES (?,?,CURRENT_TIMESTAMP(6))",
+                NODE, 5L);
+        var dispatch = tx.execute(s -> middleware.next(NODE)).orElseThrow();
+        assertEquals("middleware.execute", dispatch.type());
+        assertEquals(started.operationId(), dispatch.payload().get("operation_id"));
     }
 
     @Test
