@@ -42,7 +42,7 @@ V50 双机实测从 ARM64 节点收集 10,240 字节静态包，首次上传确�
 
 2026-12-14 23:20（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=ReleaseProvenanceTests,GitHubComparePathsTests,ProjectPermissionMatrixTests test`，13 项通过。发布对照会丢掉补丁正文和越界路径；没有上一健康版、提交相同、仓库未绑定或绑定不唯一时不调用 GitHub。超过 2 MiB 的比较响应标记 `diff_too_large` 并不再解析。按提交反查只返回本项目的发布，超过 32 条截断。同一次核对里 OpenAPI 20 份、决策笔记 30 篇、文档链接 211 篇通过。见[变化路径计划](../../../../docs/plans/20261214-发布的变化路径.md)。真实 GitHub 比较没有跑。
 
-2026-12-14 23:30（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=ReleaseServiceTests,ArtifactMergeGateTests,ProjectPermissionMatrixTests test`，16 项通过。amd64 制品发到 arm64 节点时返回 `architecture_mismatch`，发布表保持为空；同一架构可以发布。目标节点后来改成 arm64 后，回滚同样被拒绝，当前健康版本和代次不变。节点上传记下登记时的 amd64，之后能力报告改成 arm64 不会改写该制品。人工上传的 `sourceArch` 为空。见[架构预检计划](../../../../docs/plans/20261214-发布的架构预检.md)。同一次核对里 OpenAPI 20 份、决策笔记 30 篇、文档链接 213 篇通过。双机现场没有跑。MySQL 集成测试未跑，迁移只增加可空列。
+2026-12-14 23:30（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=ReleaseServiceTests,ArtifactMergeGateTests,ProjectPermissionMatrixTests test`，16 项通过。amd64 制品发到 arm64 节点时返回 `architecture_mismatch`，发布表保持为空；同一架构可以发布。目标节点后来改成 arm64 后，回滚同样被拒绝，当前健康版本和代次不变。节点上传记下登记时的 amd64，之后能力报告改成 arm64 不会改写该制品。人工上传的 `sourceArch` 为空。见[架构预检计划](../../../../docs/plans/20261214-发布的架构预检.md)。同一次核对里 OpenAPI 20 份、决策笔记 30 篇、文档链接 213 篇通过。双机现场没有跑。MySQL 集成测试未跑，迁移只增加可空列。告警回滚夹具原先没有 `source_arch` 列，发布前的架构读取会让该请求变成 500。2026-12-14 23:36（Asia/Shanghai）补上 V50 与 V68 后，`sh ./mvnw -B -ntp -Dtest=OperationsTests test` 3 项通过。
 
 从仓库根执行，使用专用中控、节点、候选 JAR 与目标架构 Agent，运行机备齐 Python 验收依赖。两个逻辑环境可共用一台物理开发机，记录验收时的真实拓扑。
 
