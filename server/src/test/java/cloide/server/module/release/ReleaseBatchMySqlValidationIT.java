@@ -76,7 +76,8 @@ class ReleaseBatchMySqlValidationIT {
             jdbc.update("""
                     INSERT INTO servers(id,name,host,ssh_host,ssh_user,ssh_auth_type,deleted)
                     VALUES (?,?,?,?, 'cloide', 'password', 0)
-                    """, server, "release-batch-it-" + server, "127.0.0.1", "127.0.0.1");
+                    """, server, "release-batch-it-" + server, "release-batch-it-" + server + ".local",
+                    "127.0.0.1");
             jdbc.update("INSERT INTO project_nodes(project_id,server_id,environment) VALUES (?,?,'test')",
                     PROJECT, server);
         }
