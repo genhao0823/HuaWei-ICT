@@ -86,7 +86,11 @@ class RecoveryLedgerMySqlValidationIT {
         var service = new RecoveryLedgerService(jdbc, access, true,
                 Clock.fixed(Instant.parse("2026-12-15T12:00:00Z"), ZoneOffset.UTC));
         var ledger = service.read();
-        assertEquals("100", ledger.footprint().schemaVersion());
+        String latest = jdbc.queryForObject("""
+                SELECT version FROM flyway_schema_history WHERE success = 1
+                ORDER BY installed_rank DESC LIMIT 1
+                """, String.class);
+        assertEquals(latest, ledger.footprint().schemaVersion());
         assertEquals(1, ledger.connectionChecks().total());
         assertFalse(ledger.connectionChecks().truncated());
         var check = ledger.connectionChecks().items().getFirst();
