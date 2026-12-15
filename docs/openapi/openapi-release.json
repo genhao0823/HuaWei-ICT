@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "项目制品、发布、节点证据与发布溯源",
-    "version": "1.2.0"
+    "version": "1.3.0"
   },
   "security": [
     {
@@ -1517,6 +1517,249 @@
           "409": { "description": "同一 observationId 换参数重放" }
         }
       }
+    },
+    "/api/projects/{projectId}/environments/{environment}/release-batches": {
+      "parameters": [
+        {
+          "name": "projectId",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "integer", "format": "int64" }
+        },
+        {
+          "name": "environment",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "string", "enum": ["dev", "test", "prod"] }
+        }
+      ],
+      "post": {
+        "operationId": "createReleaseBatch",
+        "summary": "创建多节点滚动发布批次并立即派发第 1 台节点",
+        "description": "按节点顺序逐个调用既有 ReleaseService.deploy：创建事务内派发第 1 台，任一发布门禁拒绝时整笔回滚，不留下空批次。同一服务与投递链接同时只允许一个活动批次；http 与 consumer 可各自独立开批次。相同 (project_id, requested_by, requestId) 重放且参数完全一致时返回既有批次，参数不同返回 409。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ReleaseBatchCreate" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已创建并派发第 1 台节点（queued），后续节点为 pending",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/ReleaseBatch" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "环境、服务名、节点列表（1–32、正整数且不重复）、迁移声明或投递链接不合法" },
+          "401": { "description": "身份认证失败" },
+          "403": { "description": "不是项目负责人/平台管理员，或存在未分配/已删除的目标节点" },
+          "404": { "description": "项目或制品不存在" },
+          "409": { "description": "同服务同链接已有活动批次（data 为 BatchConflict，reason=batch_already_active）、幂等重放参数不一致，或第 1 台触发 ReleaseService 既有发布门禁（data 为对应门禁结构）" }
+        }
+      },
+      "get": {
+        "operationId": "listReleaseBatches",
+        "summary": "按项目环境列出最近 20 个滚动发布批次",
+        "parameters": [
+          {
+            "name": "service",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$" }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string", "enum": ["active", "completed", "halted", "cancelled"] }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "按 created_at DESC, id DESC 最多返回 20 个批次，每个批次带目标节点与底层发布实时状态",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/ReleaseBatch" }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "环境、service 或 status 过滤参数不合法" },
+          "401": { "description": "身份认证失败" },
+          "403": { "description": "无权读取该项目" },
+          "404": { "description": "指定范围内未找到资源" }
+        }
+      }
+    },
+    "/api/projects/{projectId}/environments/{environment}/release-batches/{batchId}": {
+      "parameters": [
+        {
+          "name": "projectId",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "integer", "format": "int64" }
+        },
+        {
+          "name": "environment",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "string", "enum": ["dev", "test", "prod"] }
+        },
+        {
+          "name": "batchId",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "string", "format": "uuid" }
+        }
+      ],
+      "get": {
+        "operationId": "getReleaseBatch",
+        "summary": "读取单个滚动发布批次及目标节点状态",
+        "responses": {
+          "200": {
+            "description": "批次详情；目标节点的 releaseStatus 与 releaseGeneration 从 project_releases 实时读取",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/ReleaseBatch" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "环境不合法" },
+          "401": { "description": "身份认证失败" },
+          "403": { "description": "无权读取该项目" },
+          "404": { "description": "项目或批次不存在" }
+        }
+      }
+    },
+    "/api/projects/{projectId}/environments/{environment}/release-batches/{batchId}/advance": {
+      "parameters": [
+        {
+          "name": "projectId",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "integer", "format": "int64" }
+        },
+        {
+          "name": "environment",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "string", "enum": ["dev", "test", "prod"] }
+        },
+        {
+          "name": "batchId",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "string", "format": "uuid" }
+        }
+      ],
+      "post": {
+        "operationId": "advanceReleaseBatch",
+        "summary": "检查当前节点发布结果并推进下一台节点或收敛批次",
+        "description": "当前节点发布仍为 queued/applying 时返回 409（data 为 TargetInflight，reason=target_release_inflight）。发布为 failed/uncertain/cancelled 时自动止损：当前目标记为实际终态，剩余 pending 置 cancelled，批次置 halted（HTTP 200），不再向后续节点派发。发布为 healthy 时才通过既有 ReleaseService.deploy 派发下一台；下一台缺少生产授权、节点排空或服务暂停时整笔回滚，补齐后可再次调用。最后一台健康后批次置 completed。",
+        "responses": {
+          "200": {
+            "description": "推进后的批次；自动止损收敛为 halted 也返回 200",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/ReleaseBatch" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "环境不合法" },
+          "401": { "description": "身份认证失败" },
+          "403": { "description": "权限不足，或下一台节点已未分配给该项目环境" },
+          "404": { "description": "项目或批次不存在" },
+          "409": { "description": "当前发布仍在途（data 为 TargetInflight，reason=target_release_inflight）、批次不是 active、幂等或下一台触发 ReleaseService 既有发布门禁" }
+        }
+      }
+    },
+    "/api/projects/{projectId}/environments/{environment}/release-batches/{batchId}/cancel": {
+      "parameters": [
+        {
+          "name": "projectId",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "integer", "format": "int64" }
+        },
+        {
+          "name": "environment",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "string", "enum": ["dev", "test", "prod"] }
+        },
+        {
+          "name": "batchId",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "string", "format": "uuid" }
+        }
+      ],
+      "post": {
+        "operationId": "cancelReleaseBatch",
+        "summary": "取消活动滚动发布批次并停止后续节点",
+        "description": "已取消批次幂等返回；completed/halted 返回 409。当前节点底层发布为 queued/uncertain 时调用既有 ReleaseService.cancel 撤销；healthy 保留目标状态；failed/cancelled 记录实际状态；applying 不强撤底层发布，只把当前目标与剩余 pending 置 cancelled。批次置 cancelled。",
+        "responses": {
+          "200": {
+            "description": "已取消或幂等重放后的批次",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/ReleaseBatch" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "环境不合法" },
+          "401": { "description": "身份认证失败" },
+          "403": { "description": "权限不足" },
+          "404": { "description": "项目或批次不存在" },
+          "409": { "description": "批次已 completed 或 halted" }
+        }
+      }
     }
   },
   "components": {
@@ -2357,6 +2600,107 @@
         "properties": {
           "accepted": { "type": "integer" },
           "replayed": { "type": "integer" }
+        }
+      },
+      "ReleaseBatchCreate": {
+        "type": "object",
+        "required": ["requestId", "artifactId", "service", "serverIds"],
+        "properties": {
+          "requestId": { "type": "string", "format": "uuid" },
+          "artifactId": { "type": "string", "format": "uuid" },
+          "service": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$" },
+          "serverIds": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 32,
+            "uniqueItems": true,
+            "items": { "type": "integer", "format": "int64", "minimum": 1 },
+            "description": "按滚动顺序排列的目标节点；每个节点必须已分配给该项目环境且未删除"
+          },
+          "migration": {
+            "type": "string",
+            "enum": ["none", "expand", "contract"],
+            "description": "迁移阶段声明，缺省为 none"
+          },
+          "configVersionId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "description": "绑定的环境配置版本；未绑定为空"
+          },
+          "delivery": {
+            "type": "string",
+            "enum": ["http", "consumer"],
+            "description": "投递链接，缺省为 http"
+          }
+        }
+      },
+      "ReleaseBatchTarget": {
+        "type": "object",
+        "required": ["serverId", "position", "status"],
+        "properties": {
+          "serverId": { "type": "integer", "format": "int64" },
+          "position": { "type": "integer", "minimum": 1, "description": "批次内从 1 开始的滚动顺序" },
+          "status": {
+            "type": "string",
+            "enum": ["pending", "deploying", "healthy", "failed", "uncertain", "cancelled"]
+          },
+          "releaseId": { "type": "string", "format": "uuid", "nullable": true, "description": "已派发给该节点的发布 UUID" },
+          "releaseStatus": {
+            "type": "string",
+            "nullable": true,
+            "enum": ["queued", "applying", "healthy", "failed", "cancelled", "uncertain"],
+            "description": "从 project_releases 实时读取的底层发布状态"
+          },
+          "releaseGeneration": { "type": "integer", "format": "int64", "nullable": true },
+          "startedAt": { "type": "string", "format": "date-time", "nullable": true },
+          "finishedAt": { "type": "string", "format": "date-time", "nullable": true }
+        }
+      },
+      "ReleaseBatch": {
+        "type": "object",
+        "required": ["id", "projectId", "environment", "service", "artifactId", "migrationPhase", "delivery",
+          "status", "requestedBy", "createdAt", "targets"],
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "projectId": { "type": "integer", "format": "int64" },
+          "environment": { "type": "string", "enum": ["dev", "test", "prod"] },
+          "service": { "type": "string" },
+          "artifactId": { "type": "string", "format": "uuid" },
+          "migrationPhase": { "type": "string", "enum": ["none", "expand", "contract"] },
+          "configVersionId": { "type": "string", "format": "uuid", "nullable": true },
+          "delivery": { "type": "string", "enum": ["http", "consumer"] },
+          "status": { "type": "string", "enum": ["active", "completed", "halted", "cancelled"] },
+          "haltReason": {
+            "type": "string",
+            "nullable": true,
+            "description": "自动止损原因，格式 target_<releaseStatus>:server=<id>；未止损为空"
+          },
+          "requestedBy": { "type": "integer", "format": "int64" },
+          "createdAt": { "type": "string", "format": "date-time" },
+          "finishedAt": { "type": "string", "format": "date-time", "nullable": true },
+          "targets": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ReleaseBatchTarget" }
+          }
+        }
+      },
+      "BatchConflict": {
+        "type": "object",
+        "required": ["activeBatchId", "reason"],
+        "properties": {
+          "activeBatchId": { "type": "string", "format": "uuid" },
+          "reason": { "type": "string", "enum": ["batch_already_active"] }
+        }
+      },
+      "TargetInflight": {
+        "type": "object",
+        "required": ["serverId", "releaseId", "releaseStatus", "reason"],
+        "properties": {
+          "serverId": { "type": "integer", "format": "int64" },
+          "releaseId": { "type": "string", "format": "uuid" },
+          "releaseStatus": { "type": "string", "enum": ["queued", "applying"] },
+          "reason": { "type": "string", "enum": ["target_release_inflight"] }
         }
       }
     }

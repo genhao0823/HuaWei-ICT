@@ -12,7 +12,7 @@
 
 项目「服务与告警」列出各环境中节点、发布期望版本、上次健康回执和归属告警。V49 后的告警在触发事务中固定项目和环境；此前无法证明归属的历史记录沿用全局管理入口。告警详情分开显示触发前 30 分钟同节点的发布活动、当时最新健康制品和负责人提供的根因证据。诊断草案按这些已记下的发布生成，调用方不能改发布编号或建议动作；接受后才从冻结的健康提交建立修复任务，或由负责人回滚。同一告警只接受一份可执行草案。启用模型时，模型只能在这份名单里选择，对不上就退回按记录拼出的说明。草案同时冻结同一节点同一环境已记下的作业日志摘录、告警前 30 分钟内的主机采样，以及这条告警已成功恢复的核验计数。凭据、路径和业务编号已去掉。直接发起的修复仍从健康制品的仓库和提交建立需确认的编码任务；回滚提交真实发布请求并校验上一健康版本及生产授权。原始监控过期后保留关联处置的最小告警摘要，尚无处置的过期摘要分批清理。依赖的应用账号认证检查由持有实例目录的中间件节点执行，中控不接收凭据或调用方提交的认证结果。[项目维护契约](openapi-operations.json)
 
-项目制品上传、按环境申请发布、健康回执、回滚与[制品保留策略](openapi-release.json)见[制品与发布契约](openapi-release.json)。GitHub App 的可访问仓库列表、仓库登记、任务分支、PR、签名事件和平台管理员凭据核验见[仓库契约](openapi-repository.json)及[企业安装手册](../ops/github-app-repositories.md)。
+项目制品上传、按环境申请发布、健康回执、回滚与[制品保留策略](openapi-release.json)见[制品与发布契约](openapi-release.json)。同一服务可按节点顺序创建多节点滚动发布批次（`/api/projects/{projectId}/environments/{environment}/release-batches`），逐台复用既有发布门禁推进，任一节点失败或待核实自动止损，见[多节点滚动发布批次编排](../plans/20261216-多节点滚动发布批次编排.md)。GitHub App 的可访问仓库列表、仓库登记、任务分支、PR、签名事件和平台管理员凭据核验见[仓库契约](openapi-repository.json)及[企业安装手册](../ops/github-app-repositories.md)。
 
 > 本目录是 cloide-shell 后端 REST API 的权威 OpenAPI 契约源，供 Apifox 导入、前端类型生成、CI 校验与人工查阅使用。
 >
@@ -47,7 +47,7 @@
 | [openapi-middleware.json](openapi-middleware.json) | 项目中间件实例登记与备份/恢复作业（backup_created / restored_verified） | 3 路径 / 5 端点操作 |
 | [openapi-acceptance.json](openapi-acceptance.json) | 需求级企业签收：以合并运行为锚点汇总入口来源、PR、审批、测试、制品与发布证据，签收时冻结 | 3 路径 / 4 端点操作 |
 
-2026-11-12 的 17 份契约合计 102 条不同路径、122 个端点操作。2026-12-01 增加 `openapi-middleware.json`（3 路径 / 5 端点操作）、`openapi-acceptance.json`（3 路径 / 4 端点操作）与 `openapi-gateway.json`（3 路径 / 4 端点操作）。2026-12-16 `openapi-coding.json` 升 1.2.0：`Create` 增加可选 `parentTaskId` 并说明缺省继承与禁止放宽（403），`Task` 增加可空 `parentTaskId`，新增 `GET /api/projects/{projectId}/coding-tasks/{taskId}/subtasks`（`listCodingSubtasks`），文件计数为 8 路径 / 9 端点操作；规则见[编码子任务权限收窄与继承](../plans/20261216-编码子任务权限收窄与继承.md)。运行 `node scripts/check-openapi.mjs` 检查 JSON、引用和当前 Java Controller 的双向映射。未来客户端可用这些独立于框架的契约生成项目、节点、作业、日志和发布类型；前端框架由项目负责人选定。上表中原管理与监控接口沿用早期版本，新增工程接口按页首链接进入。真实浏览器、跨机节点执行、恢复与发布结果见[实施与验证记录](../logs/20261112-企业平台实施与验证.md)。
+2026-11-12 的 17 份契约合计 102 条不同路径、122 个端点操作。2026-12-01 增加 `openapi-middleware.json`（3 路径 / 5 端点操作）、`openapi-acceptance.json`（3 路径 / 4 端点操作）与 `openapi-gateway.json`（3 路径 / 4 端点操作）。2026-12-16 `openapi-coding.json` 升 1.2.0：`Create` 增加可选 `parentTaskId` 并说明缺省继承与禁止放宽（403），`Task` 增加可空 `parentTaskId`，新增 `GET /api/projects/{projectId}/coding-tasks/{taskId}/subtasks`（`listCodingSubtasks`），文件计数为 8 路径 / 9 端点操作；规则见[编码子任务权限收窄与继承](../plans/20261216-编码子任务权限收窄与继承.md)。2026-12-16 `openapi-release.json` 升 1.3.0：新增多节点滚动发布批次 5 个端点（`createReleaseBatch`、`listReleaseBatches`、`getReleaseBatch`、`advanceReleaseBatch`、`cancelReleaseBatch`）与 `ReleaseBatchCreate`、`ReleaseBatch`、`ReleaseBatchTarget`、`BatchConflict`、`TargetInflight` schemas，文件计数为 24 路径 / 31 端点操作；规则见[多节点滚动发布批次编排](../plans/20261216-多节点滚动发布批次编排.md)。运行 `node scripts/check-openapi.mjs` 检查 JSON、引用和当前 Java Controller 的双向映射。未来客户端可用这些独立于框架的契约生成项目、节点、作业、日志和发布类型；前端框架由项目负责人选定。上表中原管理与监控接口沿用早期版本，新增工程接口按页首链接进入。真实浏览器、跨机节点执行、恢复与发布结果见[实施与验证记录](../logs/20261112-企业平台实施与验证.md)。
 
 ## 端点索引
 
@@ -156,6 +156,16 @@
 | POST | `/api/ai/health-reports/generate` | ADMIN | 手动触发生成（`report_date` 缺省昨日、不可晚于当日；同日重生成走 UPSERT 幂等；provider 失败降级为 `status=degraded` 纯事实报告，不阻塞主链路） | 40002, 40100, 40300, 42906 |
 
 仅 `cloide.ai.report.enabled=true` 时挂载（默认关闭，否则 404）；调度生成走 `cloide.ai.report.generate-cron`（默认每日 07:30 生成昨日报告）。人工审批不受影响：报告链路全程不读取服务器地址、SSH 与凭据数据。
+
+### 多节点滚动发布批次（openapi-release.json）
+
+| 方法 | 路径 | 说明 | 错误码 |
+|---|---|---|---|
+| POST | `/api/projects/{projectId}/environments/{environment}/release-batches` | 创建滚动批次并立即派发第 1 台；同服务同链接仅允许一个活动批次（409 `BatchConflict`），幂等重放参数一致返回原批次 | 40002, 40100, 40300, 40400, 40900 |
+| GET | `/api/projects/{projectId}/environments/{environment}/release-batches` | 最近 20 个批次，可选 `service`、`status`（`active`/`completed`/`halted`/`cancelled`）过滤 | 40002, 40100, 40300, 40400 |
+| GET | `/api/projects/{projectId}/environments/{environment}/release-batches/{batchId}` | 批次与目标节点状态；`releaseStatus`/`releaseGeneration` 实时读取底层发布 | 40002, 40100, 40300, 40400 |
+| POST | `/api/projects/{projectId}/environments/{environment}/release-batches/{batchId}/advance` | 当前发布在途返回 409 `TargetInflight`；失败/待核实/取消自动止损为 `halted`；健康后逐台派发或收敛 `completed` | 40002, 40100, 40300, 40400, 40900 |
+| POST | `/api/projects/{projectId}/environments/{environment}/release-batches/{batchId}/cancel` | 取消活动批次：撤销 queued/uncertain 底层发布，applying 留节点收敛，停止后续节点；已取消幂等 | 40002, 40100, 40300, 40400, 40900 |
 
 AI 错误码已由 Java 主线定稿（`ErrorCode.java`）：`42906` AI 限流（按管理员窗口限流 / 按天 token 预算耗尽 / 全局并发上限）、`50303` provider 不可用、`50304` AI 关闭/配置无效/脱敏失败、`50401` provider 超时；`50305`（provider 响应无效）仅内部使用。`50003` 保持 SSH authentication failed 语义，AI 不复用。当前 MVP 行为：`50303/50304/50401/50305` 在服务层被转换为 HTTP 200 的确定性降级（`model_used=false`），原始错误码记录于 `ai_diagnostic_runs.error_code`，不透传客户端；`42906` 在限流/预算/并发命中时直接返回。provider 429 与瞬时网络错误按 `AI_RETRY_MAX_ATTEMPTS`（默认 2）进程内有界重试。默认仅允许 HTTPS provider endpoint；`AI_ALLOW_INSECURE_HTTP=true` 显式放宽明文 HTTP（仅内网/联调，明文会暴露 API key）。代码级测试与契约检查通过不等于接口生产验收通过。
 
