@@ -73,7 +73,7 @@ class OperationsTests {
                     "V57__middleware_operations.sql","V66__middleware_operation_alert.sql",
                     "V78__project_service_dependencies.sql","V79__project_connection_checks.sql",
                     "V80__project_alert_diagnoses.sql","V81__alert_diagnosis_log_excerpt.sql",
-                    "V82__alert_diagnosis_metric_excerpt.sql")) {
+                    "V82__alert_diagnosis_metric_excerpt.sql","V83__alert_diagnosis_recovery_excerpt.sql")) {
                 migrations.addScript(new ClassPathResource("db/migration/"+file));
             }
             migrations.execute(db);
@@ -105,9 +105,10 @@ class OperationsTests {
         @Bean ArtifactService artifacts() { return org.mockito.Mockito.mock(ArtifactService.class); }
         @Bean MetricsService metrics() { return org.mockito.Mockito.mock(MetricsService.class); }
         @Bean AlertDiagnosisAdvisor advisor() {
-            return (actor, detail, excerpt, metrics) -> {
+            return (actor, detail, excerpt, metrics, recovery) -> {
                 modelExcerpt.set(excerpt);
                 modelMetrics.set(metrics);
+                modelRecovery.set(recovery);
                 if (modelFails.get()) {
                     throw new IllegalStateException("model down");
                 }
@@ -121,6 +122,7 @@ class OperationsTests {
     static final AtomicBoolean modelFails = new AtomicBoolean();
     static final AtomicReference<String> modelExcerpt = new AtomicReference<>();
     static final AtomicReference<String> modelMetrics = new AtomicReference<>();
+    static final AtomicReference<String> modelRecovery = new AtomicReference<>();
 
     @Autowired JdbcTemplate jdbc;
     @Autowired OperationsController controller;
@@ -168,6 +170,7 @@ class OperationsTests {
         modelFails.set(false);
         modelExcerpt.set(null);
         modelMetrics.set(null);
+        modelRecovery.set(null);
         org.mockito.Mockito.when(metrics.latestResources(org.mockito.ArgumentMatchers.any()))
                 .thenReturn(Optional.empty());
     }
@@ -458,6 +461,7 @@ class OperationsTests {
                 .andExpect(jsonPath("$.data.source").value("rules"))
                 .andExpect(jsonPath("$.data.logExcerpt").value(nullValue()))
                 .andExpect(jsonPath("$.data.metricExcerpt").value(nullValue()))
+                .andExpect(jsonPath("$.data.recoveryExcerpt").value(nullValue()))
                 .andExpect(jsonPath("$.data.status").value("drafted"))
                 .andExpect(jsonPath("$.data.actionId").value(nullValue()))
                 .andExpect(jsonPath("$.data.summary", org.hamcrest.Matchers.containsString(later)));
@@ -572,6 +576,70 @@ class OperationsTests {
         assertThat(excerpt.indexOf("cpu 40")).isLessThan(excerpt.indexOf("cpu 80"));
         assertThat(excerpt.indexOf("cpu 80")).isLessThan(excerpt.indexOf("cpu 95"));
         assertThat(modelMetrics.get()).isEqualTo(excerpt);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM project_coding_tasks", Integer.class)).isZero();
+    }
+
+    @Test void recordedRestoreChecksForThisAlertAreFrozenWithoutPathsOrBusinessIds() throws Exception {
+        String includedKey = "password=hunter2";
+        jdbc.update("""
+                INSERT INTO project_middleware_operations
+                  (operation_id,request_id,project_id,actor_id,server_id,instance_id,action,kind,mode,archive_path,
+                   target_path,status,evidence_json,alert_id,deadline,created_at,updated_at,finished_at)
+                VALUES
+                ('66666666-6666-6666-6666-666666666666',?,10,2,11,1,'restore','postgres','pitr','/mnt/backup/orders',
+                 '/srv/cloide/orders-restored','succeeded',?,51,CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6),
+                 CURRENT_TIMESTAMP(6),'2026-11-12 10:05:00'),
+                ('77777777-7777-7777-7777-777777777777',?,10,2,11,1,'restore','rabbitmq','logical','/mnt/backup/mq',
+                 '/srv/cloide/mq-restored','succeeded',?,51,CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6),
+                 CURRENT_TIMESTAMP(6),'2026-11-12 10:06:00'),
+                ('88888888-8888-8888-8888-888888888888',?,10,2,11,1,'restore','redis-persistent','logical',
+                 '/mnt/backup/redis','/srv/cloide/redis-restored','succeeded',?,51,CURRENT_TIMESTAMP(6),
+                 CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6),'2026-11-12 10:07:00'),
+                ('99999999-9999-9999-9999-999999999999',?,10,2,12,1,'restore','rabbitmq','logical','/mnt/other',
+                 '/srv/other','succeeded','{"topologyVerified":true,"messageIds":["other-node"]}',51,
+                 CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6),'2026-11-12 10:08:00'),
+                ('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',?,20,4,11,1,'restore','postgres','logical','/mnt/other-project',
+                 '/srv/other','succeeded','{"sourceWritable":true,"restoredOrders":[9]}',51,CURRENT_TIMESTAMP(6),
+                 CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6),'2026-11-12 10:04:00'),
+                ('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',?,10,2,11,1,'backup','postgres','logical','/mnt/backup/secret',
+                 NULL,'succeeded','{"sha256":"ab","bytes":1,"archiveLeak":"/mnt/backup/secret"}',51,
+                 CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6),'2026-11-12 10:03:00'),
+                ('cccccccc-cccc-cccc-cccc-cccccccccccc',?,10,2,11,1,'restore','postgres','logical','/mnt/failed',
+                 '/srv/failed','failed','{"sourceWritable":true,"restoredOrders":[4],"marker":"failed-only"}',51,
+                 CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6),'2026-11-12 10:02:00')
+                """, UUID.randomUUID().toString(),
+                "{\"sourceWritable\":true,\"sourceOrders\":[1,2,3],\"restoredOrders\":[1,2],\"excludedOrders\":[3],"
+                        + "\"pointName\":\"cut\",\"replayedLsn\":\"0/ABCDEF\"}",
+                UUID.randomUUID().toString(),
+                "{\"topologyVerified\":true,\"messageIds\":[\"m-1\",\"m-2\"]}",
+                UUID.randomUUID().toString(),
+                "{\"keys\":[\"" + includedKey + "\"],\"ttlSeconds\":{\"" + includedKey + "\":30}}",
+                UUID.randomUUID().toString(), UUID.randomUUID().toString(), UUID.randomUUID().toString(),
+                UUID.randomUUID().toString());
+        login(3);
+        String request = UUID.randomUUID().toString();
+        var created = mvc.perform(post(OPS + "/alerts/51/diagnoses").contentType("application/json")
+                .content("{\"requestId\":\"" + request + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.source").value("rules"))
+                .andExpect(jsonPath("$.data.recoveryExcerpt", org.hamcrest.Matchers.containsString(
+                        "postgres pitr restored 2 excluded 1 sourceWritable")))
+                .andExpect(jsonPath("$.data.recoveryExcerpt", org.hamcrest.Matchers.containsString(
+                        "rabbitmq topology messages 2")))
+                .andExpect(jsonPath("$.data.recoveryExcerpt", org.hamcrest.Matchers.containsString(
+                        "redis-persistent keys 1")));
+        String excerpt = com.jayway.jsonpath.JsonPath.read(created.andReturn().getResponse().getContentAsString(),
+                "$.data.recoveryExcerpt");
+        assertThat(excerpt).doesNotContain(includedKey).doesNotContain("m-1").doesNotContain("0/ABCDEF")
+                .doesNotContain("/mnt/").doesNotContain("other-node").doesNotContain("archiveLeak")
+                .doesNotContain("failed-only").doesNotContain("66666666");
+        assertThat(excerpt.indexOf("restored 2")).isLessThan(excerpt.indexOf("messages 2"));
+        assertThat(excerpt.indexOf("messages 2")).isLessThan(excerpt.indexOf("keys 1"));
+        assertThat(modelRecovery.get()).isEqualTo(excerpt);
+        jdbc.update("DELETE FROM project_middleware_operations WHERE operation_id='66666666-6666-6666-6666-666666666666'");
+        mvc.perform(post(OPS + "/alerts/51/diagnoses").contentType("application/json")
+                .content("{\"requestId\":\"" + request + "\"}"))
+                .andExpect(jsonPath("$.data.recoveryExcerpt").value(excerpt));
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM project_coding_tasks", Integer.class)).isZero();
     }
 

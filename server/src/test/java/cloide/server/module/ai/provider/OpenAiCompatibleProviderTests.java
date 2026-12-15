@@ -373,6 +373,7 @@ class OpenAiCompatibleProviderTests {
         mockServer.expect(requestTo(BASE_URL + "/chat/completions"))
                 .andExpect(content().string(org.hamcrest.Matchers.containsString("磁盘写满")))
                 .andExpect(content().string(org.hamcrest.Matchers.containsString("cpu 40")))
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("restored 2")))
                 .andRespond(withSuccess(releaseChoiceBody(release, ""), MediaType.APPLICATION_JSON));
         ReleaseActionChoice choice = provider.chooseReleaseAction(releaseFacts(release));
         assertEquals("rollback", choice.action());
@@ -402,7 +403,7 @@ class OpenAiCompatibleProviderTests {
     private AlertReleaseFacts releaseFacts(String releaseId) {
         return new AlertReleaseFacts(51L, "cpu", "warning", "95", "90", List.of(
                 new AlertReleaseFacts.Candidate(releaseId, "api", "healthy", "2".repeat(40), "old", "healthy")),
-                "磁盘写满", "2026-11-12 09:50:00 cpu 40");
+                "磁盘写满", "2026-11-12 09:50:00 cpu 40", "postgres pitr restored 2 excluded 1 sourceWritable");
     }
 
     /** 告警解释：未知输出字段在严格解析下被拒绝（与诊断同 fail-closed 姿态）。 */

@@ -4,7 +4,7 @@
 
 ## 先说结论
 
-项目告警可以生成一份诊断草案。草案使用告警详情里已经记下的健康版本和近 30 分钟发布，调用方不能另填发布编号或建议动作。开发者接受修复后，才从当时的健康提交建立编码任务。项目负责人接受回滚后，才提交回滚。只观察的草案不能接受。启用模型时，模型只能在这份名单里选择修复、回滚或观察；编号、提交或说明对不上，就退回按记录拼出的草案。没有启用模型时，草案仍由这些记录拼出。起草同时冻结一份作业日志摘录：只取同一项目、同一节点、同一环境在告警前 30 分钟内已经记下的日志，并去掉凭据、发布编号和提交。没有交回中控的日志不会出现。同一窗口里，告警节点已经记下的主机采样（CPU、内存、磁盘、负载）也随草案冻结。别的节点的采样、实时快照、应用错误率和消息积压不在其中。
+项目告警可以生成一份诊断草案。草案使用告警详情里已经记下的健康版本和近 30 分钟发布，调用方不能另填发布编号或建议动作。开发者接受修复后，才从当时的健康提交建立编码任务。项目负责人接受回滚后，才提交回滚。只观察的草案不能接受。启用模型时，模型只能在这份名单里选择修复、回滚或观察；编号、提交或说明对不上，就退回按记录拼出的草案。没有启用模型时，草案仍由这些记录拼出。起草同时冻结一份作业日志摘录：只取同一项目、同一节点、同一环境在告警前 30 分钟内已经记下的日志，并去掉凭据、发布编号和提交。没有交回中控的日志不会出现。同一窗口里，告警节点已经记下的主机采样（CPU、内存、磁盘、负载）也随草案冻结。别的节点的采样、实时快照、应用错误率和消息积压不在其中。这条告警在告警节点上已经成功的恢复，只把种类、模式和计数冻结进草案。路径、键名、消息编号、订单编号和恢复点原文仍留在中间件作业上。
 
 ## 问题
 
@@ -20,6 +20,8 @@
 
 交给模型的还有这份摘录。摘录先脱敏再截断，所以口令不会因为只保留末尾而留下半截。摘录里的发布编号和提交会被换成占位符，模型即使照抄，也不能把它当成新的发布。环境为空的旧作业不进入摘录。摘录随草案冻结，同一请求再读仍是第一次写下的文字。主机采样同样只在起草时读一次并冻结，最多保留最靠近告警的 6 条。数字来自 `metrics` 表里该节点的历史行，不来自内存里的最新快照。
 
+恢复核验也只在起草时读一次。范围是本项目、本告警、告警节点上已经成功且带证据的恢复，最多 6 条，按完成时间从早到晚。PostgreSQL 只写恢复条数和点恢复时被排除的条数，Redis 只写键的个数，RabbitMQ 只写已核验的消息条数。备份、失败的恢复、别的节点和别的项目不进入草案。
+
 ## 考虑过的备选方案
 
 - 调用现有的管理员诊断接口，让它返回建议动作。那个接口按服务器读监控，不按项目授权读发布，而且约定只读。模型一旦写下发布编号，中控无法证明它来自告警详情。
@@ -28,20 +30,21 @@
 - 起草时向节点现拉日志。那是一次新的命令，不是已经记下的作业日志，也没法在审查时证明模型看见的就是当时交回的文字。
 - 把作业日志原文交给模型。日志里的口令、作业编号和提交会被照抄进说明，要么泄密，要么让合法选择因为出现名单以外的编号而被整份作废。
 - 把内存里的最新资源快照交给模型。那是起草这一刻的磁盘和进程，不是告警当时记下的采样，而且进程名不在授权给这份草案的指标里。
+- 把恢复回执的整份 JSON 交给模型。里面有实例路径、归档路径、键名、消息编号、订单编号和恢复点原文。模型和审查说明不需要这些值，照抄还会把作业编号带进发布选择。
 
 ## 后果
 
 - 人可以先读草案，再决定是否建立修复任务或回滚。拒绝不会产生这两类动作。
 - 直接调用原来的修复和回滚接口仍然立刻执行。草案不是唯一入口。
 - 没有启用模型时，文本由记录拼出。启用之后，模型也只能在已经冻结的发布里选择，不能自带发布编号。
-- 模型能看见的日志只是已经交回中控、并且属于这条告警的项目、节点和环境的作业摘录。主机采样只覆盖这张宽表里的 CPU、内存、磁盘和负载。节点上没有交回的日志、应用错误率和消息积压仍然不在。
+- 模型能看见的日志只是已经交回中控、并且属于这条告警的项目、节点和环境的作业摘录。主机采样只覆盖这张宽表里的 CPU、内存、磁盘和负载。恢复核验只覆盖已经成功的计数。节点上没有交回的日志、应用错误率、消息积压，以及作业里的路径和业务编号，仍然不在。
 - 多个服务同时在运行、又没有近期发布时，规则草案不挑选其中一个去修复。
 
 ## 验证
 
 - 中控：`sh ./mvnw -Dtest=OperationsTests test`
 - 契约与文档：`node scripts/check-openapi.mjs`、`node .agents/skills/hwict-docs/scripts/check-docs-links.mjs`、`node .agents/skills/hwict-notes/scripts/verify-agent-notes.mjs`
-- 计划：[告警诊断草案](../../../../docs/plans/20261215-告警诊断草案.md)、[模型选择](../../../../docs/plans/20261215-告警诊断的模型选择.md)、[作业日志摘录](../../../../docs/plans/20261215-告警诊断的作业日志摘录.md)、[主机采样](../../../../docs/plans/20261215-告警诊断的主机采样.md)
+- 计划：[告警诊断草案](../../../../docs/plans/20261215-告警诊断草案.md)、[模型选择](../../../../docs/plans/20261215-告警诊断的模型选择.md)、[作业日志摘录](../../../../docs/plans/20261215-告警诊断的作业日志摘录.md)、[主机采样](../../../../docs/plans/20261215-告警诊断的主机采样.md)、[恢复核验](../../../../docs/plans/20261215-告警诊断的恢复核验.md)
 
 2026-12-15 02:09（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=OperationsTests,OpenAiCompatibleProviderTests test`，运维 10 项、模型出口 22 项通过。02:11 全量 1217 项；`SourceSyncTests` 22 项仍因本机 Git 配置 `gpg.format=ssh` 被 JGit 拒绝，与这次选择无关，其余没有失败。同日 OpenAPI 20 份（运维 13 个端点）、决策笔记 31 篇、文档链接 250 篇通过。隔离 MySQL 上的 V80 没有在本机跑。测试里的模型选择是桩，没有访问外网。
 
@@ -49,14 +52,18 @@
 
 2026-12-15 02:24（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=OperationsTests,OpenAiCompatibleProviderTests test`，运维 12 项、模型出口 22 项通过。02:25 全量 1219 项；`SourceSyncTests` 22 项仍因本机 Git 配置 `gpg.format=ssh` 被 JGit 拒绝，与这次采样无关，其余没有失败。同日 OpenAPI 20 份（运维 13 个端点）、决策笔记 31 篇、文档链接 254 篇通过。隔离 MySQL 上的 V82 没有在本机跑。采样来自测试夹具里的指标行，没有访问外网。
 
+2026-12-15 02:31（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=OperationsTests,OpenAiCompatibleProviderTests test`，运维 13 项、模型出口 22 项通过。02:32 全量 1220 项；`SourceSyncTests` 22 项仍因本机 Git 配置 `gpg.format=ssh` 被 JGit 拒绝，与这次核验无关，其余没有失败。同日 OpenAPI 20 份（运维 13 个端点）、决策笔记 31 篇、文档链接 256 篇通过。隔离 MySQL 上的 V83 没有在本机跑。核验来自测试夹具里的恢复回执，没有访问外网。
+
 ## 适用范围
 
 - `server/src/main/java/cloide/server/module/operations/AlertDiagnosisService.java`
 - `server/src/main/java/cloide/server/module/operations/DiagnosisLogExcerpt.java`
 - `server/src/main/java/cloide/server/module/operations/DiagnosisMetricExcerpt.java`
+- `server/src/main/java/cloide/server/module/operations/DiagnosisRecoveryExcerpt.java`
 - `server/src/main/java/cloide/server/module/operations/ModelAlertDiagnosisAdvisor.java`
 - `server/src/main/java/cloide/server/module/operations/OperationsController.java`
 - `server/src/main/resources/db/migration/V80__project_alert_diagnoses.sql`
 - `server/src/main/resources/db/migration/V81__alert_diagnosis_log_excerpt.sql`
 - `server/src/main/resources/db/migration/V82__alert_diagnosis_metric_excerpt.sql`
+- `server/src/main/resources/db/migration/V83__alert_diagnosis_recovery_excerpt.sql`
 - `docs/openapi/openapi-operations.json`

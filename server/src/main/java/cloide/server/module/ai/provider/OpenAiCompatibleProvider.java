@@ -98,7 +98,8 @@ public class OpenAiCompatibleProvider implements AiProvider {
             + "observe may use null releaseId. summary at most 500 characters. rationale at most 1200 characters. "
             + "logExcerpt, when present, is a redacted job-log excerpt already stored for this project, node, and "
             + "environment. metricExcerpt, when present, is recorded host samples for that same node. "
-            + "Neither is a release list. Do not copy them into a release id. "
+            + "recoveryExcerpt, when present, counts restore checks already stored for this alert. "
+            + "None of them is a release list. Do not copy them into a release id. "
             + "Write summary and rationale in Chinese. They are shown to a person before anything runs.";
 
     private static final String HEALTH_REPORT_SYSTEM_PROMPT = "You are a read-only daily health report "
