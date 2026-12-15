@@ -26,7 +26,7 @@ public interface AlertRecordMapper {
     /** 更新记录状态为已恢复。 */
     int updateStatusToResolved(@Param("id") Long id, @Param("resolvedAt") LocalDateTime resolvedAt);
 
-    /** 记录外部通知发送完成时间与已发送渠道；未发送过通知时首次写入。 */
+    /** 记录外部通知发送完成时间与已发送渠道；调用方传入按已有渠道合并去重后的值。 */
     int updateNotifiedInfo(@Param("id") Long id, @Param("notifiedAt") LocalDateTime notifiedAt,
             @Param("notifyChannels") String notifyChannels);
 

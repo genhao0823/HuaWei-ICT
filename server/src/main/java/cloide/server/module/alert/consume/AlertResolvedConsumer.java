@@ -19,6 +19,7 @@ import org.springframework.amqp.AmqpRejectAndDontRequeueException;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
@@ -28,7 +29,7 @@ import org.springframework.util.StringUtils;
  *
  * <p>与 {@link AlertTriggeredConsumer} 对称：恢复事务登记 Outbox →
  * 发布器路由到 {@code cloide.alert.resolved} → 本消费者在消费事务内
- * 为规则配置的渠道排程恢复通知（同事务插 pending 行 + 消费幂等记录），
+ * 为规则配置的渠道排程恢复通知（同事务原子认领消费幂等记录 + 插 pending 行），
  * 事务提交后异步发送（{@link AlertNotificationService#sendScheduled}）。
  * 通知文案由 {@code AlertMessageBuilder} 按记录状态生成"已恢复"语义。</p>
  *
@@ -91,8 +92,11 @@ public class AlertResolvedConsumer {
         }
         // 业务事务：通知排程与消费幂等记录同事务提交；返回后容器 ACK。
         DispatchResult scheduled = transactionTemplate.execute(status -> {
+            if (!claimConsume(envelope)) {
+                log.debug("consume claim lost, eventId={}", envelope.eventId());
+                return null;
+            }
             DispatchResult result = dispatchNotifications(envelope);
-            insertConsumeRecord(envelope);
             return result;
         });
         // 事务已提交：排程出的 pending 行已落库，异步发送（自调用线程不持有事务）。
@@ -156,16 +160,25 @@ public class AlertResolvedConsumer {
         return envelope;
     }
 
-    /** 插入消费幂等记录，已存在则翻转为 consumed。 */
-    private void insertConsumeRecord(AlertResolvedMessage envelope) {
+    /**
+     * 在消费事务开头原子认领幂等记录：先纯 INSERT，撞唯一键说明已有消费行，
+     * 再条件翻转 failed 行为 consumed；返回 false 表示已被并发消费者消费或提交。
+     */
+    private boolean claimConsume(AlertResolvedMessage envelope) {
+        LocalDateTime consumedAt = LocalDateTime.now(clock);
         ConsumeRecordEntity record = new ConsumeRecordEntity();
         record.setConsumer(CONSUMER_NAME);
         record.setEventId(envelope.eventId());
         record.setStatus(ConsumeStatus.CONSUMED.ruleValue());
         record.setAttempts(0);
-        record.setConsumedAt(LocalDateTime.now(clock));
-        // upsert：若该事件此前失败留痕过（failed 行），重放成功后翻转回 consumed。
-        consumeRecordMapper.upsertConsumed(record);
+        record.setConsumedAt(consumedAt);
+        try {
+            consumeRecordMapper.insertConsumed(record);
+            return true;
+        } catch (DuplicateKeyException duplicate) {
+            return consumeRecordMapper.claimFailedAsConsumed(
+                    CONSUMER_NAME, envelope.eventId(), consumedAt) > 0;
+        }
     }
 
     /** 判断规则是否配置了至少一个通知渠道。 */

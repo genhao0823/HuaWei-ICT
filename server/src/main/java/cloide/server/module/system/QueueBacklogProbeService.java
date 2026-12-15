@@ -16,8 +16,8 @@ import org.springframework.stereotype.Component;
  * RabbitMQ 队列积压探测（MVP-14 监控收尾，零新依赖）。
  *
  * <p>通过 AMQP 被动声明 {@code queueDeclarePassive} 读取各队列消息数——无副作用、
- * 不触发队列声明变更；对 6 个冻结队列逐个探测，单队列失败只标记 error 不中断。
- * 业务队列（3 个）消息数超过阈值时输出 backlog warn 日志；死信队列仅记录快照
+ * 不触发队列声明变更；对 8 个冻结队列逐个探测，单队列失败只标记 error 不中断。
+ * 业务队列（4 个，含 AI 解释队列）消息数超过阈值时输出 backlog warn 日志；死信队列仅记录快照
  * （死信处置见 RabbitMQ 运维手册 §死信处置）。</p>
  */
 @Slf4j
@@ -30,15 +30,18 @@ public class QueueBacklogProbeService {
             RabbitMqTopologyConfig.ALERT_METRICS_QUEUE,
             RabbitMqTopologyConfig.ALERT_TRIGGERED_QUEUE,
             RabbitMqTopologyConfig.ALERT_RESOLVED_QUEUE,
+            RabbitMqTopologyConfig.AI_EXPLANATION_QUEUE,
             RabbitMqTopologyConfig.ALERT_METRICS_DLQ,
             RabbitMqTopologyConfig.ALERT_TRIGGERED_DLQ,
-            RabbitMqTopologyConfig.ALERT_RESOLVED_DLQ);
+            RabbitMqTopologyConfig.ALERT_RESOLVED_DLQ,
+            RabbitMqTopologyConfig.AI_EXPLANATION_DLQ);
 
     /** 业务队列名集合（超阈值才告警）。 */
     public static final List<String> BUSINESS_QUEUES = List.of(
             RabbitMqTopologyConfig.ALERT_METRICS_QUEUE,
             RabbitMqTopologyConfig.ALERT_TRIGGERED_QUEUE,
-            RabbitMqTopologyConfig.ALERT_RESOLVED_QUEUE);
+            RabbitMqTopologyConfig.ALERT_RESOLVED_QUEUE,
+            RabbitMqTopologyConfig.AI_EXPLANATION_QUEUE);
 
     private final RabbitTemplate rabbitTemplate;
 

@@ -215,7 +215,7 @@ public class SystemController {
     @Tag(name = "rabbitmq-monitor", description = "RabbitMQ runtime monitoring snapshots (ROLE_ADMIN only)")
     @Operation(
             summary = "Queue backlog snapshot",
-            description = "Latest passive-declare probe snapshot of the six frozen queues: "
+            description = "Latest passive-declare probe snapshot of the eight frozen queues: "
                     + "business queues (type=business, warned when exceeding the threshold) and "
                     + "dead-letter queues (type=dead_letter). Returns an empty list when the RabbitMQ "
                     + "integration is disabled or no probe has run yet.",

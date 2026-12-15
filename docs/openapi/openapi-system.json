@@ -252,7 +252,7 @@
           "rabbitmq-monitor"
         ],
         "summary": "Queue backlog snapshot",
-        "description": "Latest passive-declare probe snapshot of the six frozen queues: business queues (type=business, warned when exceeding the threshold) and dead-letter queues (type=dead_letter). Returns an empty list when the RabbitMQ integration is disabled or no probe has run yet.",
+        "description": "Latest passive-declare probe snapshot of the eight frozen queues: business queues (type=business, warned when exceeding the threshold) and dead-letter queues (type=dead_letter). Returns an empty list when the RabbitMQ integration is disabled or no probe has run yet.",
         "operationId": "getRabbitmqQueues",
         "security": [
           {

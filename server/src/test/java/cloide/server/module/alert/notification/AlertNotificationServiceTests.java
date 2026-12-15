@@ -3,13 +3,16 @@ package cloide.server.module.alert.notification;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import cloide.server.config.AppProperties;
 import cloide.server.module.alert.entity.AlertRuleEntity;
@@ -23,6 +26,7 @@ import java.time.ZoneOffset;
 import cloide.server.module.alert.entity.AlertNotificationEntity;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -50,6 +54,16 @@ class AlertNotificationServiceTests {
         notificationMapper = mock(AlertNotificationMapper.class);
         restTemplate = mock(RestTemplate.class);
         mailSender = mock(JavaMailSender.class);
+        AtomicLong nextId = new AtomicLong(1);
+        doAnswer(invocation -> {
+            AlertNotificationEntity entity = invocation.getArgument(0);
+            if (entity.getId() == null) {
+                entity.setId(nextId.getAndIncrement());
+            }
+            return 1;
+        }).when(notificationMapper).insert(any());
+        when(notificationMapper.claimFirstAttempt(any(), any())).thenReturn(1);
+        when(notificationMapper.claimForRetry(any(), anyInt(), any(), any())).thenReturn(1);
         service = new AlertNotificationServiceImpl(appProperties, recordMapper, notificationMapper,
                 restTemplate, Optional.of(mailSender), CLOCK);
     }
@@ -254,9 +268,22 @@ class AlertNotificationServiceTests {
         ArgumentCaptor<AlertNotificationEntity> captor = ArgumentCaptor.forClass(AlertNotificationEntity.class);
         verify(notificationMapper).insert(captor.capture());
         AlertNotificationEntity inserted = captor.getValue();
+        assertEquals("triggered", inserted.getEventType());
         assertEquals(AlertNotificationServiceImpl.FIRST_ATTEMPT_GUARD_SECONDS,
                 java.time.Duration.between(java.time.LocalDateTime.now(CLOCK), inserted.getNextAttemptAt())
                         .getSeconds());
+    }
+
+    /** 排程时按记录状态冻结 event_type：已恢复记录写 resolved，其余写 triggered。 */
+    @Test
+    void scheduleNotificationsFreezesResolvedEventType() {
+        AlertRecordVo resolved = record();
+        resolved.setStatus("resolved");
+        service.scheduleNotifications(rule("ops@example.com", null, null), resolved);
+
+        ArgumentCaptor<AlertNotificationEntity> captor = ArgumentCaptor.forClass(AlertNotificationEntity.class);
+        verify(notificationMapper).insert(captor.capture());
+        assertEquals("resolved", captor.getValue().getEventType());
     }
 
     /** sendScheduled 对已排程行逐渠道发送并回写成功渠道（消息驱动链路分离可再用性）。 */
@@ -290,5 +317,45 @@ class AlertNotificationServiceTests {
 
         verify(recordMapper, never()).updateNotifiedInfo(any(), any(), anyString());
         verify(notificationMapper).markAttempt(any(), eq("pending"), eq(1), any(), anyString());
+    }
+
+    /** 首试抢占失败（已被重试调度接手或已终态）时不外发也不回写通知状态。 */
+    @Test
+    void sendScheduledSkipsWhenFirstAttemptAlreadyClaimed() {
+        when(notificationMapper.claimFirstAttempt(any(), any())).thenReturn(0);
+        var email = new AlertNotificationEntity();
+        email.setId(1L);
+        email.setChannel("email");
+
+        service.sendScheduled(100L, List.of(email), rule("ops@example.com", null, null), record());
+
+        verify(mailSender, never()).send(any(SimpleMailMessage.class));
+        verify(notificationMapper, never()).markAttempt(any(), any(), any(), any(), any());
+        verify(recordMapper, never()).updateNotifiedInfo(any(), any(), anyString());
+    }
+
+    /** 重试抢占失败（已被并发实例处理或已终态）时不外发也不回写通知状态。 */
+    @Test
+    void retrySkipsWhenAlreadyClaimed() {
+        when(notificationMapper.claimForRetry(any(), anyInt(), any(), any())).thenReturn(0);
+        var notification = new AlertNotificationEntity();
+        notification.setId(55L);
+        notification.setChannel("dingtalk");
+        notification.setAttempts(1);
+
+        service.retry(notification, rule(null, "https://dingtalk", null), record());
+
+        verify(restTemplate, never()).postForObject(anyString(), any(), eq(String.class));
+        verify(notificationMapper, never()).markAttempt(any(), any(), any(), any(), any());
+        verify(recordMapper, never()).updateNotifiedInfo(any(), any(), anyString());
+    }
+
+    /** 渠道合并按逗号拆分、去重并保留首次出现顺序。 */
+    @Test
+    void mergeChannelsKeepsFirstSeenOrderAndDeduplicates() {
+        assertEquals("email,webhook", AlertNotificationServiceImpl.mergeChannels("email", List.of("webhook")));
+        assertEquals("email,webhook", AlertNotificationServiceImpl.mergeChannels("email,webhook", List.of("email")));
+        assertEquals("email,dingtalk,webhook",
+                AlertNotificationServiceImpl.mergeChannels(" email , email ", List.of("dingtalk", "webhook")));
     }
 }

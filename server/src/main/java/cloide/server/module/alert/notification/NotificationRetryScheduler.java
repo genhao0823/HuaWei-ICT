@@ -19,7 +19,7 @@ import org.springframework.stereotype.Component;
  * 定时重试到期未送达的告警通知（V21 退避重试）。
  *
  * <p>每 30 秒扫描 alert_notifications 中 status=pending 且到期的行，
- * 重新尝试发送。规则被删除/禁用或记录缺失时直接置 failed 不再重试。
+ * 重新尝试发送；重试沿用通知行冻结的 event_type 文案，规则被删除/禁用或记录缺失时直接置 failed 不再重试。
  * 单次最多处理 50 条，避免瞬时大量失败拖慢调度线程。</p>
  */
 @Slf4j
@@ -80,6 +80,8 @@ public class NotificationRetryScheduler {
         vo.setMessage(entity.getMessage());
         vo.setTriggeredAt(AlertRecordVo.toOffset(entity.getTriggeredAt()));
         vo.setResolvedAt(AlertRecordVo.toOffset(entity.getResolvedAt()));
+        vo.setNotifiedAt(AlertRecordVo.toOffset(entity.getNotifiedAt()));
+        vo.setNotifyChannels(entity.getNotifyChannels());
         return vo;
     }
 }

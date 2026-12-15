@@ -33,6 +33,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.amqp.AmqpRejectAndDontRequeueException;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.MessageProperties;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -97,7 +98,7 @@ class AlertTriggeredConsumerTests {
         consumer.onMessage(envelopeMessage(EVENT_ID, 1));
 
         verify(notificationService, never()).scheduleNotifications(any(), any());
-        verify(consumeRecordMapper, never()).upsertConsumed(any());
+        verify(consumeRecordMapper, never()).insertConsumed(any());
         verify(notificationService, never()).sendScheduled(any(), any(), any(), any());
     }
 
@@ -115,7 +116,7 @@ class AlertTriggeredConsumerTests {
         consumer.onMessage(envelopeMessage(EVENT_ID, 1));
 
         verify(notificationService).scheduleNotifications(eq(rule), any());
-        verify(consumeRecordMapper).upsertConsumed(argThat(r ->
+        verify(consumeRecordMapper).insertConsumed(argThat(r ->
                 AlertTriggeredConsumer.CONSUMER_NAME.equals(r.getConsumer())
                         && EVENT_ID.equals(r.getEventId())
                         && ConsumeStatus.CONSUMED.ruleValue().equals(r.getStatus())
@@ -135,7 +136,7 @@ class AlertTriggeredConsumerTests {
 
         verify(notificationService, never()).scheduleNotifications(any(), any());
         verify(notificationService, never()).sendScheduled(any(), any(), any(), any());
-        verify(consumeRecordMapper).upsertConsumed(any());
+        verify(consumeRecordMapper).insertConsumed(any());
     }
 
     /** 规则无通知渠道：仅幂等记录，不排程不发送。 */
@@ -152,7 +153,7 @@ class AlertTriggeredConsumerTests {
 
         verify(notificationService, never()).scheduleNotifications(any(), any());
         verify(notificationService, never()).sendScheduled(any(), any(), any(), any());
-        verify(consumeRecordMapper).upsertConsumed(any());
+        verify(consumeRecordMapper).insertConsumed(any());
     }
 
     /** 记录已不存在：仅幂等记录，不排程不发送（重试无意义）。 */
@@ -166,7 +167,7 @@ class AlertTriggeredConsumerTests {
 
         verify(notificationService, never()).scheduleNotifications(any(), any());
         verify(notificationService, never()).sendScheduled(any(), any(), any(), any());
-        verify(consumeRecordMapper).upsertConsumed(any());
+        verify(consumeRecordMapper).insertConsumed(any());
     }
 
     /** 记录已被恢复消费置 resolved（队列乱序）：迟到的触发消息不再排程通知，仅幂等记录。 */
@@ -182,7 +183,42 @@ class AlertTriggeredConsumerTests {
 
         verify(notificationService, never()).scheduleNotifications(any(), any());
         verify(notificationService, never()).sendScheduled(any(), any(), any(), any());
-        verify(consumeRecordMapper).upsertConsumed(any());
+        verify(consumeRecordMapper).insertConsumed(any());
+    }
+
+    /** 并发同 eventId 失去认领：撞唯一键后原子翻转失败行为 consumed 影响 0 行，不排程也不登记解释请求。 */
+    @Test
+    void concurrentClaimLostSkipsDispatchAndExplanation() {
+        when(consumeRecordMapper.insertConsumed(any()))
+                .thenThrow(new DuplicateKeyException("uk_consume_event"));
+        when(consumeRecordMapper.claimFailedAsConsumed(
+                eq(AlertTriggeredConsumer.CONSUMER_NAME), eq(EVENT_ID), any())).thenReturn(0);
+
+        consumer.onMessage(envelopeMessage(EVENT_ID, 1));
+
+        verify(consumeRecordMapper).claimFailedAsConsumed(
+                eq(AlertTriggeredConsumer.CONSUMER_NAME), eq(EVENT_ID), any());
+        verify(notificationService, never()).scheduleNotifications(any(), any());
+        verify(notificationService, never()).sendScheduled(any(), any(), any(), any());
+    }
+
+    /** failed -> consumed 重放：撞唯一键后原子接管成功，继续排程通知。 */
+    @Test
+    void failedReplayTakesOverClaimAndDispatches() {
+        AlertRuleEntity rule = activeRuleWithChannel();
+        stubRule(rule);
+        when(recordMapper.selectRecordById(RECORD_ID)).thenReturn(record());
+        when(consumeRecordMapper.insertConsumed(any()))
+                .thenThrow(new DuplicateKeyException("uk_consume_event"));
+        when(consumeRecordMapper.claimFailedAsConsumed(
+                eq(AlertTriggeredConsumer.CONSUMER_NAME), eq(EVENT_ID), any())).thenReturn(1);
+        when(notificationService.scheduleNotifications(eq(rule), any())).thenReturn(
+                List.of(notificationEntity(RECORD_ID, "dingtalk")));
+
+        consumer.onMessage(envelopeMessage(EVENT_ID, 1));
+
+        verify(notificationService).scheduleNotifications(eq(rule), any());
+        verify(notificationService).sendScheduled(eq(RECORD_ID), any(), eq(rule), any());
     }
 
     /** 非法 JSON：不可重试直接拒绝，无任何业务交互。 */
