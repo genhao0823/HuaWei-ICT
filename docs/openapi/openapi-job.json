@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "项目节点作业",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "description": ""
   },
   "security": [
@@ -454,6 +454,99 @@
           }
         }
       }
+    },
+    "/api/projects/{projectId}/run-log-retention": {
+      "parameters": [
+        {
+          "name": "projectId",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "integer", "format": "int64" }
+        }
+      ],
+      "get": {
+        "operationId": "getProjectRunLogRetention",
+        "summary": "读取项目作业日志保留策略；没有设置时 retentionDays 为空",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/RunLogRetention" }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "身份认证失败" },
+          "404": { "description": "指定范围内未找到资源" }
+        }
+      },
+      "put": {
+        "operationId": "setProjectRunLogRetention",
+        "summary": "设置项目作业日志保留天数，只清理过期终态作业的日志分段，保留作业行与终态报告",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RunLogRetentionUpdate" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/RunLogRetention" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "保留天数不在 1 到 3650 之间" },
+          "401": { "description": "身份认证失败" },
+          "403": { "description": "不是项目负责人或平台管理员" },
+          "404": { "description": "指定范围内未找到资源" }
+        }
+      },
+      "delete": {
+        "operationId": "clearProjectRunLogRetention",
+        "summary": "清除项目作业日志保留策略，表示不自动清理",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/RunLogRetention" }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "身份认证失败" },
+          "403": { "description": "不是项目负责人或平台管理员" },
+          "404": { "description": "指定范围内未找到资源" }
+        }
+      }
     }
   },
   "components": {
@@ -765,6 +858,29 @@
               "$ref": "#/components/schemas/LogLine"
             }
           }
+        }
+      },
+      "RunLogRetention": {
+        "type": "object",
+        "required": ["projectId"],
+        "properties": {
+          "projectId": { "type": "integer", "format": "int64" },
+          "retentionDays": {
+            "type": "integer",
+            "nullable": true,
+            "minimum": 1,
+            "maximum": 3650,
+            "description": "保留天数；未设置或已清除时为空，表示不自动清理"
+          },
+          "updatedBy": { "type": "integer", "format": "int64", "nullable": true },
+          "updatedAt": { "type": "string", "format": "date-time", "nullable": true }
+        }
+      },
+      "RunLogRetentionUpdate": {
+        "type": "object",
+        "required": ["retentionDays"],
+        "properties": {
+          "retentionDays": { "type": "integer", "minimum": 1, "maximum": 3650 }
         }
       }
     }
