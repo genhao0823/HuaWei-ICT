@@ -108,6 +108,7 @@
 | V110 | credential_key_reencryptions | 企业凭据主密钥多版本轮换的存量重加密只追加审计。按 `(actor_id, request_id)` 幂等，记录目标密钥 ID、四张表重写/已为当前密钥计数与 UTC 时间，不保存密钥、明文凭据或密文原文 |
 | V111 | project_coding_tasks.parent_task_id / idx_coding_parent | 编码任务父子关系。顶层任务该列为空，子任务只继承父任务基准并可沿父任务收窄权限；`(project_id, parent_task_id, created_at)` 索引支持按父任务查询直属子任务 |
 | V112 | project_release_batches、project_release_batch_targets | 多节点滚动发布批次。按节点顺序逐台复用既有发布链路下发，同一服务同一投递链接同时只允许一个活动批次；任一节点失败、待核实或取消即自动止损或取消，不再向后续节点派发 |
+| V113 | project_observation_retentions、idx_project_runtime_observations_retention | 项目运行观测保留策略。配置保留天数后定时按项目与主键游标有界分批清理过期 `project_runtime_observations`；已冻结在 `project_alert_diagnoses.runtime_excerpt` 中的诊断摘录不受影响；没有策略行不清理 |
 
 ### 多节点滚动发布批次（V112）
 
@@ -148,6 +149,21 @@
 
 约束与索引：主键 `(batch_id, server_id)`；唯一键 `uk_release_batch_position (batch_id, position)` 保证批次内顺序唯一；普通索引 `idx_release_batch_release (release_id)` 支持按底层发布反查目标。
 
+### 运行观测保留策略（V113）
+
+`project_observation_retentions` 以 `project_id` 为主键保存项目级保留策略，没有策略行表示不自动清理。清理只删除 `project_runtime_observations` 的过期行，已冻结在 `project_alert_diagnoses.runtime_excerpt` 的诊断摘录不受处理。
+
+**project_observation_retentions**
+
+| 列 | 类型 | 可空 | 说明 |
+|---|---|---|---|
+| `project_id` | `BIGINT UNSIGNED` | 否 | 所属项目，主键 |
+| `retention_days` | `INT` | 否 | 运行观测保留天数（1 到 3650） |
+| `updated_by` | `BIGINT UNSIGNED` | 否 | 最近配置该策略的项目负责人或平台管理员 |
+| `updated_at` | `DATETIME(6)` | 否 | UTC 最近配置时间 |
+
+约束与索引：主键 `(project_id)`；`project_runtime_observations` 新增普通索引 `idx_project_runtime_observations_retention (project_id, observed_at, id)`，支持按项目和观测时间筛选过期观测并按主键游标分批删除。
+
 ## 3. 关键约束与幂等
 
 | 约束 | 表 | 作用 |
@@ -182,6 +198,7 @@
 | `terminal_sessions` 过期会话 | 按空闲/最大生命周期 | 每小时清理 |
 | `message_outbox` / `message_consume_records` | 按清理配置 | 定时分批清理 |
 | `project_artifacts`（仅未被引用的过期制品） | 项目设置的天数，未设置不清理 | 每天 03:15 按摘要锁清理制品行并在无共享引用时删除字节 |
+| `project_runtime_observations`（仅已配置项目的过期观测） | 项目设置的天数，未设置不清理 | 每天 03:45 按项目与主键游标分批清理；已冻结在诊断摘录中的文本不受影响 |
 
 > `JWT_SECRET` 与 `AES_GCM_KEY` 必须纳入备份；丢失后 SSH 凭据等密文不可解密。
 > 多版本轮换时，`AES_GCM_KEY_ID` 与 `cloide.security.aes-gcm-previous-keys` 中的旧密钥必须保留到管理员完成存量重加密并确认待重加密计数归零，之后才能从运行配置移除旧密钥。
