@@ -21,8 +21,11 @@ public class OperationsController {
     public record DependencyRequest(@NotBlank @Pattern(regexp = "dev|test|prod") String environment,
             @NotBlank @Size(max = 64) String service, @Positive long instanceId) {}
     public record CheckRequest(@NotNull UUID requestId) {}
+    public record DiagnosisRequest(@NotNull UUID requestId) {}
+    public record DiagnosisDecision(@NotNull UUID requestId, @Positive Long buildNode) {}
     private final OperationsService operations;
     private final ConnectionCheckService checks;
+    private final AlertDiagnosisService diagnoses;
 
     @GetMapping("/topology")
     public ApiResponse<List<OperationsService.ServiceNode>> topology(@PathVariable long projectId) {
@@ -44,6 +47,33 @@ public class OperationsController {
     public ApiResponse<OperationsService.Action> act(@PathVariable long projectId,@PathVariable long alertId,
                                                     @Valid @RequestBody Request body) {
         return ApiResponse.success(operations.act(projectId,alertId,body));
+    }
+
+    @GetMapping("/alerts/{alertId}/diagnoses")
+    public ApiResponse<List<AlertDiagnosisService.Diagnosis>> diagnoses(@PathVariable long projectId,
+            @PathVariable long alertId) {
+        return ApiResponse.success(diagnoses.list(projectId, alertId));
+    }
+
+    @PostMapping("/alerts/{alertId}/diagnoses")
+    public ApiResponse<AlertDiagnosisService.Diagnosis> draftDiagnosis(@PathVariable long projectId,
+            @PathVariable long alertId, @Valid @RequestBody DiagnosisRequest body) {
+        return ApiResponse.success(diagnoses.draft(projectId, alertId, body.requestId()));
+    }
+
+    @PostMapping("/alerts/{alertId}/diagnoses/{diagnosisId}/accept")
+    public ApiResponse<AlertDiagnosisService.Diagnosis> acceptDiagnosis(@PathVariable long projectId,
+            @PathVariable long alertId, @PathVariable String diagnosisId,
+            @Valid @RequestBody DiagnosisDecision body) {
+        return ApiResponse.success(diagnoses.accept(projectId, alertId, diagnosisId, body.requestId(),
+                body.buildNode()));
+    }
+
+    @PostMapping("/alerts/{alertId}/diagnoses/{diagnosisId}/reject")
+    public ApiResponse<AlertDiagnosisService.Diagnosis> rejectDiagnosis(@PathVariable long projectId,
+            @PathVariable long alertId, @PathVariable String diagnosisId,
+            @Valid @RequestBody DiagnosisRequest body) {
+        return ApiResponse.success(diagnoses.reject(projectId, alertId, diagnosisId, body.requestId()));
     }
 
     @GetMapping("/dependencies")

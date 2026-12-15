@@ -22,6 +22,7 @@ import cloide.server.module.repository.SourceSyncStore;
 import cloide.server.module.release.ArtifactService;
 import cloide.server.module.release.ReleaseService;
 import cloide.server.security.AuthenticatedUser;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
@@ -54,7 +55,7 @@ import org.springframework.transaction.annotation.*;
 class OperationsTests {
     @Configuration
     @EnableTransactionManagement
-    @Import({OperationsService.class,OperationsController.class,ConnectionCheckService.class,ReleaseService.class,CodingService.class,ProjectAccess.class,SourceBaselineService.class,SourceSyncStore.class})
+    @Import({OperationsService.class,OperationsController.class,ConnectionCheckService.class,AlertDiagnosisService.class,ReleaseService.class,CodingService.class,ProjectAccess.class,SourceBaselineService.class,SourceSyncStore.class})
     static class Config {
         @Bean(destroyMethod="shutdown") EmbeddedDatabase source() {
             var db = new EmbeddedDatabaseBuilder().setType(EmbeddedDatabaseType.H2).generateUniqueName(true).build();
@@ -68,7 +69,8 @@ class OperationsTests {
                     "V70__release_migration_phase.sql","V71__service_config_versions.sql",
                     "V43__project_coding_tasks.sql","V49__project_alert_maintenance.sql","V55__coding_snapshot_baselines.sql",
                     "V57__middleware_operations.sql","V66__middleware_operation_alert.sql",
-                    "V78__project_service_dependencies.sql","V79__project_connection_checks.sql")) {
+                    "V78__project_service_dependencies.sql","V79__project_connection_checks.sql",
+                    "V80__project_alert_diagnoses.sql")) {
                 migrations.addScript(new ClassPathResource("db/migration/"+file));
             }
             migrations.execute(db);
@@ -101,6 +103,8 @@ class OperationsTests {
     @BeforeEach void setup() {
         var json = new ObjectMapper().registerModule(new JavaTimeModule());
         json.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+        // 与 Spring Boot 默认一致：多出来的字段被忽略。测试才能证明调用方写的动作不会被采用。
+        json.disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
         mvc=MockMvcBuilders.standaloneSetup(controller).setControllerAdvice(new GlobalExceptionHandler(60L))
                 .setMessageConverters(new MappingJackson2HttpMessageConverter(json)).build();
         jdbc.update("INSERT INTO projects(id,name) VALUES(10,'A'),(20,'B')");
@@ -402,6 +406,107 @@ class OperationsTests {
         return """
                 {"environment":"%s","service":"%s","instanceId":%d}
                 """.formatted(environment, service, instanceId);
+    }
+
+    @Test void recordedReleasesBecomeAReviewableRepairAndDoNotRunUntilAccepted() throws Exception {
+        jdbc.update("INSERT INTO users VALUES(5,'user','approved')");
+        jdbc.update("INSERT INTO project_members VALUES(10,5,'viewer')");
+        login(3);
+        String request = UUID.randomUUID().toString();
+        String body = "{\"requestId\":\"" + request + "\",\"suggestedAction\":\"rollback\",\"releaseId\":\"" + later + "\"}";
+        var created = mvc.perform(post(OPS + "/alerts/51/diagnoses").contentType("application/json").content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.suggestedAction").value("repair"))
+                .andExpect(jsonPath("$.data.releaseId").value(current))
+                .andExpect(jsonPath("$.data.commitSha").value("2".repeat(40)))
+                .andExpect(jsonPath("$.data.source").value("rules"))
+                .andExpect(jsonPath("$.data.status").value("drafted"))
+                .andExpect(jsonPath("$.data.actionId").value(nullValue()))
+                .andExpect(jsonPath("$.data.summary", org.hamcrest.Matchers.containsString(later)));
+        String diagnosisId = com.jayway.jsonpath.JsonPath.read(created.andReturn().getResponse().getContentAsString(),
+                "$.data.diagnosisId");
+        mvc.perform(post(OPS + "/alerts/51/diagnoses").contentType("application/json")
+                .content("{\"requestId\":\"" + request + "\"}"))
+                .andExpect(jsonPath("$.data.diagnosisId").value(diagnosisId));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM project_coding_tasks", Integer.class)).isZero();
+        mvc.perform(post(OPS + "/alerts/51/diagnoses/" + diagnosisId + "/accept").contentType("application/json")
+                .content("{\"requestId\":\"" + UUID.randomUUID() + "\"}")).andExpect(status().isBadRequest());
+        String accept = UUID.randomUUID().toString();
+        mvc.perform(post(OPS + "/alerts/51/diagnoses/" + diagnosisId + "/accept").contentType("application/json")
+                .content("{\"requestId\":\"" + accept + "\",\"buildNode\":12}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("accepted"))
+                .andExpect(jsonPath("$.data.releaseId").value(current));
+        mvc.perform(post(OPS + "/alerts/51/diagnoses/" + diagnosisId + "/accept").contentType("application/json")
+                .content("{\"requestId\":\"" + accept + "\",\"buildNode\":12}"))
+                .andExpect(jsonPath("$.data.status").value("accepted"));
+        mvc.perform(post(OPS + "/alerts/51/diagnoses/" + diagnosisId + "/accept").contentType("application/json")
+                .content("{\"requestId\":\"" + UUID.randomUUID() + "\",\"buildNode\":12}"))
+                .andExpect(status().isConflict());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM project_coding_tasks", Integer.class)).isOne();
+        assertThat(jdbc.queryForObject("SELECT base_sha FROM project_coding_tasks", String.class)).isEqualTo("2".repeat(40));
+        assertThat(jdbc.queryForObject("SELECT prompt FROM project_coding_tasks", String.class)).contains("没有调用模型");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM project_alert_actions", Integer.class)).isOne();
+        login(5);
+        mvc.perform(post(OPS + "/alerts/51/diagnoses").contentType("application/json")
+                .content("{\"requestId\":\"" + UUID.randomUUID() + "\"}")).andExpect(status().isForbidden());
+        mvc.perform(get(OPS + "/alerts/51/diagnoses")).andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].status").value("accepted"));
+        login(4);
+        mvc.perform(get(OPS + "/alerts/51/diagnoses")).andExpect(status().isNotFound());
+    }
+
+    @Test void rollbackDraftWaitsForAnOwnerAndAnUnrelatedAlertStaysObservable() throws Exception {
+        jdbc.update("DELETE FROM project_releases WHERE id=?", later);
+        login(3);
+        var created = mvc.perform(post(OPS + "/alerts/51/diagnoses").contentType("application/json")
+                .content("{\"requestId\":\"" + UUID.randomUUID() + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.suggestedAction").value("rollback"))
+                .andExpect(jsonPath("$.data.releaseId").value(current));
+        String diagnosisId = com.jayway.jsonpath.JsonPath.read(created.andReturn().getResponse().getContentAsString(),
+                "$.data.diagnosisId");
+        mvc.perform(post(OPS + "/alerts/51/diagnoses/" + diagnosisId + "/accept").contentType("application/json")
+                .content("{\"requestId\":\"" + UUID.randomUUID() + "\"}")).andExpect(status().isForbidden());
+        login(2);
+        String accept = UUID.randomUUID().toString();
+        mvc.perform(post(OPS + "/alerts/51/diagnoses/" + diagnosisId + "/accept").contentType("application/json")
+                .content("{\"requestId\":\"" + accept + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("accepted"));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM project_releases WHERE action='rollback' AND rollback_of=?",
+                Integer.class, current)).isOne();
+        jdbc.update("""
+                INSERT INTO alert_records VALUES(54,12,'memory','warning','unread',91,90,'2026-11-12 10:00:00',NULL)
+                """);
+        var memory = new AlertRecordVo();
+        memory.setId(54L);
+        publisher.publishEvent(new AlertTriggeredEvent(12L, memory));
+        var observed = mvc.perform(post(OPS + "/alerts/54/diagnoses").contentType("application/json")
+                .content("{\"requestId\":\"" + UUID.randomUUID() + "\"}"))
+                .andExpect(jsonPath("$.data.suggestedAction").value("observe"))
+                .andExpect(jsonPath("$.data.releaseId").value(nullValue()));
+        String observedId = com.jayway.jsonpath.JsonPath.read(observed.andReturn().getResponse().getContentAsString(),
+                "$.data.diagnosisId");
+        mvc.perform(post(OPS + "/alerts/54/diagnoses/" + observedId + "/accept").contentType("application/json")
+                .content("{\"requestId\":\"" + UUID.randomUUID() + "\"}")).andExpect(status().isConflict());
+        String reject = UUID.randomUUID().toString();
+        mvc.perform(post(OPS + "/alerts/54/diagnoses/" + observedId + "/reject").contentType("application/json")
+                .content("{\"requestId\":\"" + reject + "\"}"))
+                .andExpect(jsonPath("$.data.status").value("rejected"));
+        mvc.perform(post(OPS + "/alerts/54/diagnoses/" + observedId + "/reject").contentType("application/json")
+                .content("{\"requestId\":\"" + reject + "\"}"))
+                .andExpect(jsonPath("$.data.status").value("rejected"));
+        mvc.perform(post(OPS + "/alerts/54/diagnoses/" + observedId + "/accept").contentType("application/json")
+                .content("{\"requestId\":\"" + UUID.randomUUID() + "\"}")).andExpect(status().isConflict());
+        login(3);
+        mvc.perform(post(OPS + "/alerts/54/diagnoses").contentType("application/json")
+                .content("{\"requestId\":\"" + createdRequest(diagnosisId) + "\"}")).andExpect(status().isConflict());
+    }
+
+    private String createdRequest(String diagnosisId) {
+        return jdbc.queryForObject("SELECT request_id FROM project_alert_diagnoses WHERE diagnosis_id=?",
+                String.class, diagnosisId);
     }
 
     @Test void idempotentRepairUsesVerifiedReleaseCommitAndRequiresDevelopmentNode() throws Exception {
