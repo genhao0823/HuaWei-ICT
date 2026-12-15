@@ -55,7 +55,8 @@ class ReleaseServiceTests {
                 new ClassPathResource("db/migration/V68__artifact_source_architecture.sql"),
                 new ClassPathResource("db/migration/V69__release_holds.sql"),
                 new ClassPathResource("db/migration/V70__release_migration_phase.sql"),
-                new ClassPathResource("db/migration/V71__service_config_versions.sql")).execute(source);
+                new ClassPathResource("db/migration/V71__service_config_versions.sql"),
+                new ClassPathResource("db/migration/V84__release_delivery.sql")).execute(source);
         jdbc = new JdbcTemplate(source);
         jdbc.execute("CREATE TABLE servers(id BIGINT,deleted INTEGER)");
         jdbc.execute("CREATE TABLE project_nodes(project_id BIGINT,server_id BIGINT, environment VARCHAR)");
@@ -87,9 +88,13 @@ class ReleaseServiceTests {
     @AfterEach void stop() { if (jdbc != null) jdbc.execute("SHUTDOWN"); }
     private <T> T commit(Supplier<T> work) { return tx.execute(ignored -> work.get()); }
     private ArtifactService.Artifact upload(String text) throws Exception {
+        return upload("static-tar", text);
+    }
+
+    private ArtifactService.Artifact upload(String kind, String text) throws Exception {
         byte[] data = text.getBytes(java.nio.charset.StandardCharsets.UTF_8);
         String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
-        return artifacts.upload(1, runId, "static-tar", digest, new ByteArrayInputStream(data));
+        return artifacts.upload(1, runId, kind, digest, new ByteArrayInputStream(data));
     }
     private ReleaseService.Deploy request(ArtifactService.Artifact a, long server) {
         return new ReleaseService.Deploy(UUID.randomUUID(), UUID.fromString(a.id()), server, "orders");
@@ -497,6 +502,42 @@ class ReleaseServiceTests {
         assertEquals(first.id(), production.artifactId());
         assertEquals(prodConfig.id(), production.configVersionId());
         assertNotEquals(placed.configVersionId(), production.configVersionId());
+    }
+
+    @Test void consumerDeliveryStaysOnItsOwnSwitchAndStaticPackagesDoNotQueue() throws Exception {
+        var site = upload("site");
+        var blocked = assertThrows(BusinessException.class, () -> commit(() -> releases.deploy(1, "test",
+                new ReleaseService.Deploy(UUID.randomUUID(), UUID.fromString(site.id()), 11L, "orders", null, null,
+                        "consumer"))));
+        assertEquals(ErrorCode.RESOURCE_CONFLICT, blocked.getErrorCode());
+        assertEquals(new ReleaseService.DeliveryGate("orders", "consumer", "static-tar", "consumer_requires_jar"),
+                blocked.getData());
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM project_releases", Integer.class));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM release_targets", Integer.class));
+
+        var first = upload("java-jar", "jar-v1");
+        var http = commit(() -> releases.deploy(1, "test", request(first, 11)));
+        assertEquals("http", http.delivery());
+        assertEquals("applying", commit(() -> releases.claim(11, null, null, null)).status());
+        report(11, http, "healthy");
+
+        var second = upload("java-jar", "jar-v2");
+        var requestId = UUID.randomUUID();
+        var consumerRequest = new ReleaseService.Deploy(requestId, UUID.fromString(second.id()), 11L, "orders", null,
+                null, "consumer");
+        var consumer = commit(() -> releases.deploy(1, "test", consumerRequest));
+        assertEquals("consumer", consumer.delivery());
+        assertEquals("consumer", commit(() -> releases.claim(11, null, null, null)).delivery());
+        report(11, consumer, "healthy");
+        assertEquals(consumer.id(), commit(() -> releases.deploy(1, "test", consumerRequest)).id());
+        assertThrows(BusinessException.class, () -> commit(() -> releases.deploy(1, "test",
+                new ReleaseService.Deploy(requestId, UUID.fromString(second.id()), 11L, "orders", null, null, "http"))));
+
+        var rolled = commit(() -> releases.rollback(1, "test", consumer.id(), new ReleaseService.Retry(UUID.randomUUID())));
+        assertEquals("consumer", rolled.delivery());
+        assertEquals("rollback", rolled.action());
+        assertEquals(first.id(), rolled.artifactId());
+        assertEquals(3, rolled.generation());
     }
 
     @Test void configListStopsAtThirtyTwo() {

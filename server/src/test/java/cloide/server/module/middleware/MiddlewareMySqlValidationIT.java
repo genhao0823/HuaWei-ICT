@@ -207,6 +207,23 @@ class MiddlewareMySqlValidationIT {
     }
 
     @Test
+    void v84FreezesDeliveryOnTheRelease() {
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '84' AND success = 1",
+                Integer.class));
+        assertEquals("varchar(20)", columnType("project_releases", "delivery"));
+        assertEquals("NO", jdbcTemplate.queryForObject("""
+                SELECT is_nullable FROM information_schema.columns
+                WHERE table_schema = DATABASE() AND table_name = 'project_releases' AND column_name = 'delivery'
+                """, String.class));
+        String fallback = jdbcTemplate.queryForObject("""
+                SELECT column_default FROM information_schema.columns
+                WHERE table_schema = DATABASE() AND table_name = 'project_releases' AND column_name = 'delivery'
+                """, String.class);
+        assertEquals("http", fallback == null ? null : fallback.replace("'", ""));
+    }
+
+    @Test
     void v83FreezesANullableRecoveryExcerptOnTheDiagnosis() {
         assertEquals(1, jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '83' AND success = 1",

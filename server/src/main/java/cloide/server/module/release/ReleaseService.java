@@ -32,17 +32,23 @@ public class ReleaseService {
     public record Release(String id, long projectId, String environment, String service, long serverId, long generation,
             String action, String artifactId, String sha256, String kind, String previousHealthyId, String rollbackOf,
             String status, String evidence, long requestedBy, LocalDateTime createdAt, LocalDateTime claimedAt,
-            LocalDateTime reportedAt, String migrationPhase, String configVersionId) { }
+            LocalDateTime reportedAt, String migrationPhase, String configVersionId, String delivery) { }
     public record Deploy(@NotNull UUID requestId, @NotNull UUID artifactId, @Positive long serverId,
             @NotNull @Pattern(regexp="[a-z][a-z0-9-]{0,62}") String service,
-            @Pattern(regexp="none|expand|contract") String migration, UUID configVersionId) {
-        /** 旧调用不声明迁移，也不绑定配置。缺省不是收缩，也不是“当时的最新配置”。 */
+            @Pattern(regexp="none|expand|contract") String migration, UUID configVersionId,
+            @Pattern(regexp="http|consumer") String delivery) {
+        /** 旧调用不声明迁移，也不绑定配置。缺省不是收缩，也不是“当时的最新配置”。缺省投递是 HTTP。 */
         public Deploy(UUID requestId, UUID artifactId, long serverId, String service) {
-            this(requestId, artifactId, serverId, service, null, null);
+            this(requestId, artifactId, serverId, service, null, null, null);
         }
 
         public Deploy(UUID requestId, UUID artifactId, long serverId, String service, String migration) {
-            this(requestId, artifactId, serverId, service, migration, null);
+            this(requestId, artifactId, serverId, service, migration, null, null);
+        }
+
+        public Deploy(UUID requestId, UUID artifactId, long serverId, String service, String migration,
+                UUID configVersionId) {
+            this(requestId, artifactId, serverId, service, migration, configVersionId, null);
         }
     }
     public record Retry(@NotNull UUID requestId) { }
@@ -86,6 +92,8 @@ public class ReleaseService {
     public record ConfigVersions(List<ConfigVersion> versions, boolean truncated) { }
     /** reason 为 config_environment：这份配置属于别的环境或服务。 */
     public record ConfigBinding(String environment, String service, String configVersionId, String reason) { }
+    /** reason 为 consumer_requires_jar：后台消费者不能用静态站点包切换。 */
+    public record DeliveryGate(String service, String delivery, String kind, String reason) { }
 
     private static final java.util.regex.Pattern NAME = java.util.regex.Pattern.compile("[a-z][a-z0-9-]{0,62}");
     private static final java.util.regex.Pattern SECRET_MATERIAL = java.util.regex.Pattern.compile(
@@ -217,7 +225,8 @@ public class ReleaseService {
         artifacts.find(project, request.artifactId().toString());
         return create(project, env, request.service(), request.serverId(), request.artifactId().toString(),
                 request.requestId().toString(), null, migrationPhase(request.migration()),
-                request.configVersionId() == null ? null : request.configVersionId().toString());
+                request.configVersionId() == null ? null : request.configVersionId().toString(),
+                deliveryOf(request.delivery()));
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -226,12 +235,13 @@ public class ReleaseService {
         var source = scoped(project, env, id);
         if (!"healthy".equals(source.status()) || source.previousHealthyId() == null) throw conflict();
         var previous = scoped(project, env, source.previousHealthyId());
+        // 回滚把上一健康制品装回当前这次发布使用的链接，不把消费者改回站点活动链接。
         return create(project, env, source.service(), source.serverId(), previous.artifactId(),
-                request.requestId().toString(), id, "none", previous.configVersionId());
+                request.requestId().toString(), id, "none", previous.configVersionId(), source.delivery());
     }
 
     private Release create(long project, String env, String service, long server, String artifactId, String requestId,
-            String rollbackOf, String phase, String configVersionId) {
+            String rollbackOf, String phase, String configVersionId, String delivery) {
         long user = access.principal().id();
         jdbc.update("""
                 INSERT INTO release_targets(project_id,environment,service) VALUES (?,?,?)
@@ -247,7 +257,8 @@ public class ReleaseService {
             if (release.serverId() != server || !env.equals(release.environment()) || !service.equals(release.service())
                     || !artifactId.equals(release.artifactId()) || !Objects.equals(rollbackOf, release.rollbackOf())
                     || !phase.equals(release.migrationPhase())
-                    || !Objects.equals(configVersionId, release.configVersionId())) throw conflict();
+                    || !Objects.equals(configVersionId, release.configVersionId())
+                    || !delivery.equals(release.delivery())) throw conflict();
             return release;
         }
         if (!assigned(project, env, server)) throw new BusinessException(ErrorCode.FORBIDDEN);
@@ -270,16 +281,18 @@ public class ReleaseService {
         requireSchemaOrder(project, env, service, phase, rollbackOf);
         requireConfig(project, env, service, configVersionId);
         requireCompatibleArchitecture(project, server, artifactId);
+        requireDelivery(project, service, artifactId, delivery);
         String id = UUID.randomUUID().toString();
         jdbc.update("""
                 UPDATE release_targets SET generation=generation+1 WHERE project_id=? AND environment=? AND service=?
                 """, project, env, service);
         jdbc.update("""
                 INSERT INTO project_releases(id,request_id,project_id,environment,service,server_id,generation,action,
-                artifact_id,previous_healthy_id,rollback_of,status,requested_by,created_at,migration_phase,config_version_id)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,'queued',?,?,?,?)
+                artifact_id,previous_healthy_id,rollback_of,status,requested_by,created_at,migration_phase,config_version_id,
+                delivery)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,'queued',?,?,?,?,?)
                 """, id, requestId, project, env, service, server, generation + 1, rollbackOf == null ? "deploy" : "rollback",
-                artifactId, previousId, rollbackOf, user, now(), phase, configVersionId);
+                artifactId, previousId, rollbackOf, user, now(), phase, configVersionId, delivery);
         event(id, "queued", "user", user, null);
         return scoped(project, env, id);
     }
@@ -465,6 +478,22 @@ public class ReleaseService {
         if (rows.isEmpty()) return new SchemaWindow(env, service, false, "none", null, null);
         var mark = rows.getFirst();
         return new SchemaWindow(env, service, "expand".equals(mark.phase()), mark.phase(), mark.id(), mark.generation());
+    }
+
+    /** 未声明按 HTTP。消费者只能装 Java 包，并且在增加代次之前拒绝。 */
+    private void requireDelivery(long project, String service, String artifactId, String delivery) {
+        String kind = jdbc.queryForObject(
+                "SELECT kind FROM project_artifacts WHERE project_id=? AND id=?", String.class, project, artifactId);
+        if ("consumer".equals(delivery) && !"java-jar".equals(kind)) {
+            throw new BusinessException(ErrorCode.RESOURCE_CONFLICT,
+                    new DeliveryGate(service, delivery, kind, "consumer_requires_jar"));
+        }
+    }
+
+    private static String deliveryOf(String raw) {
+        if (raw == null || raw.isBlank()) return "http";
+        if (!Set.of("http", "consumer").contains(raw)) throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+        return raw;
     }
 
     private static String migrationPhase(String raw) {
