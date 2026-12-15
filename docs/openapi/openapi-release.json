@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "项目制品、发布、节点证据与发布溯源",
-    "version": "1.1.0"
+    "version": "1.2.0"
   },
   "security": [
     {
@@ -1373,6 +1373,102 @@
           "409": { "description": "工程恢复模式下拒绝" }
         }
       }
+    },
+    "/api/projects/{projectId}/artifact-retention": {
+      "parameters": [
+        {
+          "name": "projectId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getProjectArtifactRetention",
+        "summary": "读取项目制品保留策略；没有设置时 retentionDays 为空",
+        "responses": {
+          "200": {
+            "description": "已完成",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/ArtifactRetention" }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "身份认证失败" },
+          "404": { "description": "指定范围内未找到资源" }
+        }
+      },
+      "put": {
+        "operationId": "setProjectArtifactRetention",
+        "summary": "设置项目制品保留天数，只清理过期且未被发布、生产授权或签收证据引用的制品",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ArtifactRetentionUpdate" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已完成",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/ArtifactRetention" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "保留天数不在 1 到 3650 之间" },
+          "401": { "description": "身份认证失败" },
+          "403": { "description": "不是项目负责人或平台管理员" },
+          "404": { "description": "指定范围内未找到资源" }
+        }
+      },
+      "delete": {
+        "operationId": "clearProjectArtifactRetention",
+        "summary": "清除项目制品保留策略，表示不自动清理制品",
+        "responses": {
+          "200": {
+            "description": "已完成",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/ArtifactRetention" }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "身份认证失败" },
+          "403": { "description": "不是项目负责人或平台管理员" },
+          "404": { "description": "指定范围内未找到资源" }
+        }
+      }
     }
   },
   "components": {
@@ -2147,6 +2243,29 @@
           "service": { "type": "string" },
           "configVersionId": { "type": "string", "format": "uuid" },
           "reason": { "type": "string", "enum": ["config_environment"] }
+        }
+      },
+      "ArtifactRetentionUpdate": {
+        "type": "object",
+        "required": ["retentionDays"],
+        "properties": {
+          "retentionDays": { "type": "integer", "minimum": 1, "maximum": 3650 }
+        }
+      },
+      "ArtifactRetention": {
+        "type": "object",
+        "required": ["projectId"],
+        "properties": {
+          "projectId": { "type": "integer", "format": "int64" },
+          "retentionDays": {
+            "type": "integer",
+            "nullable": true,
+            "minimum": 1,
+            "maximum": 3650,
+            "description": "保留天数；项目未设置或已清除时为空，表示不自动清理"
+          },
+          "updatedBy": { "type": "integer", "format": "int64", "nullable": true },
+          "updatedAt": { "type": "string", "format": "date-time", "nullable": true }
         }
       }
     }

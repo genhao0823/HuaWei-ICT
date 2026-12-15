@@ -103,6 +103,18 @@ public class ArtifactFiles {
         return openLocal(sha, size);
     }
 
+    /** 删除一份不再被任何制品行引用的字节。对象或目录不存在时按成功处理。 */
+    public void delete(String sha) throws IOException {
+        validateSha(sha);
+        if (s3Client != null) {
+            s3Client.deleteObject(s3Key(sha));
+            return;
+        }
+        Path dir = path(sha);
+        Files.deleteIfExists(dir.resolve("blob"));
+        Files.deleteIfExists(dir);
+    }
+
     private long putLocal(String sha, InputStream input) throws IOException {
         Path target = path(sha);
         Files.createDirectories(target.getParent());

@@ -25,6 +25,7 @@ import cloide.server.module.job.ProjectRunTestSupport;
 import cloide.server.module.gateway.ModelUsageLedger;
 import cloide.server.module.project.service.ProjectAccess;
 import cloide.server.module.release.ArtifactFiles;
+import cloide.server.module.release.ArtifactRetentionService;
 import cloide.server.module.release.ArtifactService;
 import cloide.server.module.release.ReleaseProvenanceService;
 import cloide.server.module.release.ReleaseService;
@@ -64,6 +65,7 @@ class ProjectPermissionMatrixTests {
     private AcceptanceFixture fx;
     private ProjectRunService runs;
     private ArtifactService artifacts;
+    private ArtifactRetentionService retentions;
     private ReleaseService releases;
     private ReleaseProvenanceService provenance;
     private WorkspaceService workspaces;
@@ -84,6 +86,7 @@ class ProjectPermissionMatrixTests {
         var tx = new TransactionTemplate(new DataSourceTransactionManager(fx.db));
         runs = ProjectRunTestSupport.service(fx.jdbc, access, baselines, clock);
         artifacts = new ArtifactService(fx.jdbc, access, runs, new ArtifactFiles(storage.toString(), 100), clock);
+        retentions = new ArtifactRetentionService(fx.jdbc, access, new ArtifactFiles(storage.toString(), 100), clock);
         // ReleaseService 读取 applying 超时扫描时限；这里不触发扫描，用默认配置即可。
         releases = new ReleaseService(fx.jdbc, access, artifacts, clock, new AppProperties());
         var factory = new DefaultListableBeanFactory();
@@ -119,6 +122,7 @@ class ProjectPermissionMatrixTests {
         reads.put("job.events", p -> runs.events(p, fx.jobId));
         reads.put("job.quota", p -> runs.quota(p, "test"));
         reads.put("artifact.list", p -> artifacts.list(p));
+        reads.put("artifactRetention.read", p -> retentions.get(p));
         reads.put("release.list", p -> releases.list(p, "prod"));
         reads.put("release.nodeVersions", p -> releases.nodeVersions(p, "prod", "orders"));
         reads.put("release.hold", p -> releases.hold(p, "prod", "orders"));
@@ -179,6 +183,14 @@ class ProjectPermissionMatrixTests {
         }
         expect("release.pause.test", B_USER, Outcome.NOT_FOUND, A, p -> releases.setPaused(p, "test", "orders", true));
         expect("release.pause.test", PENDING, Outcome.FORBIDDEN, A, p -> releases.setPaused(p, "test", "orders", true));
+        for (long actor : List.of(VIEWER, DEVELOPER)) {
+            expect("artifactRetention.set", actor, Outcome.FORBIDDEN, A, p -> retentions.set(p, 30));
+            expect("artifactRetention.clear", actor, Outcome.FORBIDDEN, A, p -> retentions.clear(p));
+        }
+        expect("artifactRetention.set", B_USER, Outcome.NOT_FOUND, A, p -> retentions.set(p, 30));
+        expect("artifactRetention.set", PENDING, Outcome.FORBIDDEN, A, p -> retentions.set(p, 30));
+        expect("artifactRetention.clear", B_USER, Outcome.NOT_FOUND, A, p -> retentions.clear(p));
+        expect("artifactRetention.clear", PENDING, Outcome.FORBIDDEN, A, p -> retentions.clear(p));
         expect("config.publish", VIEWER, Outcome.FORBIDDEN, A, p -> releases.publishConfig(p, "test",
                 new ReleaseService.ConfigPublish(UUID.randomUUID(), "orders",
                         java.util.List.of(new ReleaseService.ConfigEntry("port", "8080")), java.util.List.of())));
@@ -284,7 +296,8 @@ class ProjectPermissionMatrixTests {
 
     private Map<String, Integer> counts() {
         Map<String, Integer> counts = new LinkedHashMap<>();
-        for (String table : List.of("project_releases", "project_runs", "project_acceptance_records", "workspaces")) {
+        for (String table : List.of("project_releases", "project_runs", "project_acceptance_records", "workspaces",
+                "project_artifact_retentions")) {
             counts.put(table, fx.count(table));
         }
         return counts;
