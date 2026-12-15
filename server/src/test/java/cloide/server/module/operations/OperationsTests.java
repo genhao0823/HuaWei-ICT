@@ -51,7 +51,7 @@ class OperationsTests {
             j.execute("CREATE TABLE users(id BIGINT PRIMARY KEY,role VARCHAR,review_status VARCHAR)");
             var migrations = new ResourceDatabasePopulator();
             for (String file : List.of("V38__project_members_environments_and_nodes.sql","V42__project_artifacts_and_releases.sql",
-                    "V50__artifact_build_origin.sql","V68__artifact_source_architecture.sql",
+                    "V50__artifact_build_origin.sql","V68__artifact_source_architecture.sql","V69__release_holds.sql",
                     "V43__project_coding_tasks.sql","V49__project_alert_maintenance.sql","V55__coding_snapshot_baselines.sql",
                     "V57__middleware_operations.sql","V66__middleware_operation_alert.sql")) {
                 migrations.addScript(new ClassPathResource("db/migration/"+file));

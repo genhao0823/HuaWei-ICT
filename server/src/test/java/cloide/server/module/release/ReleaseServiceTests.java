@@ -17,6 +17,7 @@ import java.security.MessageDigest;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.HexFormat;
 import java.util.List;
@@ -51,7 +52,8 @@ class ReleaseServiceTests {
                 new ClassPathResource("db/migration/V48__node_job_capabilities.sql"),
                 new ClassPathResource("db/migration/V50__artifact_build_origin.sql"),
                 new ClassPathResource("db/migration/V58__merge_build_runs.sql"),
-                new ClassPathResource("db/migration/V68__artifact_source_architecture.sql")).execute(source);
+                new ClassPathResource("db/migration/V68__artifact_source_architecture.sql"),
+                new ClassPathResource("db/migration/V69__release_holds.sql")).execute(source);
         jdbc = new JdbcTemplate(source);
         jdbc.execute("CREATE TABLE servers(id BIGINT,deleted INTEGER)");
         jdbc.execute("CREATE TABLE project_nodes(project_id BIGINT,server_id BIGINT, environment VARCHAR)");
@@ -319,6 +321,56 @@ class ReleaseServiceTests {
                 () -> releases.nodeVersions(1, "Prod", "orders")).getErrorCode());
         assertEquals(ErrorCode.INVALID_REQUEST_PARAMETER, assertThrows(BusinessException.class,
                 () -> releases.nodeVersions(1, "test", "Orders")).getErrorCode());
+    }
+
+    @Test void pauseRejectsANewGenerationAndStillLetsTheQueuedReleaseFinish() throws Exception {
+        var first = upload("held-v1");
+        var second = upload("held-v2");
+        var queued = commit(() -> releases.deploy(1, "test", request(first, 11)));
+        var heldAt = LocalDateTime.of(2026, 11, 12, 11, 12, 13);
+        var hold = commit(() -> releases.setPaused(1, "test", "orders", true));
+        assertEquals(new ReleaseService.ReleaseHold("test", "orders", true, 5L, heldAt), hold);
+        assertEquals(hold, releases.hold(1, "test", "orders"));
+        commit(() -> releases.setPaused(1, "test", "orders", true));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM release_holds", Integer.class));
+
+        assertEquals("applying", commit(() -> releases.claim(11, 1L, "test", "orders")).status());
+        report(11, queued, "healthy");
+
+        var blocked = assertThrows(BusinessException.class,
+                () -> commit(() -> releases.deploy(1, "test", request(second, 11))));
+        assertEquals(hold, blocked.getData());
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM project_releases WHERE service='orders'", Integer.class));
+        assertEquals(1L, jdbc.queryForObject(
+                "SELECT generation FROM release_targets WHERE service='orders'", Long.class));
+
+        assertEquals(new ReleaseService.ReleaseHold("test", "orders", false, null, null),
+                commit(() -> releases.setPaused(1, "test", "orders", false)));
+        var upgrade = commit(() -> releases.deploy(1, "test", request(second, 11)));
+        commit(() -> releases.claim(11, null, null, null));
+        report(11, upgrade, "healthy");
+
+        var pausedAgain = commit(() -> releases.setPaused(1, "test", "orders", true));
+        var rolled = assertThrows(BusinessException.class,
+                () -> commit(() -> releases.rollback(1, "test", upgrade.id(), new ReleaseService.Retry(UUID.randomUUID()))));
+        assertEquals(pausedAgain, rolled.getData());
+        assertEquals(2L, jdbc.queryForObject(
+                "SELECT generation FROM release_targets WHERE service='orders'", Long.class));
+
+        var billing = commit(() -> releases.deploy(1, "test", new ReleaseService.Deploy(UUID.randomUUID(),
+                UUID.fromString(second.id()), 11L, "billing")));
+        assertEquals("queued", billing.status());
+        assertEquals(new ReleaseService.ReleaseHold("test", "billing", false, null, null),
+                releases.hold(1, "test", "billing"));
+
+        commit(() -> releases.setPaused(1, "test", "orders", false));
+        var resumed = commit(() -> releases.rollback(1, "test", upgrade.id(), new ReleaseService.Retry(UUID.randomUUID())));
+        assertEquals(3L, resumed.generation());
+        assertEquals("rollback", resumed.action());
+        assertEquals(ErrorCode.INVALID_REQUEST_PARAMETER, assertThrows(BusinessException.class,
+                () -> releases.setPaused(1, "test", "Orders", true)).getErrorCode());
+        assertEquals(ErrorCode.INVALID_REQUEST_PARAMETER, assertThrows(BusinessException.class,
+                () -> releases.hold(1, "stage", "orders")).getErrorCode());
     }
 
     @Test void nodeVersionListStopsAtThirtyTwo() {

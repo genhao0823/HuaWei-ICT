@@ -49,6 +49,11 @@ public class ReleaseService {
             String activeArtifactId, String activeSha256, String activeAction, String inflightReleaseId,
             String inflightStatus) { }
     public record NodeVersions(List<NodeVersion> nodes, boolean truncated) { }
+    /**
+     * 某环境某服务是否暂停新的发布和回滚。未暂停时 heldBy 与 heldAt 为空。
+     * 暂停不撤回已经排队的发布，节点仍可认领并回报。
+     */
+    public record ReleaseHold(String environment, String service, boolean paused, Long heldBy, LocalDateTime heldAt) { }
 
     private static final String SELECT = """
             SELECT r.*, a.sha256, a.kind FROM project_releases r JOIN project_artifacts a
@@ -127,6 +132,34 @@ public class ReleaseService {
         return new NodeVersions(List.copyOf(nodes), truncated);
     }
 
+    public ReleaseHold hold(long project, String env, String service) {
+        access.requireRead(project);
+        if (!Set.of("dev", "test", "prod").contains(env) || !validService(service)) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+        }
+        return currentHold(project, env, service);
+    }
+
+    /** 再次暂停只更新操作者和时间。解开暂停删掉行，这样没有行就表示未暂停。 */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public ReleaseHold setPaused(long project, String env, String service, boolean paused) {
+        requireRelease(project, env);
+        if (!validService(service)) throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+        if (!paused) {
+            jdbc.update("DELETE FROM release_holds WHERE project_id=? AND environment=? AND service=?",
+                    project, env, service);
+            return new ReleaseHold(env, service, false, null, null);
+        }
+        long user = access.principal().id();
+        var at = now();
+        jdbc.update("""
+                INSERT INTO release_holds(project_id,environment,service,held_by,held_at)
+                VALUES (?,?,?,?,?)
+                ON DUPLICATE KEY UPDATE held_by=?, held_at=?
+                """, project, env, service, user, at, user, at);
+        return new ReleaseHold(env, service, true, user, at);
+    }
+
     public List<Event> events(long project, String env, String id) {
         access.requireRead(project);
         scoped(project, env, id);
@@ -186,6 +219,7 @@ public class ReleaseService {
                 WHERE r.project_id=? AND r.environment='test' AND r.service=?
                 AND r.artifact_id=? AND r.status='healthy' AND a.source_node_id IS NOT NULL
                 """, project, service, artifactId) == 0) throw conflict();
+        requireNotPaused(project, env, service);
         requireCompatibleArchitecture(project, server, artifactId);
         String id = UUID.randomUUID().toString();
         jdbc.update("""
@@ -341,6 +375,25 @@ public class ReleaseService {
                 SELECT COUNT(*) FROM users u LEFT JOIN project_members m ON m.project_id=? AND m.user_id=u.id
                 WHERE u.id=? AND u.review_status='approved' AND (u.role='admin' OR (? <> 'prod' AND m.member_role='owner'))
                 """, r.projectId(), r.requestedBy(), r.environment()) > 0;
+    }
+
+    /** 暂停只拒绝新的代次。同一 requestId 的重放在调用前已经返回。 */
+    private void requireNotPaused(long project, String env, String service) {
+        var hold = currentHold(project, env, service);
+        if (hold.paused()) throw new BusinessException(ErrorCode.RESOURCE_CONFLICT, hold);
+    }
+
+    private ReleaseHold currentHold(long project, String env, String service) {
+        return jdbc.query("""
+                SELECT held_by, held_at FROM release_holds
+                WHERE project_id=? AND environment=? AND service=?
+                """, (rs, row) -> new ReleaseHold(env, service, true, rs.getLong("held_by"),
+                rs.getObject("held_at", LocalDateTime.class)), project, env, service)
+                .stream().findFirst().orElse(new ReleaseHold(env, service, false, null, null));
+    }
+
+    private static boolean validService(String service) {
+        return service != null && service.matches("[a-z][a-z0-9-]{0,62}");
     }
 
     private void requireRelease(long project, String env) {

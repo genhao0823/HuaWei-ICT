@@ -295,7 +295,7 @@
             "description": "指定范围内未找到资源"
           },
           "409": {
-            "description": "状态冲突、数据损坏、幂等冲突或未满足提升条件。制品登记架构与目标节点当前架构都不为空且不相等时，data 含 artifactArch、targetArch、sourceNodeId、targetServerId 和 reason=architecture_mismatch，并且不新增发布"
+            "description": "状态冲突、数据损坏、幂等冲突或未满足提升条件。制品登记架构与目标节点当前架构都不为空且不相等时，data 含 artifactArch、targetArch、sourceNodeId、targetServerId 和 reason=architecture_mismatch，并且不新增发布。服务处于暂停时，data 为 ReleaseHold 且 paused 为 true，同样不新增发布"
           }
         }
       },
@@ -437,7 +437,7 @@
             "description": "指定范围内未找到资源"
           },
           "409": {
-            "description": "状态冲突、数据损坏、幂等冲突或未满足提升条件。上一健康制品的登记架构与该节点当前架构都不为空且不相等时，data 含 artifactArch、targetArch、sourceNodeId、targetServerId 和 reason=architecture_mismatch，当前健康版本保持不变"
+            "description": "状态冲突、数据损坏、幂等冲突或未满足提升条件。上一健康制品的登记架构与该节点当前架构都不为空且不相等时，data 含 artifactArch、targetArch、sourceNodeId、targetServerId 和 reason=architecture_mismatch，当前健康版本保持不变。服务处于暂停时，data 为 ReleaseHold 且 paused 为 true，当前健康版本同样保持不变"
           }
         }
       }
@@ -1047,6 +1047,90 @@
           "404": { "description": "指定范围内未找到资源" }
         }
       }
+    },
+    "/api/projects/{projectId}/environments/{environment}/release-hold": {
+      "parameters": [
+        {
+          "name": "projectId",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "integer", "format": "int64" }
+        },
+        {
+          "name": "environment",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "string", "enum": ["dev", "test", "prod"] }
+        }
+      ],
+      "get": {
+        "operationId": "readReleaseHold",
+        "summary": "读取该环境该服务是否暂停新的发布和回滚",
+        "parameters": [
+          {
+            "name": "service",
+            "in": "query",
+            "required": true,
+            "schema": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功。没有暂停行时 paused 为 false，heldBy 与 heldAt 为空。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/ReleaseHold" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "环境或服务名不正确" },
+          "401": { "description": "身份认证失败" },
+          "403": { "description": "无权读取该项目" },
+          "404": { "description": "指定范围内未找到资源" }
+        }
+      },
+      "put": {
+        "operationId": "setReleaseHold",
+        "summary": "暂停或恢复该环境该服务的新发布和回滚",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ReleasePause" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功。再次暂停只更新操作者和时间。恢复后已排队的发布不受影响，新的发布可以开始。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/ReleaseHold" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "环境、服务名或请求体不正确。paused 缺省不会被当成恢复" },
+          "401": { "description": "身份认证失败" },
+          "403": { "description": "权限不足。测试和开发环境需要项目负责人，生产需要平台管理员" },
+          "404": { "description": "指定范围内未找到资源" }
+        }
+      }
     }
   },
   "components": {
@@ -1566,6 +1650,25 @@
             "items": { "$ref": "#/components/schemas/NodeVersion" }
           },
           "truncated": { "type": "boolean" }
+        }
+      },
+      "ReleaseHold": {
+        "type": "object",
+        "required": ["environment", "service", "paused"],
+        "properties": {
+          "environment": { "type": "string", "enum": ["dev", "test", "prod"] },
+          "service": { "type": "string" },
+          "paused": { "type": "boolean", "description": "为 true 时拒绝该服务新的发布和回滚；已排队的发布仍可认领" },
+          "heldBy": { "type": "integer", "format": "int64", "nullable": true, "description": "最近一次按下暂停的用户；未暂停时为空" },
+          "heldAt": { "type": "string", "format": "date-time", "nullable": true, "description": "UTC 最近一次按下暂停的时间；未暂停时为空" }
+        }
+      },
+      "ReleasePause": {
+        "type": "object",
+        "required": ["service", "paused"],
+        "properties": {
+          "service": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$" },
+          "paused": { "type": "boolean" }
         }
       }
     }

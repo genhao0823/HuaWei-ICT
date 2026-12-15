@@ -69,6 +69,7 @@
 | V62 | project_model_gateways / project_model_leases（加列） | 每百万 token 输入/输出单价与币种；租约签发时冻结，费用按租约冻结单价汇总 |
 | V63 | project_merge_runs（加列与索引） | 中控对账：确认 SHA/准备同步的尝试次数、下次对账时间、自动登记的 A2 同步；`(status, next_attempt_at)` 索引；状态新增 `syncing` |
 | V68 | project_artifacts.source_arch | 节点登记制品时冻结当时上报的架构；人工上传和未上报为空，不按节点后来的报告回填 |
+| V69 | release_holds | 按项目、环境、服务暂停新的发布和回滚；没有行表示未暂停。已排队的发布仍可认领 |
 
 ## 3. 关键约束与幂等
 
