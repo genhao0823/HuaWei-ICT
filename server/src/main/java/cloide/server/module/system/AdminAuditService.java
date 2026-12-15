@@ -447,7 +447,8 @@ public class AdminAuditService {
                 String eventId = rs.getString("event_id");
                 String instanceId = rs.getString("instance_id");
                 String summary = "removedOwners=" + rs.getLong("removed_owners")
-                        + " removedLeases=" + rs.getLong("removed_leases");
+                        + " removedLeases=" + rs.getLong("removed_leases")
+                        + " removedWorkspaceRoutes=" + rs.getLong("removed_workspace_routes");
                 AuditEvent event = new AuditEvent(eventId, "cluster_eviction", "evict",
                         nullableLong(rs, "actor_id"), "user", null, null, "cluster_instance",
                         instanceId, summary, occurredAt);
@@ -589,7 +590,8 @@ public class AdminAuditService {
                 "event_id, server_id, action, actor_id", false),
         CLUSTER_EVICTION("cluster_eviction", "cluster_instance_evictions", "created_at",
                 "event_id", "actor_id", null, null,
-                "event_id, instance_id, actor_id, removed_owners, removed_leases", false),
+                "event_id, instance_id, actor_id, removed_owners, removed_leases, "
+                        + "removed_workspace_routes", false),
         CREDENTIAL_KEY("credential_key", "credential_key_reencryptions", "executed_at",
                 "reencryption_id", "actor_id", null, null,
                 "reencryption_id, actor_id, target_key_id, servers_reencrypted, "

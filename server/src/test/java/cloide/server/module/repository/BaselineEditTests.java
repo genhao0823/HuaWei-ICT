@@ -58,7 +58,10 @@ class BaselineEditTests {
                 new ClassPathResource("db/migration/V55__coding_snapshot_baselines.sql"),
                 new ClassPathResource("db/migration/V56__workspace_snapshot_baselines.sql"),
                 new ClassPathResource("db/migration/V65__workspace_tracked_diff.sql"),
-                new ClassPathResource("db/migration/V67__workspace_untracked_sizes.sql")).execute(db);
+                new ClassPathResource("db/migration/V67__workspace_untracked_sizes.sql"),
+                new ClassPathResource("db/migration/V107__cluster_instances.sql"),
+                new ClassPathResource("db/migration/V108__cluster_instance_evictions.sql"),
+                new ClassPathResource("db/migration/V114__workspace_cluster_routing.sql")).execute(db);
         jdbc.update("INSERT INTO users VALUES (1,'admin','approved'),(2,'user','approved'),(3,'user','approved'),(4,'user','approved')");
         jdbc.update("INSERT INTO projects(id,name) VALUES (50,'orders')");
         jdbc.update("INSERT INTO project_members VALUES (50,2,'developer'),(50,3,'owner'),(50,4,'developer')");

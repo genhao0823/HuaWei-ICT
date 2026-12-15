@@ -1,6 +1,7 @@
 package cloide.server.module.system;
 
 import cloide.server.common.ApiResponse;
+import cloide.server.module.workspace.service.WorkspaceService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import java.util.List;
@@ -21,6 +22,7 @@ public class ClusterInstanceController {
     public record EvictRequest(@NotNull UUID requestId) { }
 
     private final ClusterInstanceRegistry registry;
+    private final WorkspaceService workspaces;
 
     @GetMapping("/instances")
     public ApiResponse<List<ClusterInstanceRegistry.Instance>> instances() {
@@ -36,5 +38,10 @@ public class ClusterInstanceController {
     @GetMapping("/evictions")
     public ApiResponse<List<ClusterInstanceRegistry.Eviction>> evictions() {
         return ApiResponse.success(registry.evictions());
+    }
+
+    @GetMapping("/workspace-routes")
+    public ApiResponse<List<WorkspaceService.Route>> workspaceRoutes() {
+        return ApiResponse.success(workspaces.listRoutes());
     }
 }

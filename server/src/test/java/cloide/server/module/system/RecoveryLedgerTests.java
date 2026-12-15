@@ -87,7 +87,10 @@ class RecoveryLedgerTests {
                     "V100__recovery_connection_check_index.sql",
                     "V104__project_connection_auth_checks.sql",
                     "V105__recovery_auth_check_index.sql",
-                    "V84__release_delivery.sql")) {
+                    "V84__release_delivery.sql",
+                    "V107__cluster_instances.sql",
+                    "V108__cluster_instance_evictions.sql",
+                    "V114__workspace_cluster_routing.sql")) {
                 migrations.addScript(new ClassPathResource("db/migration/" + file));
             }
             migrations.execute(db);
@@ -236,6 +239,12 @@ class RecoveryLedgerTests {
                 INSERT INTO server_drains(server_id,requested_by,requested_at)
                 VALUES (10,2,'2026-12-14 08:06:00')
                 """);
+        jdbc.update("""
+                INSERT INTO workspace_routes(workspace_id,hostname,project_id,server_id,instance_id,
+                    revocation_epoch,routed_at,heartbeat_at)
+                VALUES ('ws-run','workspace-run.example.test',10,10,'instance-live',2,
+                    '2026-12-14 08:07:00','2026-12-14 08:08:00')
+                """);
     }
 
     @AfterEach void logout() { SecurityContextHolder.clearContext(); }
@@ -314,6 +323,16 @@ class RecoveryLedgerTests {
                 .andExpect(jsonPath("$.data.workspaceHolds.items[0].openCredentials").value(1))
                 .andExpect(jsonPath("$.data.workspaceHolds.items[1].id").value("ws-hold"))
                 .andExpect(jsonPath("$.data.workspaceHolds.items[1].desiredState").value("sleeping"))
+                .andExpect(jsonPath("$.data.workspaceRoutes.total").value(1))
+                .andExpect(jsonPath("$.data.workspaceRoutes.truncated").value(false))
+                .andExpect(jsonPath("$.data.workspaceRoutes.items.length()").value(1))
+                .andExpect(jsonPath("$.data.workspaceRoutes.items[0].workspaceId").value("ws-run"))
+                .andExpect(jsonPath("$.data.workspaceRoutes.items[0].projectId").value(10))
+                .andExpect(jsonPath("$.data.workspaceRoutes.items[0].serverId").value(10))
+                .andExpect(jsonPath("$.data.workspaceRoutes.items[0].instanceId").value("instance-live"))
+                .andExpect(jsonPath("$.data.workspaceRoutes.items[0].revocationEpoch").value(2))
+                .andExpect(jsonPath("$.data.workspaceRoutes.items[0].heartbeatAt")
+                        .value("2026-12-14T08:08:00Z"))
                 .andExpect(jsonPath("$.data.footprint.schemaVersion").value("65"))
                 .andExpect(jsonPath("$.data.footprint.schemaInstalledAt").value("2026-12-14T07:00:00Z"))
                 .andExpect(jsonPath("$.data.footprint.volume.servers").value(3))

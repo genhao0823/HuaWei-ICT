@@ -1,5 +1,6 @@
 package cloide.server.module.workspace.controller;
 
+import cloide.server.common.ApiResponse;
 import cloide.server.module.workspace.service.WorkspaceService;
 import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
@@ -37,5 +38,14 @@ public class WorkspaceGatewayController {
         workspaces.verifyGateway(key);
         workspaces.authorize(host, session);
         return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
+    }
+
+    @GetMapping("/route")
+    public ResponseEntity<ApiResponse<WorkspaceService.Route>> route(
+            @RequestHeader(value = "X-Cloide-Gateway-Key", required = false) String key,
+            @RequestHeader("X-Cloide-Workspace-Host") String host) {
+        workspaces.verifyGateway(key);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(ApiResponse.success(workspaces.resolveRoute(host)));
     }
 }

@@ -6,6 +6,7 @@ import cloide.server.module.project.service.ProjectAccess;
 import cloide.server.module.project.service.ProjectService.MemberAccessRevoked;
 import cloide.server.module.project.service.ProjectService.NodeUnassigned;
 import cloide.server.module.repository.SourceBaselineService;
+import cloide.server.module.system.ClusterInstanceIdentity;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -17,6 +18,7 @@ import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.ArrayList;
@@ -26,6 +28,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.event.EventListener;
 import org.springframework.dao.DuplicateKeyException;
@@ -44,6 +47,10 @@ public class WorkspaceService {
     public record Runtime(String id, String hostname, long serverId, long projectId, String desired, long generation,
                           String commitSha) {}
     public record Ticket(String ticket, String origin, long expiresAt) {}
+    /** 工作区路由的非敏感视图。不包含票据、会话或它们的摘要。 */
+    public record Route(String workspaceId, long projectId, long serverId, String hostname,
+                        String instanceId, boolean ownerLive, long revocationEpoch,
+                        String routedAt, String heartbeatAt) {}
     /** 未跟踪文件的路径和 lstat 字节数。bytes 为空表示当时没有量到。内容不在这里。 */
     public record UntrackedFile(String path, Long bytes) {}
 
@@ -53,6 +60,8 @@ public class WorkspaceService {
                               List<UntrackedFile> untrackedFiles) {}
 
     public static final long SESSION_TTL_SECONDS = 1800;
+    private static final long LIVE_SECONDS = 45;
+    private static final DateTimeFormatter ROUTE_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXXX");
     private static final String LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
     private static final Pattern DOMAIN = Pattern.compile(LABEL + "(?:\\." + LABEL + ")+");
     private static final Pattern TOKEN = Pattern.compile("[A-Za-z0-9_-]{43}");
@@ -79,13 +88,23 @@ public class WorkspaceService {
     private final boolean recovery;
     private final SourceBaselineService baselines;
     private final SecureRandom random = new SecureRandom();
+    private ClusterInstanceIdentity identity;
 
+    @Autowired
     public WorkspaceService(JdbcTemplate jdbc, ProjectAccess access, Clock clock,
                             @Value("${WORKSPACE_DOMAIN:}") String domain,
                             @Value("${WORKSPACE_CONSOLE_ORIGIN:}") String consoleOrigin,
                             @Value("${WORKSPACE_GATEWAY_KEY:}") String gatewayKey,
                             @Value("${cloide.engineering.recovery:false}") boolean recovery,
                             SourceBaselineService baselines) {
+        this(jdbc, access, clock, domain, consoleOrigin, gatewayKey, recovery, baselines,
+                new ClusterInstanceIdentity());
+    }
+
+    public WorkspaceService(JdbcTemplate jdbc, ProjectAccess access, Clock clock,
+                            String domain, String consoleOrigin, String gatewayKey,
+                            boolean recovery, SourceBaselineService baselines,
+                            ClusterInstanceIdentity identity) {
         this.jdbc = jdbc;
         this.access = access;
         this.clock = clock;
@@ -94,6 +113,7 @@ public class WorkspaceService {
         this.gatewayKey = gatewayKey.getBytes(StandardCharsets.UTF_8);
         this.recovery = recovery;
         this.baselines = baselines;
+        this.identity = identity == null ? new ClusterInstanceIdentity() : identity;
         if (!domain.isEmpty() || !consoleOrigin.isEmpty() || !gatewayKey.isEmpty()) {
             URI console = URI.create(consoleOrigin);
             if (!DOMAIN.matcher(domain).matches() || !"https".equals(console.getScheme())
@@ -103,6 +123,13 @@ public class WorkspaceService {
                     || this.gatewayKey.length < 32) {
                 throw new IllegalArgumentException("请成套配置独立工作区域名、管理台 HTTPS origin 和至少 32 字节的工作区网关密钥");
             }
+        }
+    }
+
+    @Autowired(required = false)
+    void setClusterInstanceIdentity(ClusterInstanceIdentity identity) {
+        if (identity != null) {
+            this.identity = identity;
         }
     }
 
@@ -154,12 +181,18 @@ public class WorkspaceService {
     @Transactional
     public void disable(long projectId, String id) {
         access.requireAdmin();
-        if (jdbc.update("UPDATE workspaces SET active=FALSE, desired_state='sleeping',runtime_generation=runtime_generation+1 "
-                + "WHERE project_id=? AND id=? AND active=TRUE", projectId, id) == 0
-                && jdbc.queryForList("SELECT id FROM workspaces WHERE id=? AND project_id=?", String.class, id, projectId).isEmpty()) {
-            throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+        int changed = jdbc.update("UPDATE workspaces SET active=FALSE, desired_state='sleeping',"
+                + "runtime_generation=runtime_generation+1,revocation_epoch=revocation_epoch+1 "
+                + "WHERE project_id=? AND id=? AND active=TRUE", projectId, id);
+        if (changed == 0) {
+            if (jdbc.queryForList("SELECT id FROM workspaces WHERE id=? AND project_id=?", String.class, id, projectId).isEmpty()) {
+                throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+            }
+            jdbc.update("UPDATE workspaces SET revocation_epoch=revocation_epoch+1 WHERE id=? AND project_id=?",
+                    id, projectId);
         }
         jdbc.update("DELETE FROM workspace_credentials WHERE workspace_id=?", id);
+        jdbc.update("DELETE FROM workspace_routes WHERE workspace_id=?", id);
     }
 
     @Transactional
@@ -189,11 +222,14 @@ public class WorkspaceService {
         // 原子消费，两个并发请求只有一个能写入会话。
         if (jdbc.update("DELETE FROM workspace_credentials WHERE token_hash=? AND kind='ticket' AND expires_at>?",
                 digest(ticket), clock.instant().getEpochSecond()) != 1) throw new BusinessException(ErrorCode.UNAUTHORIZED);
-        return mint(workspace.id, "session", clock.instant().getEpochSecond() + SESSION_TTL_SECONDS);
+        String session = mint(workspace.id, "session", clock.instant().getEpochSecond() + SESSION_TTL_SECONDS);
+        bindRoute(workspace);
+        return session;
     }
 
+    @Transactional
     public void authorize(String host, String session) {
-        credential(host, session, "session");
+        bindRoute(credential(host, session, "session"));
     }
 
     // 在成员/节点撤权事务内串行清除旧凭据，即使管理员立即重新授权，旧连接也无法续用。
@@ -212,6 +248,8 @@ public class WorkspaceService {
     private void clearCredentials(List<String> ids) {
         for (String id : ids) {
             jdbc.update("DELETE FROM workspace_credentials WHERE workspace_id=?", id);
+            jdbc.update("DELETE FROM workspace_routes WHERE workspace_id=?", id);
+            jdbc.update("UPDATE workspaces SET revocation_epoch=revocation_epoch+1 WHERE id=?", id);
             jdbc.update("UPDATE workspaces SET desired_state='sleeping', runtime_generation=runtime_generation+1 "
                     + "WHERE id=? AND managed=TRUE AND desired_state<>'sleeping'",id);
         }
@@ -248,9 +286,111 @@ public class WorkspaceService {
         if (!desired.equals(row.desired) || retry) {
             jdbc.update("UPDATE workspaces SET desired_state=?,runtime_generation=runtime_generation+1 WHERE id=?",desired,id);
         }
-        if ("sleeping".equals(desired)) jdbc.update("DELETE FROM workspace_credentials WHERE workspace_id=?",id);
+        if ("sleeping".equals(desired)) {
+            jdbc.update("DELETE FROM workspace_credentials WHERE workspace_id=?",id);
+            jdbc.update("DELETE FROM workspace_routes WHERE workspace_id=?",id);
+            jdbc.update("UPDATE workspaces SET revocation_epoch=revocation_epoch+1 WHERE id=?",id);
+        }
         return jdbc.queryForObject("SELECT "+FIELDS+" FROM workspaces w WHERE w.id=?",ROW,id);
     }
+
+    /**
+     * 把当前工作区的路由认领到本实例并刷新心跳；另一端实例的有效鉴权会平滑接管路由。
+     */
+    private void bindRoute(Workspace row) {
+        Long current = jdbc.queryForObject("SELECT revocation_epoch FROM workspaces WHERE id=?", Long.class, row.id);
+        long epoch = current == null ? 0L : current;
+        LocalDateTime now = now();
+        jdbc.update("""
+                INSERT INTO workspace_routes(workspace_id,hostname,project_id,server_id,instance_id,
+                    revocation_epoch,routed_at,heartbeat_at)
+                VALUES (?,?,?,?,?,?,?,?)
+                ON DUPLICATE KEY UPDATE hostname=?, project_id=?, server_id=?, instance_id=?,
+                    revocation_epoch=?, heartbeat_at=?
+                """, row.id, row.hostname, row.projectId, row.serverId, identity.id(), epoch, now, now,
+                row.hostname, row.projectId, row.serverId, identity.id(), epoch, now);
+    }
+
+    /**
+     * 边缘网关按工作区域名查询路由归属；只返回非敏感视图。
+     */
+    public Route resolveRoute(String host) {
+        LocalDateTime cutoff = now().minusSeconds(LIVE_SECONDS);
+        var rows = jdbc.query("SELECT " + FIELDS + ", w.revocation_epoch AS workspace_epoch,"
+                        + " r.instance_id AS route_instance_id, r.revocation_epoch AS route_revocation_epoch,"
+                        + " r.routed_at AS route_routed_at, r.heartbeat_at AS route_heartbeat_at,"
+                        + " i.stopped_at AS route_stopped_at, i.heartbeat_at AS route_instance_heartbeat_at"
+                        + " FROM workspaces w LEFT JOIN workspace_routes r ON r.workspace_id=w.id"
+                        + " LEFT JOIN cluster_instances i ON i.instance_id=r.instance_id"
+                        + " WHERE w.hostname=?", (rs, n) -> {
+            Workspace workspace = ROW.mapRow(rs, n);
+            long epoch = rs.getLong("workspace_epoch");
+            String routeInstance = rs.getString("route_instance_id");
+            long routeEpoch = rs.getLong("route_revocation_epoch");
+            LocalDateTime routedAt = rs.getObject("route_routed_at", LocalDateTime.class);
+            LocalDateTime routeHeartbeat = rs.getObject("route_heartbeat_at", LocalDateTime.class);
+            LocalDateTime stoppedAt = rs.getObject("route_stopped_at", LocalDateTime.class);
+            LocalDateTime instanceHeartbeat = rs.getObject("route_instance_heartbeat_at", LocalDateTime.class);
+            return new RouteCandidate(workspace, epoch, routeInstance, routeEpoch, routedAt,
+                    routeHeartbeat, stoppedAt, instanceHeartbeat);
+        }, host);
+        if (rows.isEmpty() || !rows.getFirst().workspace.active()) {
+            throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+        }
+        RouteCandidate row = rows.getFirst();
+        Workspace workspace = row.workspace();
+        if (!access.canRun(workspace.ownerId, workspace.projectId, workspace.serverId)) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
+        boolean hasRoute = row.routeInstance() != null;
+        boolean staleEpoch = hasRoute && row.routeEpoch() < row.epoch();
+        String instanceId = null;
+        boolean ownerLive = false;
+        if (hasRoute && !staleEpoch) {
+            instanceId = row.routeInstance();
+            ownerLive = row.stoppedAt() == null && row.instanceHeartbeat() != null
+                    && !row.instanceHeartbeat().isBefore(cutoff);
+        }
+        return new Route(workspace.id, workspace.projectId, workspace.serverId, workspace.hostname,
+                instanceId, ownerLive, row.epoch(),
+                hasRoute ? time(row.routedAt()) : null,
+                hasRoute ? time(row.routeHeartbeat()) : null);
+    }
+
+    /** 平台管理员只读查看当前登记的工作区路由归属与存活状态。 */
+    public List<Route> listRoutes() {
+        access.requireAdmin();
+        LocalDateTime cutoff = now().minusSeconds(LIVE_SECONDS);
+        return jdbc.query("""
+                SELECT r.workspace_id, r.hostname, r.project_id, r.server_id, r.instance_id,
+                       r.revocation_epoch, r.routed_at, r.heartbeat_at,
+                       i.stopped_at, i.heartbeat_at AS instance_heartbeat_at
+                FROM workspace_routes r
+                LEFT JOIN cluster_instances i ON i.instance_id=r.instance_id
+                ORDER BY r.heartbeat_at DESC, r.workspace_id ASC
+                LIMIT 100
+                """, (rs, n) -> {
+            LocalDateTime stopped = rs.getObject("stopped_at", LocalDateTime.class);
+            LocalDateTime heartbeat = rs.getObject("instance_heartbeat_at", LocalDateTime.class);
+            boolean live = stopped == null && heartbeat != null && !heartbeat.isBefore(cutoff);
+            return new Route(rs.getString("workspace_id"), rs.getLong("project_id"), rs.getLong("server_id"),
+                    rs.getString("hostname"), rs.getString("instance_id"), live,
+                    rs.getLong("revocation_epoch"), time(rs.getObject("routed_at", LocalDateTime.class)),
+                    time(rs.getObject("heartbeat_at", LocalDateTime.class)));
+        });
+    }
+
+    private LocalDateTime now() {
+        return LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
+    }
+
+    private static String time(LocalDateTime value) {
+        return value == null ? null : ROUTE_TIME.format(value.atOffset(ZoneOffset.UTC));
+    }
+
+    private record RouteCandidate(Workspace workspace, long epoch, String routeInstance, long routeEpoch,
+                                  LocalDateTime routedAt, LocalDateTime routeHeartbeat,
+                                  LocalDateTime stoppedAt, LocalDateTime instanceHeartbeat) {}
 
     @Transactional
     public Runtime runtime(long server,String id) {

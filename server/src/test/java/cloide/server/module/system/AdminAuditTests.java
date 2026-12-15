@@ -90,7 +90,10 @@ class AdminAuditTests {
                 new ClassPathResource("db/migration/V98__github_app_credential_checks.sql"),
                 new ClassPathResource("db/migration/V102__database_credential_rotations.sql"),
                 new ClassPathResource("db/migration/V106__agent_token_audit_events.sql"),
+                new ClassPathResource("db/migration/V41__browser_workspaces.sql"),
+                new ClassPathResource("db/migration/V107__cluster_instances.sql"),
                 new ClassPathResource("db/migration/V108__cluster_instance_evictions.sql"),
+                new ClassPathResource("db/migration/V114__workspace_cluster_routing.sql"),
                 new ClassPathResource("db/migration/V110__credential_key_reencryptions.sql"))
                 .execute(db);
         service = new AdminAuditService(jdbc, new ProjectAccess(jdbc), CLOCK);
@@ -152,7 +155,7 @@ class AdminAuditTests {
                         .value("env=prod service=api delivery=http migration=none"))
                 .andExpect(jsonPath("$.data.items[3].eventId").value(CLUSTER_EVENT))
                 .andExpect(jsonPath("$.data.items[3].summary")
-                        .value("removedOwners=2 removedLeases=3"))
+                        .value("removedOwners=2 removedLeases=3 removedWorkspaceRoutes=4"))
                 .andExpect(jsonPath("$.data.items[3].targetId").value(CLUSTER_INSTANCE))
                 .andExpect(jsonPath("$.data.items[4].eventId").value(CREDENTIAL_REENC))
                 .andExpect(jsonPath("$.data.items[4].targetType").value("credential_key_ring"))
@@ -541,7 +544,7 @@ class AdminAuditTests {
         insertDatabase(DB_ROTATION, 7L, true, "2026-12-15T10:00:03");
         insertCredential(CREDENTIAL_REENC, 7L, "v2", 2, 1, 3, 4, 5,
                 "2026-12-15T10:00:04");
-        insertCluster(CLUSTER_EVENT, CLUSTER_INSTANCE, 7L, 2, 3,
+        insertCluster(CLUSTER_EVENT, CLUSTER_INSTANCE, 7L, 2, 3, 4,
                 "2026-12-15T10:00:05");
         insertRelease(RELEASE_ID, 100L, "prod", "api", 200L, "art-1", "none",
                 "http", 7L, "2026-12-15T10:00:06");
@@ -561,7 +564,7 @@ class AdminAuditTests {
                 tie.toString());
         insertAgentToken("11111111-1111-1111-1111-111111111222", 200L, "rotate", 7L,
                 tie.toString());
-        insertCluster("44444444-4444-4444-4444-444444440001", "ins-tie", 7L, 1, 1,
+        insertCluster("44444444-4444-4444-4444-444444440001", "ins-tie", 7L, 1, 1, 1,
                 tie.toString());
         insertCredential("55555555-5555-5555-5555-555555550001", 7L, "v2", 1, 1, 1, 1, 1,
                 tie.toString());
@@ -591,7 +594,7 @@ class AdminAuditTests {
                 "art-newline", "none", "http", 7L, "2026-12-15T10:00:13");
         insertRelease(UUID.randomUUID().toString(), 100L, "test", "api", 200L, "@evil",
                 "none", "http", 7L, "2026-12-15T10:00:14");
-        insertCluster(UUID.randomUUID().toString(), "-1", 7L, 0, 0,
+        insertCluster(UUID.randomUUID().toString(), "-1", 7L, 0, 0, 0,
                 "2026-12-15T10:00:15");
     }
 
@@ -662,14 +665,14 @@ class AdminAuditTests {
     }
 
     private void insertCluster(String eventId, String instanceId, long actorId,
-            long removedOwners, long removedLeases, String at) {
+            long removedOwners, long removedLeases, long removedWorkspaceRoutes, String at) {
         jdbc.update("""
                 INSERT INTO cluster_instance_evictions
                   (event_id, instance_id, actor_id, request_id, removed_owners, removed_leases,
-                   created_at)
-                VALUES (?,?,?,?,?,?,?)
+                   removed_workspace_routes, created_at)
+                VALUES (?,?,?,?,?,?,?,?)
                 """, eventId, instanceId, actorId, UUID.randomUUID().toString(), removedOwners,
-                removedLeases, LocalDateTime.parse(at));
+                removedLeases, removedWorkspaceRoutes, LocalDateTime.parse(at));
     }
 
     private void insertRelease(String id, long projectId, String environment, String service,

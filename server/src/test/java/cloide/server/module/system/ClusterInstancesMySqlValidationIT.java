@@ -118,7 +118,7 @@ class ClusterInstancesMySqlValidationIT {
         assertEquals(1, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '108' AND success = 1",
                 Integer.class));
-        assertEquals(8, jdbc.queryForObject("""
+        assertEquals(9, jdbc.queryForObject("""
                 SELECT COUNT(*) FROM information_schema.columns
                 WHERE table_schema = DATABASE() AND table_name = 'cluster_instance_evictions'
                 """, Integer.class));
@@ -127,6 +127,7 @@ class ClusterInstancesMySqlValidationIT {
         assertEquals("bigint", columnType("cluster_instance_evictions", "actor_id"));
         assertEquals("char(36)", columnType("cluster_instance_evictions", "request_id"));
         assertEquals("int unsigned", columnType("cluster_instance_evictions", "removed_owners"));
+        assertEquals("int unsigned", columnType("cluster_instance_evictions", "removed_workspace_routes"));
         assertEquals("datetime(6)", columnType("cluster_instance_evictions", "created_at"));
         assertEquals(2, indexCount("cluster_instance_evictions", "uk_cluster_instance_evictions_request", true));
         assertEquals(2, indexCount("cluster_instance_evictions", "idx_cluster_instance_evictions_instance", false));

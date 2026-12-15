@@ -312,7 +312,7 @@
           "recovery"
         ],
         "summary": "Read the database ledger before leaving recovery mode",
-        "description": "Platform administrators read unfinished runs, releases, source syncs, middleware operations, merge runs, coding tasks, connection checks, application auth checks, active node drains, recorded node connection ownership rows, recorded node dispatch leases, revoked agent token server ids, the latest healthy release recorded for each target and delivery link, workspaces that would resume or still hold an unexpired credential, and a database footprint: the latest successful schema version, row counts, project-environment assignments, and whether each live server is revoked, claimed, or unclaimed. http and consumer each keep their own newest healthy release. An unfinished release names its environment, service, and delivery link, so an open consumer is not labeled as the open site release. Connection checks include queued, accepted, and uncertain rows with only the dependency id, not hostnames. Application auth checks include queued, accepted, and uncertain rows with only the dependency id and executing middleware server id, not instance paths, credential values, or authentication details. Node drains list server id, requester, and UTC request time. Connection owners are database rows from node_connection_owners (server id, central instance id, UTC claim time) and are not live socket status; dispatch leases are database rows from node_dispatch_leases (server id, holder, UTC expiry, and whether expired at read time) and do not resume dispatch. Row counts are table rows, not backup bytes. schemaInstalledAt is the Flyway installed_on clock, not downtime or the recovery point. The response does not include logs, prompts, evidence bodies, token secrets, credential hashes, or hostnames. Redis sessions, live node connections beyond recorded ownership rows, and changes that happened on the source after the backup are absent. Reading this ledger does not resume dispatch.",
+        "description": "Platform administrators read unfinished runs, releases, source syncs, middleware operations, merge runs, coding tasks, connection checks, application auth checks, active node drains, recorded node connection ownership rows, recorded node dispatch leases, revoked agent token server ids, the latest healthy release recorded for each target and delivery link, workspaces that would resume or still hold an unexpired credential, recorded workspace route ownership rows, and a database footprint: the latest successful schema version, row counts, project-environment assignments, and whether each live server is revoked, claimed, or unclaimed. http and consumer each keep their own newest healthy release. An unfinished release names its environment, service, and delivery link, so an open consumer is not labeled as the open site release. Connection checks include queued, accepted, and uncertain rows with only the dependency id, not hostnames. Application auth checks include queued, accepted, and uncertain rows with only the dependency id and executing middleware server id, not instance paths, credential values, or authentication details. Node drains list server id, requester, and UTC request time. Connection owners are database rows from node_connection_owners (server id, central instance id, UTC claim time) and are not live socket status; dispatch leases are database rows from node_dispatch_leases (server id, holder, UTC expiry, and whether expired at read time) and do not resume dispatch. Workspace routes are database rows from workspace_routes (workspace id, project id, server id, central instance id, revocation epoch, UTC heartbeat time), capped at 32 rows with total and truncated; hostnames, ticket/session values and credential hashes are not returned. Row counts are table rows, not backup bytes. schemaInstalledAt is the Flyway installed_on clock, not downtime or the recovery point. The response does not include logs, prompts, evidence bodies, token secrets, credential hashes, or hostnames. Redis sessions, live node connections beyond recorded ownership rows, and changes that happened on the source after the backup are absent. Reading this ledger does not resume dispatch.",
         "operationId": "getRecoveryLedger",
         "security": [
           {
@@ -427,7 +427,7 @@
       "get": {
         "tags": ["system"],
         "summary": "列出已登记的中控实例、心跳与归属/租约计数",
-        "description": "平台管理员查看最近 100 个已登记中控实例（含当前实例）。每行只返回实例 UUID、启动/心跳/停止 UTC 时间、是否在 45 秒新鲜窗口内且未停止，以及该实例 ID 当前匹配的 node_connection_owners 行数与未过期的 node_dispatch_leases 行数；不返回节点 Token、会话 ID 或主机名。心跳来自各实例周期更新，实例异常退出时 stoppedAt 为空且 live=false。",
+        "description": "平台管理员查看最近 100 个已登记中控实例（含当前实例）。每行只返回实例 UUID、启动/心跳/停止 UTC 时间、是否在 45 秒新鲜窗口内且未停止，以及该实例 ID 当前匹配的 node_connection_owners 行数、未过期的 node_dispatch_leases 行数与 workspace_routes 行数；不返回节点 Token、会话 ID 或主机名。心跳来自各实例周期更新，实例异常退出时 stoppedAt 为空且 live=false。",
         "operationId": "listClusterInstances",
         "security": [{ "bearerAuth": [] }],
         "responses": {
@@ -467,7 +467,7 @@
       "post": {
         "tags": ["system"],
         "summary": "清理失效中控实例遗留的连接归属与派发租约",
-        "description": "平台管理员清理已停止或心跳超出 45 秒新鲜窗口的非当前中控实例：删除该实例的 node_connection_owners 与 node_dispatch_leases 行，把 cluster_instances.stopped_at 补记为清理时间，并在 cluster_instance_evictions 写入含删除行数的审计。当前实例、仍存活实例、未知实例和无效请求分别拒绝；同一管理员与 requestId 重放返回原记录，不同实例复用请求号返回冲突。",
+        "description": "平台管理员清理已停止或心跳超出 45 秒新鲜窗口的非当前中控实例：删除该实例的 node_connection_owners、node_dispatch_leases 与 workspace_routes 行，把 cluster_instances.stopped_at 补记为清理时间，并在 cluster_instance_evictions 写入含各类删除行数（含 removed_workspace_routes）的审计。当前实例、仍存活实例、未知实例和无效请求分别拒绝；同一管理员与 requestId 重放返回原记录，不同实例复用请求号返回冲突。",
         "operationId": "evictClusterInstance",
         "security": [{ "bearerAuth": [] }],
         "requestBody": {
@@ -511,7 +511,7 @@
       "get": {
         "tags": ["system"],
         "summary": "列出最近的失效中控实例清理记录",
-        "description": "平台管理员按时间倒序查看最近 50 条清理记录，只含事件 UUID、实例 UUID、操作者、删除的连接归属/派发租约行数和 UTC 时间；不返回 Token 或会话。",
+        "description": "平台管理员按时间倒序查看最近 50 条清理记录，只含事件 UUID、实例 UUID、操作者、删除的连接归属/派发租约/工作区路由行数和 UTC 时间；不返回 Token、会话或工作区域名。",
         "operationId": "listClusterInstanceEvictions",
         "security": [{ "bearerAuth": [] }],
         "responses": {
@@ -528,6 +528,38 @@
                     "data": {
                       "type": "array",
                       "items": { "$ref": "#/components/schemas/ClusterInstanceEviction" }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      }
+    },
+    "/api/admin/cluster/workspace-routes": {
+      "get": {
+        "tags": ["system"],
+        "summary": "平台管理员只读查看当前登记的工作区路由归属与存活状态",
+        "description": "按路由心跳倒序、工作区 UUID 正序返回最多 100 条 workspace_routes 的非敏感视图，并给出对应 cluster_instances 未停止且心跳在 45 秒窗口内的 ownerLive 判定。不返回工作区域名、票据、会话、Token 或其摘要。",
+        "operationId": "listClusterWorkspaceRoutes",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "工作区路由列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/ClusterWorkspaceRoute" }
                     }
                   }
                 }
@@ -1127,7 +1159,7 @@
       },
       "ClusterInstance": {
         "type": "object",
-        "required": ["instanceId", "startedAt", "heartbeatAt", "stoppedAt", "live", "ownedNodes", "activeLeases"],
+        "required": ["instanceId", "startedAt", "heartbeatAt", "stoppedAt", "live", "ownedNodes", "activeLeases", "workspaceRoutes"],
         "properties": {
           "instanceId": { "type": "string", "format": "uuid", "description": "中控实例 UUID；与连接归属和派发租约持有者一致" },
           "startedAt": { "type": "string", "description": "UTC 启动登记时间，带 Z" },
@@ -1135,19 +1167,46 @@
           "stoppedAt": { "type": "string", "nullable": true, "description": "UTC 正常停止时间，带 Z；异常退出为空" },
           "live": { "type": "boolean", "description": "未停止且心跳在 45 秒新鲜窗口内" },
           "ownedNodes": { "type": "integer", "format": "int64", "description": "该实例当前匹配的连接归属行数" },
-          "activeLeases": { "type": "integer", "format": "int64", "description": "该实例持有且未到期的派发租约行数" }
+          "activeLeases": { "type": "integer", "format": "int64", "description": "该实例持有且未到期的派发租约行数" },
+          "workspaceRoutes": { "type": "integer", "format": "int64", "description": "该实例当前持有的工作区路由行数" }
         }
       },
       "ClusterInstanceEviction": {
         "type": "object",
-        "required": ["eventId", "instanceId", "actorId", "removedOwners", "removedLeases", "createdAt"],
+        "required": ["eventId", "instanceId", "actorId", "removedOwners", "removedLeases", "removedWorkspaceRoutes", "createdAt"],
         "properties": {
           "eventId": { "type": "string", "format": "uuid" },
           "instanceId": { "type": "string", "format": "uuid" },
           "actorId": { "type": "integer", "format": "int64" },
           "removedOwners": { "type": "integer", "format": "int64" },
           "removedLeases": { "type": "integer", "format": "int64" },
+          "removedWorkspaceRoutes": { "type": "integer", "format": "int64", "description": "删除的失效工作区路由行数" },
           "createdAt": { "type": "string", "description": "UTC 清理时间，带 Z" }
+        }
+      },
+      "ClusterWorkspaceRoute": {
+        "type": "object",
+        "required": [
+          "workspaceId",
+          "projectId",
+          "serverId",
+          "hostname",
+          "instanceId",
+          "ownerLive",
+          "revocationEpoch",
+          "routedAt",
+          "heartbeatAt"
+        ],
+        "properties": {
+          "workspaceId": { "type": "string", "format": "uuid" },
+          "projectId": { "type": "integer", "format": "int64" },
+          "serverId": { "type": "integer", "format": "int64" },
+          "hostname": { "type": "string" },
+          "instanceId": { "type": "string", "format": "uuid" },
+          "ownerLive": { "type": "boolean", "description": "对应实例未停止且心跳在 45 秒窗口内" },
+          "revocationEpoch": { "type": "integer", "format": "int64" },
+          "routedAt": { "type": "string", "description": "UTC 首次认领路由时间，带 Z" },
+          "heartbeatAt": { "type": "string", "description": "UTC 最近一次鉴权或路由续期时间，带 Z" }
         }
       },
       "RecoveryLedgerResponse": {
@@ -1178,6 +1237,7 @@
           "dispatchLeases",
           "deployments",
           "workspaceHolds",
+          "workspaceRoutes",
           "footprint"
         ],
         "properties": {
@@ -1203,6 +1263,7 @@
           "dispatchLeases": { "$ref": "#/components/schemas/DispatchLeases" },
           "deployments": { "$ref": "#/components/schemas/RecordedDeployments" },
           "workspaceHolds": { "$ref": "#/components/schemas/WorkspaceHolds" },
+          "workspaceRoutes": { "$ref": "#/components/schemas/WorkspaceRoutes" },
           "footprint": { "$ref": "#/components/schemas/RecoveryFootprint" }
         }
       },
@@ -1337,6 +1398,30 @@
             "format": "int64",
             "description": "Count of unexpired credentials. Hashes and hostnames are not returned."
           }
+        }
+      },
+      "WorkspaceRoutes": {
+        "type": "object",
+        "required": ["total", "truncated", "items"],
+        "properties": {
+          "total": { "type": "integer", "format": "int64" },
+          "truncated": { "type": "boolean" },
+          "items": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/WorkspaceRouteRecord" }
+          }
+        }
+      },
+      "WorkspaceRouteRecord": {
+        "type": "object",
+        "required": ["workspaceId", "projectId", "serverId", "instanceId", "revocationEpoch", "heartbeatAt"],
+        "properties": {
+          "workspaceId": { "type": "string", "format": "uuid" },
+          "projectId": { "type": "integer", "format": "int64" },
+          "serverId": { "type": "integer", "format": "int64" },
+          "instanceId": { "type": "string", "format": "uuid" },
+          "revocationEpoch": { "type": "integer", "format": "int64" },
+          "heartbeatAt": { "type": "string", "description": "UTC 最近一次鉴权或路由续期时间，带 Z" }
         }
       },
       "NodeDrains": {

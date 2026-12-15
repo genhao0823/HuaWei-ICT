@@ -24,10 +24,20 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class ClusterInstanceRegistry {
     public record Instance(String instanceId, String startedAt, String heartbeatAt, String stoppedAt,
-            boolean live, long ownedNodes, long activeLeases) {}
+            boolean live, long ownedNodes, long activeLeases, long workspaceRoutes) {
+        public Instance(String instanceId, String startedAt, String heartbeatAt, String stoppedAt,
+                boolean live, long ownedNodes, long activeLeases) {
+            this(instanceId, startedAt, heartbeatAt, stoppedAt, live, ownedNodes, activeLeases, 0);
+        }
+    }
 
     public record Eviction(String eventId, String instanceId, long actorId, long removedOwners,
-            long removedLeases, String createdAt) {}
+            long removedLeases, long removedWorkspaceRoutes, String createdAt) {
+        public Eviction(String eventId, String instanceId, long actorId, long removedOwners,
+                long removedLeases, String createdAt) {
+            this(eventId, instanceId, actorId, removedOwners, removedLeases, 0, createdAt);
+        }
+    }
 
     private static final Logger LOG = LoggerFactory.getLogger(ClusterInstanceRegistry.class);
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXXX");
@@ -96,7 +106,8 @@ public class ClusterInstanceRegistry {
                 SELECT i.instance_id, i.started_at, i.heartbeat_at, i.stopped_at,
                        (SELECT COUNT(*) FROM node_connection_owners c WHERE c.instance_id = i.instance_id) AS owned_nodes,
                        (SELECT COUNT(*) FROM node_dispatch_leases l
-                         WHERE l.holder = i.instance_id AND l.leased_until > ?) AS active_leases
+                         WHERE l.holder = i.instance_id AND l.leased_until > ?) AS active_leases,
+                       (SELECT COUNT(*) FROM workspace_routes r WHERE r.instance_id = i.instance_id) AS workspace_routes
                 FROM cluster_instances i
                 ORDER BY i.heartbeat_at DESC, i.instance_id
                 LIMIT 100
@@ -106,7 +117,7 @@ public class ClusterInstanceRegistry {
             LocalDateTime stopped = rs.getObject("stopped_at", LocalDateTime.class);
             return new Instance(rs.getString("instance_id"), time(started), time(heartbeat), time(stopped),
                     stopped == null && heartbeat != null && !heartbeat.isBefore(cutoff),
-                    rs.getLong("owned_nodes"), rs.getLong("active_leases"));
+                    rs.getLong("owned_nodes"), rs.getLong("active_leases"), rs.getLong("workspace_routes"));
         }, now);
     }
 
@@ -149,38 +160,43 @@ public class ClusterInstanceRegistry {
         }
         int removedOwners = jdbc.update("DELETE FROM node_connection_owners WHERE instance_id=?", id);
         int removedLeases = jdbc.update("DELETE FROM node_dispatch_leases WHERE holder=?", id);
+        int removedWorkspaceRoutes = jdbc.update("DELETE FROM workspace_routes WHERE instance_id=?", id);
         jdbc.update("UPDATE cluster_instances SET stopped_at=COALESCE(stopped_at,?) WHERE instance_id=?", now, id);
         String eventId = UUID.randomUUID().toString();
         try {
             jdbc.update("""
                     INSERT INTO cluster_instance_evictions
-                      (event_id,instance_id,actor_id,request_id,removed_owners,removed_leases,created_at)
-                    VALUES (?,?,?,?,?,?,?)
-                    """, eventId, id, actor, requestId.toString(), removedOwners, removedLeases, now);
+                      (event_id,instance_id,actor_id,request_id,removed_owners,removed_leases,
+                       removed_workspace_routes,created_at)
+                    VALUES (?,?,?,?,?,?,?,?)
+                    """, eventId, id, actor, requestId.toString(), removedOwners, removedLeases,
+                    removedWorkspaceRoutes, now);
         } catch (DuplicateKeyException raced) {
             var again = findEviction(actor, requestId.toString());
             if (again.isPresent() && again.get().instanceId().equals(id)) return again.get();
             throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
         }
-        return new Eviction(eventId, id, actor, removedOwners, removedLeases, time(now));
+        return new Eviction(eventId, id, actor, removedOwners, removedLeases, removedWorkspaceRoutes, time(now));
     }
 
     public List<Eviction> evictions() {
         access.requireAdmin();
         return jdbc.query("""
-                SELECT event_id,instance_id,actor_id,removed_owners,removed_leases,created_at
+                SELECT event_id,instance_id,actor_id,removed_owners,removed_leases,removed_workspace_routes,created_at
                 FROM cluster_instance_evictions ORDER BY id DESC LIMIT 50
                 """, (rs, row) -> new Eviction(rs.getString("event_id"), rs.getString("instance_id"),
                 rs.getLong("actor_id"), rs.getLong("removed_owners"), rs.getLong("removed_leases"),
+                rs.getLong("removed_workspace_routes"),
                 time(rs.getObject("created_at", LocalDateTime.class))));
     }
 
     private java.util.Optional<Eviction> findEviction(long actor, String requestId) {
         return jdbc.query("""
-                SELECT event_id,instance_id,actor_id,removed_owners,removed_leases,created_at
+                SELECT event_id,instance_id,actor_id,removed_owners,removed_leases,removed_workspace_routes,created_at
                 FROM cluster_instance_evictions WHERE actor_id=? AND request_id=?
                 """, (rs, row) -> new Eviction(rs.getString("event_id"), rs.getString("instance_id"),
                 rs.getLong("actor_id"), rs.getLong("removed_owners"), rs.getLong("removed_leases"),
+                rs.getLong("removed_workspace_routes"),
                 time(rs.getObject("created_at", LocalDateTime.class))), actor, requestId).stream().findFirst();
     }
 

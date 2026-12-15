@@ -65,7 +65,10 @@ class WorkspaceGatewayTests {
                     new ClassPathResource("db/migration/V44__project_github_repositories.sql"),
                     new ClassPathResource("db/migration/V51__repository_source_identity.sql"),
                     new ClassPathResource("db/migration/V53__source_syncs.sql"),
-                    new ClassPathResource("db/migration/V56__workspace_snapshot_baselines.sql")).execute(db);
+                    new ClassPathResource("db/migration/V56__workspace_snapshot_baselines.sql"),
+                    new ClassPathResource("db/migration/V107__cluster_instances.sql"),
+                    new ClassPathResource("db/migration/V108__cluster_instance_evictions.sql"),
+                    new ClassPathResource("db/migration/V114__workspace_cluster_routing.sql")).execute(db);
             return db;
         }
         @Bean JdbcTemplate jdbcTemplate(DataSource db) { return new JdbcTemplate(db); }
