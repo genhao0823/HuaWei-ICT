@@ -70,6 +70,7 @@ class OperationsTests {
                     "V50__artifact_build_origin.sql","V68__artifact_source_architecture.sql","V69__release_holds.sql",
                     "V70__release_migration_phase.sql","V71__service_config_versions.sql","V84__release_delivery.sql",
                     "V43__project_coding_tasks.sql","V94__coding_approval_expiry.sql","V49__project_alert_maintenance.sql","V55__coding_snapshot_baselines.sql",
+                    "V111__coding_task_parent.sql",
                     "V57__middleware_operations.sql","V66__middleware_operation_alert.sql",
                     "V78__project_service_dependencies.sql","V79__project_connection_checks.sql",
                     "V97__connection_check_dns_hostname.sql",

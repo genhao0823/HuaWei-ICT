@@ -47,7 +47,8 @@ class CodingBaselineTests {
                 new ClassPathResource("db/migration/V51__repository_source_identity.sql"),
                 new ClassPathResource("db/migration/V53__source_syncs.sql"),
                 new ClassPathResource("db/migration/V55__coding_snapshot_baselines.sql"),
-                new ClassPathResource("db/migration/V87__server_drains.sql")).execute(db);
+                new ClassPathResource("db/migration/V87__server_drains.sql"),
+                new ClassPathResource("db/migration/V111__coding_task_parent.sql")).execute(db);
         jdbc = new JdbcTemplate(db);
         tx = new TransactionTemplate(new DataSourceTransactionManager(db));
         service = new CodingService(jdbc, access, new ObjectMapper(), clock,

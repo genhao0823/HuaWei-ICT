@@ -20,8 +20,14 @@ public class CodingController {
             @Pattern(regexp="[A-Za-z0-9][A-Za-z0-9._-]{0,63}") String repository,
             @Pattern(regexp="[0-9a-f]{40}") String baseSha,
             @NotBlank @Size(max=8000) String prompt,
-            @Pattern(regexp="build|guarded|yolo") String mode, boolean plan,
-            @Pattern(regexp="[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}") String snapshotId) {}
+            @Pattern(regexp="build|guarded|yolo") String mode, Boolean plan,
+            @Pattern(regexp="[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}") String snapshotId,
+            UUID parentTaskId) {
+        public Create(UUID requestId, long serverId, String repository, String baseSha, String prompt, String mode,
+                boolean plan, String snapshotId) {
+            this(requestId, serverId, repository, baseSha, prompt, mode, Boolean.valueOf(plan), snapshotId, null);
+        }
+    }
     public record Decision(@NotNull UUID approvalId, @NotNull Boolean allow) {}
 
     @PostMapping
@@ -43,6 +49,11 @@ public class CodingController {
     public ApiResponse<List<CodingService.Event>> events(@PathVariable long projectId, @PathVariable UUID taskId,
             @RequestParam(defaultValue="0") @Min(0) int after) {
         return ApiResponse.success(service.events(projectId, taskId, after));
+    }
+
+    @GetMapping("/{taskId}/subtasks")
+    public ApiResponse<List<CodingService.Task>> subtasks(@PathVariable long projectId, @PathVariable UUID taskId) {
+        return ApiResponse.success(service.subtasks(projectId, taskId));
     }
 
     @PostMapping("/{taskId}/decision")

@@ -53,7 +53,8 @@ class CodingApprovalExpiryTests {
                 new ClassPathResource("db/migration/V43__project_coding_tasks.sql"),
                 new ClassPathResource("db/migration/V55__coding_snapshot_baselines.sql"),
                 new ClassPathResource("db/migration/V87__server_drains.sql"),
-                new ClassPathResource("db/migration/V94__coding_approval_expiry.sql")).execute(db);
+                new ClassPathResource("db/migration/V94__coding_approval_expiry.sql"),
+                new ClassPathResource("db/migration/V111__coding_task_parent.sql")).execute(db);
         jdbc = new JdbcTemplate(db);
         tx = new TransactionTemplate(new DataSourceTransactionManager(db));
         when(access.principal()).thenReturn(new AuthenticatedUser(1L, "dev", "user", "approved", null, null));

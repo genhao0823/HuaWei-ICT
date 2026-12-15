@@ -36,7 +36,7 @@
 |---|---|---|
 | `openapi-system.json` | 系统健康 / 就绪探针 / RabbitMQ consumers 与 queues / 恢复账本 / 中控实例心跳与失效实例清理 / 数据库凭据热重载 / 凭据主密钥多版本轮换与存量重加密 / 统一审计检索与合规导出（公开 + ROLE_ADMIN） | 15 路径 / 15 端点操作 |
 | `openapi-auth.json` | 首管理员初始化状态查询 / 注册（待初始化时须一次性初始化令牌）/ 登录 / 当前用户 / 登出 | 5 路径 / 5 端点操作 |
-| [openapi-coding.json](openapi-coding.json) | 项目编码任务、逐次审批、按游标查询与节点出站收发 | 7 路径 / 8 端点操作 |
+| [openapi-coding.json](openapi-coding.json) | 项目编码任务（含父子任务与直属子任务查询）、逐次审批、按游标查询与节点出站收发 | 8 路径 / 9 端点操作 |
 | [openapi-gateway.json](openapi-gateway.json) | 项目编码模型网关策略、API Key 轮换审计、任务用量与 OpenAI 兼容代理出口 | 5 路径 / 6 端点操作 |
 | [openapi-oidc.json](openapi-oidc.json) | 可选企业登录、PKCE 回调、受管本地账号映射及目录组到项目角色映射 | 5 路径 / 8 端点操作 |
 | `openapi-admin.json` | 管理员用户分页/搜索与单个、批量审核（ROLE_ADMIN） | 5 |
@@ -47,7 +47,7 @@
 | [openapi-middleware.json](openapi-middleware.json) | 项目中间件实例登记与备份/恢复作业（backup_created / restored_verified） | 3 路径 / 5 端点操作 |
 | [openapi-acceptance.json](openapi-acceptance.json) | 需求级企业签收：以合并运行为锚点汇总入口来源、PR、审批、测试、制品与发布证据，签收时冻结 | 3 路径 / 4 端点操作 |
 
-2026-11-12 的 17 份契约合计 102 条不同路径、122 个端点操作。2026-12-01 增加 `openapi-middleware.json`（3 路径 / 5 端点操作）、`openapi-acceptance.json`（3 路径 / 4 端点操作）与 `openapi-gateway.json`（3 路径 / 4 端点操作）。运行 `node scripts/check-openapi.mjs` 检查 JSON、引用和当前 Java Controller 的双向映射。未来客户端可用这些独立于框架的契约生成项目、节点、作业、日志和发布类型；前端框架由项目负责人选定。上表中原管理与监控接口沿用早期版本，新增工程接口按页首链接进入。真实浏览器、跨机节点执行、恢复与发布结果见[实施与验证记录](../logs/20261112-企业平台实施与验证.md)。
+2026-11-12 的 17 份契约合计 102 条不同路径、122 个端点操作。2026-12-01 增加 `openapi-middleware.json`（3 路径 / 5 端点操作）、`openapi-acceptance.json`（3 路径 / 4 端点操作）与 `openapi-gateway.json`（3 路径 / 4 端点操作）。2026-12-16 `openapi-coding.json` 升 1.2.0：`Create` 增加可选 `parentTaskId` 并说明缺省继承与禁止放宽（403），`Task` 增加可空 `parentTaskId`，新增 `GET /api/projects/{projectId}/coding-tasks/{taskId}/subtasks`（`listCodingSubtasks`），文件计数为 8 路径 / 9 端点操作；规则见[编码子任务权限收窄与继承](../plans/20261216-编码子任务权限收窄与继承.md)。运行 `node scripts/check-openapi.mjs` 检查 JSON、引用和当前 Java Controller 的双向映射。未来客户端可用这些独立于框架的契约生成项目、节点、作业、日志和发布类型；前端框架由项目负责人选定。上表中原管理与监控接口沿用早期版本，新增工程接口按页首链接进入。真实浏览器、跨机节点执行、恢复与发布结果见[实施与验证记录](../logs/20261112-企业平台实施与验证.md)。
 
 ## 端点索引
 
