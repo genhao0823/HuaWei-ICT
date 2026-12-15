@@ -8,14 +8,25 @@ import java.sql.SQLException;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 从告警详情里已经记下的健康版本和近 30 分钟发布写出草案。
@@ -33,7 +44,12 @@ public class AlertDiagnosisService {
             LocalDateTime decidedAt) {}
 
     private record Proposal(String releaseId, String service, String commitSha, String action, String summary,
-            String rationale) {}
+            String rationale, String source) {}
+
+    private static final Logger log = LoggerFactory.getLogger(AlertDiagnosisService.class);
+    private static final Pattern UUID_TEXT = Pattern.compile(
+            "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
+    private static final Pattern SHA_TEXT = Pattern.compile("\\b[0-9a-fA-F]{40}\\b");
 
     private static final String SELECT = """
             SELECT diagnosis_id,alert_id,actor_id,release_id,service,commit_sha,suggested_action,summary,rationale,
@@ -45,12 +61,18 @@ public class AlertDiagnosisService {
     private final ProjectAccess access;
     private final OperationsService operations;
     private final Clock clock;
+    private final ObjectProvider<AlertDiagnosisAdvisor> advisors;
+    private final TransactionTemplate transactions;
 
-    public AlertDiagnosisService(JdbcTemplate jdbc, ProjectAccess access, OperationsService operations, Clock clock) {
+    public AlertDiagnosisService(JdbcTemplate jdbc, ProjectAccess access, OperationsService operations, Clock clock,
+            ObjectProvider<AlertDiagnosisAdvisor> advisors, PlatformTransactionManager transactions) {
         this.jdbc = jdbc;
         this.access = access;
         this.operations = operations;
         this.clock = clock;
+        this.advisors = advisors;
+        this.transactions = new TransactionTemplate(transactions);
+        this.transactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
 
     public List<Diagnosis> list(long project, long alertId) {
@@ -62,7 +84,6 @@ public class AlertDiagnosisService {
                 (rs, row) -> publicOf(read(rs)), project, alertId);
     }
 
-    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Diagnosis draft(long project, long alertId, UUID requestId) {
         access.requireDeveloper(project);
         if (requestId == null || alertId < 1) {
@@ -76,9 +97,27 @@ public class AlertDiagnosisService {
             }
             return publicOf(existing);
         }
-        // detail 会在告警不属于本项目时拒绝。发布名单在这一刻冻结，之后的新发布不改这份草案。
+        // 模型调用放在写事务外面。发布名单先读出来，模型不能改这组编号。
         OperationsService.Detail detail = operations.detail(project, alertId);
-        Proposal proposal = propose(detail);
+        Proposal proposal = choose(actor, detail);
+        Diagnosis stored = transactions.execute(status -> insert(project, alertId, requestId, actor, proposal));
+        if (stored == null) {
+            throw new BusinessException(ErrorCode.DATABASE_ERROR);
+        }
+        return stored;
+    }
+
+    private Diagnosis insert(long project, long alertId, UUID requestId, long actor, Proposal proposal) {
+        Stored existing = find(project, actor, requestId.toString());
+        if (existing != null) {
+            if (existing.alertId != alertId) {
+                throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
+            }
+            return publicOf(existing);
+        }
+        if (!"rules".equals(proposal.source()) && !"model".equals(proposal.source())) {
+            throw new IllegalStateException("diagnosis source");
+        }
         String diagnosisId = UUID.randomUUID().toString();
         LocalDateTime created = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
         try {
@@ -86,10 +125,10 @@ public class AlertDiagnosisService {
                     INSERT INTO project_alert_diagnoses
                       (diagnosis_id,project_id,alert_id,request_id,actor_id,release_id,service,commit_sha,
                        suggested_action,summary,rationale,source,status,created_at)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,'rules','drafted',?)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 'drafted',?)
                     """, diagnosisId, project, alertId, requestId.toString(), actor, proposal.releaseId(),
                     proposal.service(), proposal.commitSha(), proposal.action(), proposal.summary(),
-                    proposal.rationale(), created);
+                    proposal.rationale(), proposal.source(), created);
         } catch (DuplicateKeyException clash) {
             Stored again = find(project, actor, requestId.toString());
             if (again != null && again.alertId == alertId) {
@@ -98,6 +137,31 @@ public class AlertDiagnosisService {
             throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
         }
         return publicOf(find(project, actor, requestId.toString()));
+    }
+
+    /** 模型的发布编号、提交和动作都必须落在已经记下的名单里，否则仍用规则草案。 */
+    private Proposal choose(long actor, OperationsService.Detail detail) {
+        Proposal rules = propose(detail);
+        AlertDiagnosisAdvisor advisor = advisors.getIfAvailable();
+        if (advisor == null) {
+            return rules;
+        }
+        try {
+            Optional<AlertDiagnosisAdvisor.Choice> choice = advisor.advise(actor, detail);
+            if (choice.isEmpty()) {
+                return rules;
+            }
+            Proposal checked = checked(detail, choice.get());
+            if (checked == null) {
+                log.info("alert diagnosis model choice was not used, alertId={}", detail.alert().id());
+                return rules;
+            }
+            return checked;
+        } catch (RuntimeException ex) {
+            log.info("alert diagnosis model choice was not used, alertId={}, reason={}",
+                    detail.alert().id(), ex.getClass().getSimpleName());
+            return rules;
+        }
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -214,14 +278,14 @@ public class AlertDiagnosisService {
         String summary = "告警 " + alert.id() + "（" + metric(alert) + "）当时正在服务的是发布 " + serving.id()
                 + "，服务 " + serving.service() + "。近 30 分钟内还有未成为该健康版本的发布 " + names(stray) + "。";
         String rationale = "建议从该健康提交建立修复任务，并补上能复现这次告警的回归测试。草案只使用已经记下的发布，没有调用模型。";
-        return bound(serving, "repair", summary, rationale);
+        return bound(serving, "repair", summary, rationale, "rules");
     }
 
     private static Proposal rollback(OperationsService.Alert alert, OperationsService.Change serving) {
         String summary = "告警 " + alert.id() + "（" + metric(alert) + "）前 30 分钟内，发布 " + serving.id()
                 + " 成为服务 " + serving.service() + " 的健康版本。窗口内没有别的未健康发布。";
         String rationale = "建议把该发布回滚到上一健康版本。草案只使用已经记下的发布，没有调用模型。";
-        return bound(serving, "rollback", summary, rationale);
+        return bound(serving, "rollback", summary, rationale, "rules");
     }
 
     private static Proposal observe(OperationsService.Alert alert, OperationsService.Change release, String rationale) {
@@ -229,17 +293,115 @@ public class AlertDiagnosisService {
                 ? "告警 " + alert.id() + "（" + metric(alert) + "）当时没有可执行的发布。"
                 : "告警 " + alert.id() + "（" + metric(alert) + "）当时的健康发布是 " + release.id()
                         + "，服务 " + release.service() + "。";
-        return bound(release, "observe", summary, rationale);
+        return bound(release, "observe", summary, rationale, "rules");
     }
 
-    private static Proposal bound(OperationsService.Change release, String action, String summary, String rationale) {
+    private static Proposal checked(OperationsService.Detail detail, AlertDiagnosisAdvisor.Choice choice) {
+        if (choice == null || !Set.of("repair", "rollback", "observe").contains(choice.action())) {
+            return null;
+        }
+        String summary = clean(choice.summary(), 500);
+        String rationale = clean(choice.rationale(), 1200);
+        if (summary == null || rationale == null || mentionsForeignId(summary + " " + rationale, detail)) {
+            return null;
+        }
+        if ("observe".equals(choice.action())) {
+            if (choice.releaseId() == null || choice.releaseId().isBlank()) {
+                return new Proposal(null, null, null, "observe", summary, rationale, "model");
+            }
+            OperationsService.Change release = findRelease(detail, choice.releaseId(), false);
+            if (release == null) {
+                return null;
+            }
+            return bound(release, "observe", summary, rationale, "model");
+        }
+        OperationsService.Change release = findRelease(detail, choice.releaseId(), true);
+        if (release == null) {
+            return null;
+        }
+        if ("rollback".equals(choice.action())
+                && (release.previousHealthyId() == null || release.previousHealthyId().isBlank())) {
+            return null;
+        }
+        return bound(release, choice.action(), summary, rationale, "model");
+    }
+
+    private static OperationsService.Change findRelease(OperationsService.Detail detail, String releaseId, boolean healthyOnly) {
+        if (releaseId == null) {
+            return null;
+        }
+        for (OperationsService.Change change : detail.healthyAtAlert()) {
+            if (change.id() != null && releaseId.equalsIgnoreCase(change.id())) {
+                return change;
+            }
+        }
+        if (healthyOnly) {
+            return null;
+        }
+        for (OperationsService.Change change : detail.nearby()) {
+            if (change.id() != null && releaseId.equalsIgnoreCase(change.id())) {
+                return change;
+            }
+        }
+        return null;
+    }
+
+    private static boolean mentionsForeignId(String text, OperationsService.Detail detail) {
+        Set<String> releases = new HashSet<>();
+        Set<String> commits = new HashSet<>();
+        for (OperationsService.Change change : detail.healthyAtAlert()) {
+            remember(releases, commits, change);
+        }
+        for (OperationsService.Change change : detail.nearby()) {
+            remember(releases, commits, change);
+        }
+        Matcher uuids = UUID_TEXT.matcher(text);
+        while (uuids.find()) {
+            if (!releases.contains(uuids.group().toLowerCase())) {
+                return true;
+            }
+        }
+        Matcher shas = SHA_TEXT.matcher(text);
+        while (shas.find()) {
+            if (!commits.contains(shas.group().toLowerCase())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void remember(Set<String> releases, Set<String> commits, OperationsService.Change change) {
+        if (change.id() != null) {
+            releases.add(change.id().toLowerCase());
+        }
+        if (change.previousHealthyId() != null) {
+            releases.add(change.previousHealthyId().toLowerCase());
+        }
+        if (change.commitSha() != null) {
+            commits.add(change.commitSha().toLowerCase());
+        }
+    }
+
+    private static String clean(String value, int max) {
+        if (value == null) {
+            return null;
+        }
+        String cleaned = value.replaceAll("\\p{Cntrl}+", " ").strip().replaceAll(" {2,}", " ");
+        if (cleaned.isBlank() || cleaned.length() > max) {
+            return null;
+        }
+        return cleaned;
+    }
+
+    private static Proposal bound(OperationsService.Change release, String action, String summary, String rationale,
+            String source) {
         if (summary.length() > 500 || rationale.isBlank() || rationale.length() > 1200) {
             throw new IllegalStateException("diagnosis text exceeds its column");
         }
         if (release == null) {
-            return new Proposal(null, null, null, action, summary, rationale);
+            return new Proposal(null, null, null, action, summary, rationale, source);
         }
-        return new Proposal(release.id(), release.service(), release.commitSha(), action, summary, rationale);
+        return new Proposal(release.id(), release.service(), release.commitSha(), action, summary, rationale, source);
     }
 
     private static String metric(OperationsService.Alert alert) {
