@@ -83,6 +83,8 @@ class RecoveryLedgerTests {
                     "V79__project_connection_checks.sql",
                     "V87__server_drains.sql",
                     "V100__recovery_connection_check_index.sql",
+                    "V104__project_connection_auth_checks.sql",
+                    "V105__recovery_auth_check_index.sql",
                     "V84__release_delivery.sql")) {
                 migrations.addScript(new ClassPathResource("db/migration/" + file));
             }
@@ -203,6 +205,22 @@ class RecoveryLedgerTests {
                         '2026-12-14 09:00:00','2026-12-14 08:06:00','2026-12-14 08:06:30')
                 """);
         jdbc.update("""
+                INSERT INTO project_connection_auth_checks(check_id,project_id,dependency_id,request_id,actor_id,
+                    middleware_server_id,instance_id,kind,status,deadline,created_at,accepted_at,finished_at)
+                VALUES ('auth-queued',10,7,'req-auth-1',2,10,1,'postgres','queued',
+                        '2026-12-14 09:00:00','2026-12-14 08:07:00',NULL,NULL),
+                       ('auth-open',10,7,'req-auth-2',2,10,2,'redis-cache','accepted',
+                        '2026-12-14 09:00:00','2026-12-14 08:08:00','2026-12-14 08:08:10',NULL),
+                       ('auth-uncertain',10,8,'req-auth-3',2,10,3,'rabbitmq','uncertain',
+                        '2026-12-14 09:00:00','2026-12-14 08:09:00',NULL,'2026-12-14 08:19:00'),
+                       ('auth-done',10,7,'req-auth-4',2,10,1,'postgres','succeeded',
+                        '2026-12-14 09:00:00','2026-12-14 08:10:00','2026-12-14 08:10:05','2026-12-14 08:10:30'),
+                       ('auth-failed',10,7,'req-auth-5',2,10,1,'postgres','failed',
+                        '2026-12-14 09:00:00','2026-12-14 08:11:00',NULL,'2026-12-14 08:11:30'),
+                       ('auth-cancelled',10,7,'req-auth-6',2,10,1,'postgres','cancelled',
+                        '2026-12-14 09:00:00','2026-12-14 08:12:00',NULL,'2026-12-14 08:12:05')
+                """);
+        jdbc.update("""
                 INSERT INTO server_drains(server_id,requested_by,requested_at)
                 VALUES (10,2,'2026-12-14 08:06:00')
                 """);
@@ -244,6 +262,14 @@ class RecoveryLedgerTests {
                 .andExpect(jsonPath("$.data.connectionChecks.items[1].status").value("accepted"))
                 .andExpect(jsonPath("$.data.connectionChecks.items[2].id").value("check-uncertain"))
                 .andExpect(jsonPath("$.data.connectionChecks.items[2].detail").value("dependency 8"))
+                .andExpect(jsonPath("$.data.authChecks.total").value(3))
+                .andExpect(jsonPath("$.data.authChecks.truncated").value(false))
+                .andExpect(jsonPath("$.data.authChecks.items[0].id").value("auth-queued"))
+                .andExpect(jsonPath("$.data.authChecks.items[0].detail").value("dependency 7"))
+                .andExpect(jsonPath("$.data.authChecks.items[1].id").value("auth-open"))
+                .andExpect(jsonPath("$.data.authChecks.items[1].status").value("accepted"))
+                .andExpect(jsonPath("$.data.authChecks.items[2].id").value("auth-uncertain"))
+                .andExpect(jsonPath("$.data.authChecks.items[2].detail").value("dependency 8"))
                 .andExpect(jsonPath("$.data.nodeDrains.total").value(1))
                 .andExpect(jsonPath("$.data.nodeDrains.truncated").value(false))
                 .andExpect(jsonPath("$.data.nodeDrains.items[0].serverId").value(10))

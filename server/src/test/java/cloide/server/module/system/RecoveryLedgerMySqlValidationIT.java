@@ -51,6 +51,18 @@ class RecoveryLedgerMySqlValidationIT {
                         '2026-12-15 11:40:30')
                 """, UUID.randomUUID().toString(), PROJECT, UUID.randomUUID().toString(), SERVER);
         jdbc.update("""
+                INSERT INTO project_connection_auth_checks(check_id,project_id,dependency_id,request_id,actor_id,
+                  middleware_server_id,instance_id,kind,status,deadline,created_at,accepted_at)
+                VALUES (?,?,7,?,2,?,1,'postgres','accepted','2026-12-15 12:10:00',
+                        '2026-12-15 12:00:00','2026-12-15 12:00:05')
+                """, UUID.randomUUID().toString(), PROJECT, UUID.randomUUID().toString(), SERVER);
+        jdbc.update("""
+                INSERT INTO project_connection_auth_checks(check_id,project_id,dependency_id,request_id,actor_id,
+                  middleware_server_id,instance_id,kind,status,deadline,created_at,finished_at)
+                VALUES (?,?,7,?,2,?,1,'postgres','succeeded','2026-12-15 12:10:00',
+                        '2026-12-15 11:40:00','2026-12-15 11:40:30')
+                """, UUID.randomUUID().toString(), PROJECT, UUID.randomUUID().toString(), SERVER);
+        jdbc.update("""
                 INSERT INTO server_drains(server_id,requested_by,requested_at)
                 VALUES (?,2,'2026-12-15 12:00:00')
                 """, SERVER);
@@ -64,6 +76,7 @@ class RecoveryLedgerMySqlValidationIT {
     private void cleanup() {
         if (jdbc == null) return;
         jdbc.update("DELETE FROM server_drains WHERE server_id = ?", SERVER);
+        jdbc.update("DELETE FROM project_connection_auth_checks WHERE project_id = ?", PROJECT);
         jdbc.update("DELETE FROM project_connection_checks WHERE project_id = ?", PROJECT);
     }
 
@@ -76,6 +89,18 @@ class RecoveryLedgerMySqlValidationIT {
                 SELECT COUNT(*) FROM information_schema.statistics
                 WHERE table_schema = DATABASE() AND table_name = 'project_connection_checks'
                   AND index_name = 'idx_project_connection_checks_recovery'
+                """, Integer.class));
+    }
+
+    @Test
+    void v105AddsRecoveryIndexOnProjectConnectionAuthChecks() {
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '105' AND success = 1",
+                Integer.class));
+        assertEquals(3, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.statistics
+                WHERE table_schema = DATABASE() AND table_name = 'project_connection_auth_checks'
+                  AND index_name = 'idx_project_connection_auth_checks_recovery'
                 """, Integer.class));
     }
 
@@ -98,6 +123,13 @@ class RecoveryLedgerMySqlValidationIT {
         assertEquals(SERVER, check.serverId());
         assertEquals("accepted", check.status());
         assertEquals("dependency 7", check.detail());
+        assertEquals(1, ledger.authChecks().total());
+        assertFalse(ledger.authChecks().truncated());
+        var auth = ledger.authChecks().items().getFirst();
+        assertEquals(PROJECT, auth.projectId());
+        assertEquals(SERVER, auth.serverId());
+        assertEquals("accepted", auth.status());
+        assertEquals("dependency 7", auth.detail());
         assertEquals(1, ledger.nodeDrains().total());
         assertTrue(ledger.nodeDrains().items().stream().anyMatch(
                 drain -> drain.serverId() == SERVER && drain.requestedAt().equals("2026-12-15T12:00:00Z")));
