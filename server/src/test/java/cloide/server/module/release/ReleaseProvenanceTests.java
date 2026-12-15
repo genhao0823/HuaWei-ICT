@@ -41,6 +41,7 @@ class ReleaseProvenanceTests {
                 new ClassPathResource("db/migration/V64__project_runs_cancel_reason.sql"),
                 new ClassPathResource("db/migration/V73__project_run_events.sql"),
                 new ClassPathResource("db/migration/V74__project_run_frozen_request.sql"),
+                new ClassPathResource("db/migration/V75__node_dispatch_leases.sql"),
                 new ClassPathResource("db/migration/V58__merge_build_runs.sql"),
                 new ClassPathResource("db/migration/V51__repository_source_identity.sql")).execute(db);
         jdbc = new JdbcTemplate(db);

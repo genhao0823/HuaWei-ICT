@@ -57,6 +57,7 @@ final class AcceptanceFixture {
                 script("V72__project_run_steps.sql"),
                 script("V73__project_run_events.sql"),
                 script("V74__project_run_frozen_request.sql"),
+                script("V75__node_dispatch_leases.sql"),
                 script("V55__coding_snapshot_baselines.sql"),
                 script("V56__workspace_snapshot_baselines.sql"),
                 script("V58__merge_build_runs.sql"),

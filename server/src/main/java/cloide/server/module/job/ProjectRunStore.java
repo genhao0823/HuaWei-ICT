@@ -228,6 +228,32 @@ class ProjectRunStore {
                 """.formatted(where), args);
     }
 
+    /**
+     * 取得或续上该节点的派发租约。别的实例还没到期时返回 false，不改它的到期时间。
+     * 插入用空更新占住主键，再锁行决定谁持有，避免两个实例同时认为自己拿到了租约。
+     */
+    boolean claimDispatchLease(long serverId, String holder, LocalDateTime until, LocalDateTime now) {
+        if (holder == null || holder.isBlank() || holder.length() > 36) {
+            return false;
+        }
+        jdbc.update("""
+                INSERT INTO node_dispatch_leases(server_id, holder, leased_until)
+                VALUES (?, ?, ?)
+                ON DUPLICATE KEY UPDATE server_id = server_id
+                """, serverId, holder, until);
+        record Lease(String holder, LocalDateTime until) { }
+        Lease lease = jdbc.query("""
+                SELECT holder, leased_until FROM node_dispatch_leases WHERE server_id = ? FOR UPDATE
+                """, (rs, n) -> new Lease(rs.getString("holder"),
+                        rs.getObject("leased_until", LocalDateTime.class)), serverId).getFirst();
+        if (!lease.holder.equals(holder) && lease.until.isAfter(now)) {
+            return false;
+        }
+        jdbc.update("UPDATE node_dispatch_leases SET holder = ?, leased_until = ? WHERE server_id = ?",
+                holder, until, serverId);
+        return true;
+    }
+
     private static ProjectRun required(List<ProjectRun> rows) {
         return rows.stream().findFirst().orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     }
