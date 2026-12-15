@@ -83,6 +83,16 @@ public class RecoveryLedgerService {
 
     public record NodeDrains(long total, boolean truncated, List<Drain> items) {}
 
+    /** 库中记录的节点连接归属；不是节点当前在线状态。 */
+    public record ConnectionOwner(long serverId, String instanceId, String claimedAt) {}
+
+    public record ConnectionOwners(long total, boolean truncated, List<ConnectionOwner> items) {}
+
+    /** 库中记录的节点派发租约；expired 按账本读取时刻计算。 */
+    public record DispatchLease(long serverId, String holder, String leasedUntil, boolean expired) {}
+
+    public record DispatchLeases(long total, boolean truncated, List<DispatchLease> items) {}
+
     /**
      * schemaInstalledAt 是 Flyway 成功记录的 installed_on，按库内 UTC 墙钟写成带 Z 的时间。
      * 它不是备份时刻，也不是停机时长。
@@ -93,6 +103,7 @@ public class RecoveryLedgerService {
     public record Ledger(boolean recoveryMode, String coverage, TokenRevocations revokedAgentTokens,
             Bucket runs, Bucket releases, Bucket syncs, Bucket middlewareOperations, Bucket mergeRuns,
             Bucket codingTasks, Bucket connectionChecks, Bucket authChecks, NodeDrains nodeDrains,
+            ConnectionOwners connectionOwners, DispatchLeases dispatchLeases,
             Deployments deployments, WorkspaceHolds workspaceHolds, Footprint footprint) {}
 
     public Ledger read() {
@@ -111,7 +122,8 @@ public class RecoveryLedgerService {
                         "status IN ('awaiting_confirmation','syncing','queued','dispatched','paused')"),
                 open("project_coding_tasks", "task_id", "repository",
                         "status IN ('queued','running','awaiting_approval','cancelling','uncertain')"),
-                connectionChecks(), authChecks(), nodeDrains(), deployments(), workspaceHolds(), footprint());
+                connectionChecks(), authChecks(), nodeDrains(), connectionOwners(), dispatchLeases(),
+                deployments(), workspaceHolds(), footprint());
     }
 
     private Bucket connectionChecks() {
@@ -158,6 +170,34 @@ public class RecoveryLedgerService {
             rows = List.copyOf(rows.subList(0, PAGE));
         }
         return new NodeDrains(total, truncated, rows);
+    }
+
+    private ConnectionOwners connectionOwners() {
+        long total = jdbc.queryForObject("SELECT COUNT(*) FROM node_connection_owners", Long.class);
+        List<ConnectionOwner> rows = jdbc.query("""
+                SELECT server_id, instance_id, claimed_at
+                FROM node_connection_owners ORDER BY server_id LIMIT
+                """ + (PAGE + 1), (rs, row) -> new ConnectionOwner(rs.getLong("server_id"),
+                rs.getString("instance_id"), installedAt(rs.getObject("claimed_at", LocalDateTime.class))));
+        boolean truncated = rows.size() > PAGE;
+        if (truncated) rows = List.copyOf(rows.subList(0, PAGE));
+        return new ConnectionOwners(total, truncated, rows);
+    }
+
+    private DispatchLeases dispatchLeases() {
+        long now = clock.instant().getEpochSecond();
+        long total = jdbc.queryForObject("SELECT COUNT(*) FROM node_dispatch_leases", Long.class);
+        List<DispatchLease> rows = jdbc.query("""
+                SELECT server_id, holder, leased_until
+                FROM node_dispatch_leases ORDER BY server_id LIMIT
+                """ + (PAGE + 1), (rs, row) -> {
+            LocalDateTime until = rs.getObject("leased_until", LocalDateTime.class);
+            return new DispatchLease(rs.getLong("server_id"), rs.getString("holder"),
+                    installedAt(until), until != null && until.toEpochSecond(ZoneOffset.UTC) <= now);
+        });
+        boolean truncated = rows.size() > PAGE;
+        if (truncated) rows = List.copyOf(rows.subList(0, PAGE));
+        return new DispatchLeases(total, truncated, rows);
     }
 
     private Deployments deployments() {

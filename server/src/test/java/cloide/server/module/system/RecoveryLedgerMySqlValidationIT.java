@@ -32,6 +32,7 @@ class RecoveryLedgerMySqlValidationIT {
     private static final long PROJECT = 910010001L;
     private static final long SERVER = 910010002L;
     private static final long ADMIN = 910010003L;
+    private static final long SECOND_SERVER = 910010004L;
 
     @Autowired
     private JdbcTemplate jdbc;
@@ -63,6 +64,16 @@ class RecoveryLedgerMySqlValidationIT {
                         '2026-12-15 11:40:00','2026-12-15 11:40:30')
                 """, UUID.randomUUID().toString(), PROJECT, UUID.randomUUID().toString(), SERVER);
         jdbc.update("""
+                INSERT INTO node_connection_owners(server_id,instance_id,session_id,claimed_at)
+                VALUES (?,'instance-live','session-live','2026-12-15 12:00:00'),
+                       (?,'instance-old','session-old','2026-12-15 11:50:00')
+                """, SERVER, SECOND_SERVER);
+        jdbc.update("""
+                INSERT INTO node_dispatch_leases(server_id,holder,leased_until)
+                VALUES (?,'instance-live','2026-12-15 12:10:00'),
+                       (?,'instance-old','2026-12-15 11:55:00')
+                """, SERVER, SECOND_SERVER);
+        jdbc.update("""
                 INSERT INTO server_drains(server_id,requested_by,requested_at)
                 VALUES (?,2,'2026-12-15 12:00:00')
                 """, SERVER);
@@ -76,6 +87,8 @@ class RecoveryLedgerMySqlValidationIT {
     private void cleanup() {
         if (jdbc == null) return;
         jdbc.update("DELETE FROM server_drains WHERE server_id = ?", SERVER);
+        jdbc.update("DELETE FROM node_dispatch_leases WHERE server_id IN (?, ?)", SERVER, SECOND_SERVER);
+        jdbc.update("DELETE FROM node_connection_owners WHERE server_id IN (?, ?)", SERVER, SECOND_SERVER);
         jdbc.update("DELETE FROM project_connection_auth_checks WHERE project_id = ?", PROJECT);
         jdbc.update("DELETE FROM project_connection_checks WHERE project_id = ?", PROJECT);
     }
@@ -133,6 +146,23 @@ class RecoveryLedgerMySqlValidationIT {
         assertEquals(1, ledger.nodeDrains().total());
         assertTrue(ledger.nodeDrains().items().stream().anyMatch(
                 drain -> drain.serverId() == SERVER && drain.requestedAt().equals("2026-12-15T12:00:00Z")));
+        assertTrue(ledger.connectionOwners().total() >= 2);
+        var owner = ledger.connectionOwners().items().stream()
+                .filter(item -> item.serverId() == SERVER).findFirst().orElseThrow();
+        assertEquals("instance-live", owner.instanceId());
+        assertEquals("2026-12-15T12:00:00Z", owner.claimedAt());
+        var oldOwner = ledger.connectionOwners().items().stream()
+                .filter(item -> item.serverId() == SECOND_SERVER).findFirst().orElseThrow();
+        assertEquals("instance-old", oldOwner.instanceId());
+        assertTrue(ledger.dispatchLeases().total() >= 2);
+        var liveLease = ledger.dispatchLeases().items().stream()
+                .filter(item -> item.serverId() == SERVER).findFirst().orElseThrow();
+        assertEquals("instance-live", liveLease.holder());
+        assertFalse(liveLease.expired());
+        var staleLease = ledger.dispatchLeases().items().stream()
+                .filter(item -> item.serverId() == SECOND_SERVER).findFirst().orElseThrow();
+        assertEquals("instance-old", staleLease.holder());
+        assertTrue(staleLease.expired());
     }
 
     static final class TargetDatabaseGuard implements ApplicationContextInitializer<ConfigurableApplicationContext> {
