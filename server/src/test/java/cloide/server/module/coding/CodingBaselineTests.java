@@ -42,6 +42,7 @@ class CodingBaselineTests {
         db.setURL("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
         new ResourceDatabasePopulator(
                 new ClassPathResource("db/migration/V43__project_coding_tasks.sql"),
+                new ClassPathResource("db/migration/V94__coding_approval_expiry.sql"),
                 new ClassPathResource("db/migration/V44__project_github_repositories.sql"),
                 new ClassPathResource("db/migration/V51__repository_source_identity.sql"),
                 new ClassPathResource("db/migration/V53__source_syncs.sql"),

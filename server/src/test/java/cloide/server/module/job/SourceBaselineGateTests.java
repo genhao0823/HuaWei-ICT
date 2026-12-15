@@ -62,6 +62,7 @@ class SourceBaselineGateTests {
                 new ClassPathResource("db/migration/V39__create_project_runs.sql"),
                 new ClassPathResource("db/migration/V41__browser_workspaces.sql"),
                 new ClassPathResource("db/migration/V43__project_coding_tasks.sql"),
+                new ClassPathResource("db/migration/V94__coding_approval_expiry.sql"),
                 new ClassPathResource("db/migration/V44__project_github_repositories.sql"),
                 new ClassPathResource("db/migration/V46__workspace_runtime.sql"),
                 new ClassPathResource("db/migration/V51__repository_source_identity.sql"),

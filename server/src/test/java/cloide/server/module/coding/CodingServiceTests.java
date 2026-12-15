@@ -35,6 +35,7 @@ class CodingServiceTests {
         var db=new JdbcDataSource();
         db.setURL("jdbc:h2:mem:"+UUID.randomUUID()+";MODE=MySQL;DB_CLOSE_DELAY=-1");
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V43__project_coding_tasks.sql"),
+                new ClassPathResource("db/migration/V94__coding_approval_expiry.sql"),
                 new ClassPathResource("db/migration/V55__coding_snapshot_baselines.sql"),
                 new ClassPathResource("db/migration/V87__server_drains.sql")).execute(db);
         jdbc=new JdbcTemplate(db);

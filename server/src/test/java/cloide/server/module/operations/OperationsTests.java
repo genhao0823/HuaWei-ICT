@@ -69,7 +69,7 @@ class OperationsTests {
             for (String file : List.of("V38__project_members_environments_and_nodes.sql","V42__project_artifacts_and_releases.sql",
                     "V50__artifact_build_origin.sql","V68__artifact_source_architecture.sql","V69__release_holds.sql",
                     "V70__release_migration_phase.sql","V71__service_config_versions.sql","V84__release_delivery.sql",
-                    "V43__project_coding_tasks.sql","V49__project_alert_maintenance.sql","V55__coding_snapshot_baselines.sql",
+                    "V43__project_coding_tasks.sql","V94__coding_approval_expiry.sql","V49__project_alert_maintenance.sql","V55__coding_snapshot_baselines.sql",
                     "V57__middleware_operations.sql","V66__middleware_operation_alert.sql",
                     "V78__project_service_dependencies.sql","V79__project_connection_checks.sql",
                     "V87__server_drains.sql",

@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "工程编码任务与 Pi 节点",
-    "version": "1.0.0"
+    "version": "1.1.0"
   },
   "paths": {
     "/api/projects/{projectId}/coding-tasks": {
@@ -389,7 +389,7 @@
             "description": "项目资源不存在"
           },
           "409": {
-            "description": "任务状态、幂等键或授权摘要冲突"
+            "description": "任务状态、幂等键或授权摘要冲突；审批请求超过 30 分钟有效期后不能再批准，节点会收到 allow=false 的拒绝结果"
           }
         }
       }
@@ -759,6 +759,18 @@
             "format": "uuid",
             "nullable": true,
             "description": "创建时绑定的快照；旧路径创建的任务为 null。"
+          },
+          "approvalRequestedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "当前待决审批请求到达中控的时间；没有待决审批或历史任务为空"
+          },
+          "approvalExpiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "当前待决审批的截止时间，超时后不能再批准；没有待决审批或历史任务为空"
           }
         },
         "required": [

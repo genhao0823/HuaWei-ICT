@@ -66,6 +66,7 @@ class ModelGatewayTests {
         db.setURL("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
         new ResourceDatabasePopulator(
                 new ClassPathResource("db/migration/V43__project_coding_tasks.sql"),
+                new ClassPathResource("db/migration/V94__coding_approval_expiry.sql"),
                 new ClassPathResource("db/migration/V55__coding_snapshot_baselines.sql"),
                 new ClassPathResource("db/migration/V61__project_model_gateway.sql"),
                 new ClassPathResource("db/migration/V62__model_gateway_pricing.sql"),

@@ -43,6 +43,7 @@ final class AcceptanceFixture {
                 script("V41__browser_workspaces.sql"),
                 script("V42__project_artifacts_and_releases.sql"),
                 script("V43__project_coding_tasks.sql"),
+                script("V94__coding_approval_expiry.sql"),
                 script("V44__project_github_repositories.sql"),
                 script("V46__workspace_runtime.sql"),
                 script("V50__artifact_build_origin.sql"),
