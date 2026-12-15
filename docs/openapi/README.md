@@ -34,7 +34,7 @@
 
 | 文件 | 覆盖模块 | 端点数 |
 |---|---|---|
-| `openapi-system.json` | 系统健康 / 就绪探针 / RabbitMQ consumers 与 queues（公开 + ROLE_ADMIN） | 4 |
+| `openapi-system.json` | 系统健康 / 就绪探针 / RabbitMQ consumers 与 queues / 恢复账本 / 数据库凭据热重载（公开 + ROLE_ADMIN） | 8 路径 / 7 端点操作 |
 | `openapi-auth.json` | 首管理员初始化状态查询 / 注册（待初始化时须一次性初始化令牌）/ 登录 / 当前用户 / 登出 | 5 路径 / 5 端点操作 |
 | [openapi-coding.json](openapi-coding.json) | 项目编码任务、逐次审批、按游标查询与节点出站收发 | 7 路径 / 8 端点操作 |
 | [openapi-gateway.json](openapi-gateway.json) | 项目编码模型网关策略、API Key 轮换审计、任务用量与 OpenAI 兼容代理出口 | 5 路径 / 6 端点操作 |
@@ -59,6 +59,8 @@
 | GET | `/api/ready` | 进程 + 数据库；Outbox/RabbitMQ 或 Redis 启用时还检查对应依赖就绪 | 50000, 50001, 50301, 50302 |
 | GET | `/api/system/rabbitmq/consumers` | RabbitMQ 消费者耗时与失败率窗口快照（ROLE_ADMIN） | 40100, 40300 |
 | GET | `/api/system/rabbitmq/queues` | RabbitMQ 队列积压快照（ROLE_ADMIN） | 40100, 40300 |
+| POST | `/api/admin/database-credentials/reload` | 从 `DB_PASSWORD_FILE` 热重载平台数据库连接池密码并核验（ROLE_ADMIN，幂等） | 40002, 40100, 40300, 40900 |
+| GET | `/api/admin/database-credentials/rotations` | 列出最近 50 条数据库凭据重载记录（ROLE_ADMIN） | 40100, 40300 |
 
 ### 认证（公开 + Bearer）
 

@@ -73,6 +73,10 @@ mybatis-plus:
     map-underscore-to-camel-case: true
 
 cloide:
+  database:
+    # 可选：平台数据库密码文件绝对路径。数据库账号改密并更新文件后，管理员调用
+    # POST /api/admin/database-credentials/reload 让 HikariCP 热切换新密码并验证连接，无需重启。
+    credential-file: ${DB_PASSWORD_FILE:}
   oidc:
     enabled: ${OIDC_ENABLED:false}
     issuer: ${OIDC_ISSUER:}
