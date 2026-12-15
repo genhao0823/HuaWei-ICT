@@ -82,6 +82,8 @@ cloide:
     client-id: ${OIDC_CLIENT_ID:}
     client-secret: ${OIDC_CLIENT_SECRET:}
     redirect-uri: ${OIDC_REDIRECT_URI:}
+    # ID Token 中组声明的名字。缺失按空组处理；格式必须是字符串数组。
+    groups-claim: ${OIDC_GROUPS_CLAIM:groups}
   engineering:
     recovery: ${ENGINEERING_RECOVERY_MODE:false}
     cluster-connections: ${ENGINEERING_CLUSTER_CONNECTIONS:false}

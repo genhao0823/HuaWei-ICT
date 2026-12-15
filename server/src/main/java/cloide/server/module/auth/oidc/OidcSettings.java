@@ -8,7 +8,7 @@ import org.springframework.stereotype.Component;
 @Component
 public class OidcSettings {
     final boolean enabled;
-    final String issuer,authorization,token,jwks,clientId,clientSecret,redirect;
+    final String issuer,authorization,token,jwks,clientId,clientSecret,redirect,groupsClaim;
 
     public OidcSettings(@Value("${cloide.oidc.enabled:false}") boolean enabled,
             @Value("${cloide.oidc.issuer:}") String issuer,
@@ -17,9 +17,11 @@ public class OidcSettings {
             @Value("${cloide.oidc.jwks-uri:}") String jwks,
             @Value("${cloide.oidc.client-id:}") String clientId,
             @Value("${cloide.oidc.client-secret:}") String clientSecret,
-            @Value("${cloide.oidc.redirect-uri:}") String redirect) {
+            @Value("${cloide.oidc.redirect-uri:}") String redirect,
+            @Value("${cloide.oidc.groups-claim:groups}") String groupsClaim) {
         this.enabled=enabled;this.issuer=issuer;this.authorization=authorization;this.token=token;
         this.jwks=jwks;this.clientId=clientId;this.clientSecret=clientSecret;this.redirect=redirect;
+        this.groupsClaim=groupsClaim;
         if(enabled) {
             for(String value: List.of(issuer,authorization,token,jwks,redirect)) {
                 URI uri=URI.create(value);
@@ -29,6 +31,7 @@ public class OidcSettings {
                     throw new IllegalArgumentException("OIDC endpoints require HTTPS or loopback HTTP");
             }
             if (issuer.length()>1024 || clientId.isBlank() || clientSecret.isBlank()) throw new IllegalArgumentException("OIDC client registration missing");
+            if (groupsClaim==null || groupsClaim.isBlank() || groupsClaim.length()>128) throw new IllegalArgumentException("OIDC groups claim name is invalid");
         }
     }
     String origin() { URI u=URI.create(redirect);return u.getScheme()+"://"+u.getRawAuthority(); }

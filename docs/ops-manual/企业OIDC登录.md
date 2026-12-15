@@ -15,7 +15,10 @@ OIDC_TOKEN_ENDPOINT=https://id.example.invalid/realms/company/protocol/openid-co
 OIDC_JWKS_URI=https://id.example.invalid/realms/company/protocol/openid-connect/certs
 OIDC_CLIENT_ID=cloide
 OIDC_REDIRECT_URI=https://control.example.invalid/
+OIDC_GROUPS_CLAIM=groups
 ```
+
+`OIDC_GROUPS_CLAIM` 是 ID Token 中目录组声明的字段名，默认 `groups`。声明必须是字符串数组，最多 100 项，单个组名不超过 255 字节；缺失按空组处理。
 
 3. 设置 `OIDC_CLIENT_SECRET` 并重启中控，读取 `GET /api/auth/oidc/status` 确认 `enabled`。管理员使用现有账号登录，把已审核的本地用户与其企业身份绑定。请求使用管理员 Bearer，参数 `userId` 来自平台，`subject` 来自企业 IdP。一个企业身份只能绑定一个本地账号，修改映射时数据库检查唯一约束。管理员可调用 `DELETE /api/admin/oidc/mappings/{userId}` 撤销企业登录。
 
@@ -29,8 +32,20 @@ Content-Type: application/json
 
 4. 用户点击“使用企业账号登录”。平台把 PKCE verifier 放入五分钟的 Secure、HttpOnly、SameSite=Lax、host-only Cookie；数据库记录 state、verifier 和 nonce 的摘要。验签前已消费浏览器绑定的 state。ID Token 必须具有正确的 issuer、audience、nonce、时间声明和可验证的签名。当 token 带有多个 audience 时必须有匹配的 authorized party。浏览器取得平台 JWT 后按原有 API 鉴权。
 
+5. 平台管理员可以用目录组直接授予项目角色。映射只接受 `viewer` 或 `developer`，不能授予或降级项目 `owner`。同一项目命中多个组时取最高角色；每次 OIDC 登录按命中的组同步项目成员，组不再命中时撤销先前由组写入的成员关系。
+
+```http
+PUT /api/admin/oidc/group-roles
+Authorization: Bearer <administrator-token>
+Content-Type: application/json
+
+{"group":"<directory-group-id>","projectId":123,"role":"developer"}
+```
+
+管理员可用 `GET /api/admin/oidc/group-roles` 查看当前发行方的映射，用 `DELETE /api/admin/oidc/group-roles?group=<group>&projectId=123` 删除映射。删除映射本身不会立即改成员表，用户下一次企业登录或组声明变化后按规则同步。映射期间非 owner 的手工成员改动会被下次组声明覆盖；要稳定撤销某用户，请从企业目录组移出或在平台删除对应组映射。
+
 ## 撤销与恢复
 
-删除映射阻止今后的 OIDC 登录。对已签发的平台会话直接复用本地账号停用/审核状态和现有登出吊销策略。值班人员应独立保管本地管理员账号的密码，在身份服务异常时通过同一管理台恢复企业端点或账户映射。发行方、密钥、回调、目录用户或环境权限变化后重新执行一次登录与撤销验收。
+删除账号映射阻止今后的 OIDC 登录。对已签发的平台会话直接复用本地账号停用/审核状态和现有登出吊销策略。删除组映射或把用户移出目录组后，用户下一次企业登录会撤销由组写入的项目成员关系；项目所有者不受组映射影响。值班人员应独立保管本地管理员账号的密码，在身份服务异常时通过同一管理台恢复企业端点或账户映射。发行方、密钥、回调、目录用户、组声明或环境权限变化后重新执行一次登录与撤销验收。
 
 本地验收程序使用临时 MySQL、真实 Java 中控和会签发 RSA 令牌的回环 IdP。在[编码端到端验收](../logs/20261112-编码任务端到端验收.md)的命令前设置 `CLOIDE_TEST_OIDC=1`。协议字段见[项目 OIDC 契约](../openapi/openapi-oidc.json)。认证步骤依据 [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1_0.html) 与 [RFC 7636](https://www.rfc-editor.org/rfc/rfc7636)。
