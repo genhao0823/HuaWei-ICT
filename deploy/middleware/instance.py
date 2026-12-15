@@ -205,8 +205,7 @@ def auth_check(root):
     password = (root / "app").read_text(encoding="ascii")
     if not re.fullmatch(r"[a-f0-9]{64}", password):
         raise ValueError("应用凭据格式错误")
-    payload = (password + "
-").encode()
+    payload = (password + "\n").encode()
     try:
         if kind == "postgres":
             command = 'IFS= read -r PGPASSWORD; export PGPASSWORD; exec psql -XAt -h 127.0.0.1 -U orders_app -d orders -c "SELECT 1"'
