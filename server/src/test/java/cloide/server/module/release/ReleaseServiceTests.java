@@ -593,9 +593,10 @@ class ReleaseServiceTests {
         assertEquals(http.id(), switching.activeReleaseId());
         assertEquals(site.sha256(), switching.activeSha256());
         assertNull(switching.consumerReleaseId());
-        assertEquals(consumer.id(), switching.inflightReleaseId());
-        assertEquals("applying", switching.inflightStatus());
-        assertEquals("consumer", switching.inflightDelivery());
+        assertNull(switching.inflightReleaseId());
+        assertNull(switching.inflightDelivery());
+        assertEquals(consumer.id(), switching.consumerInflightReleaseId());
+        assertEquals("applying", switching.consumerInflightStatus());
         report(11, consumer, "healthy");
 
         var serving = version(11);
@@ -609,6 +610,7 @@ class ReleaseServiceTests {
         assertEquals("deploy", serving.consumerAction());
         assertNull(serving.inflightReleaseId());
         assertNull(serving.inflightDelivery());
+        assertNull(serving.consumerInflightReleaseId());
         assertEquals(List.of(11L), releases.nodeVersions(1, "test", "orders").nodes().stream()
                 .map(ReleaseService.NodeVersion::serverId).toList());
 
@@ -621,6 +623,43 @@ class ReleaseServiceTests {
         assertEquals(http.id(), kept.activeReleaseId());
         assertEquals(consumer.id(), kept.consumerReleaseId());
         assertNull(kept.inflightReleaseId());
+        assertNull(kept.consumerInflightReleaseId());
+    }
+
+    @Test void otherLinkQueuesWhileThisLinkIsStillOpen() throws Exception {
+        var site = upload("java-jar", "site-jar");
+        var http = commit(() -> releases.deploy(1, "test", request(site, 11)));
+        var worker = upload("java-jar", "worker-jar");
+        var consumer = commit(() -> releases.deploy(1, "test", new ReleaseService.Deploy(UUID.randomUUID(),
+                UUID.fromString(worker.id()), 11L, "orders", null, null, "consumer")));
+        assertEquals(2, consumer.generation());
+        var extra = upload("java-jar", "site-again");
+        assertThrows(BusinessException.class, () -> commit(() -> releases.deploy(1, "test", request(extra, 11))));
+        assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM project_releases", Integer.class));
+
+        var open = version(11);
+        assertEquals(http.id(), open.inflightReleaseId());
+        assertEquals("queued", open.inflightStatus());
+        assertEquals("http", open.inflightDelivery());
+        assertEquals(consumer.id(), open.consumerInflightReleaseId());
+        assertEquals("queued", open.consumerInflightStatus());
+        assertNull(open.activeReleaseId());
+        assertNull(open.consumerReleaseId());
+
+        assertEquals(http.id(), commit(() -> releases.claim(11, null, null, null)).id());
+        assertEquals(consumer.id(), commit(() -> releases.claim(11, null, null, null, "consumer")).id());
+        assertThrows(BusinessException.class, () -> commit(() -> releases.deploy(1, "test",
+                new ReleaseService.Deploy(UUID.randomUUID(), UUID.fromString(worker.id()), 11L, "orders", null, null,
+                        "consumer"))));
+        report(11, http, "healthy");
+        var next = commit(() -> releases.deploy(1, "test", request(extra, 11)));
+        assertEquals(3, next.generation());
+        assertEquals("http", next.delivery());
+        var both = version(11);
+        assertEquals(http.id(), both.activeReleaseId());
+        assertEquals(next.id(), both.inflightReleaseId());
+        assertEquals(consumer.id(), both.consumerInflightReleaseId());
+        assertEquals("applying", both.consumerInflightStatus());
     }
 
     @Test void configListStopsAtThirtyTwo() {
