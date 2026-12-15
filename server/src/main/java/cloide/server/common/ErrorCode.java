@@ -90,6 +90,8 @@ public enum ErrorCode {
     ACCEPTANCE_EVIDENCE_INCOMPLETE(40915, "acceptance evidence is incomplete", HttpStatus.CONFLICT),
     // B1：项目未配置或已关闭模型网关，或策略版本乐观锁/幂等参数冲突。
     MODEL_GATEWAY_CONFLICT(40916, "model gateway configuration conflict", HttpStatus.CONFLICT),
+    // 一个环境里未终态作业已达到负责人设置的上限，或平台默认上限。
+    JOB_QUOTA_REACHED(40917, "job quota reached", HttpStatus.CONFLICT),
     COMMAND_EXECUTION_TIMEOUT(50402, "command execution timeout", HttpStatus.GATEWAY_TIMEOUT);
 
     private final int code;

@@ -74,7 +74,8 @@ class SourceBaselineGateTests {
                 new ClassPathResource("db/migration/V75__node_dispatch_leases.sql"),
                 new ClassPathResource("db/migration/V76__project_run_environment.sql"),
                 new ClassPathResource("db/migration/V55__coding_snapshot_baselines.sql"),
-                new ClassPathResource("db/migration/V56__workspace_snapshot_baselines.sql")).execute(db);
+                new ClassPathResource("db/migration/V56__workspace_snapshot_baselines.sql"),
+                new ClassPathResource("db/migration/V88__project_job_quotas.sql")).execute(db);
         jdbc.update("INSERT INTO users VALUES (1,'admin','approved'),(2,'user','approved'),(4,'user','approved')");
         jdbc.update("INSERT INTO servers VALUES (13,0),(14,0)");
         jdbc.update("INSERT INTO projects(id,name) VALUES (50,'orders'),(51,'other')");

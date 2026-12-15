@@ -29,6 +29,7 @@ public class ProjectRunService {
     private static final Pattern SECRET_MATERIAL = Pattern.compile("(?i).*(password|secret|token|credential|private-key).*");
     private static final Set<String> STEP_PHASES = Set.of("started", "effect");
     private static final Set<String> OPEN_FOR_STEPS = Set.of("dispatched", "running", "cancelling", "uncertain");
+    private static final Set<String> ENVIRONMENTS = Set.of("dev", "test", "prod");
     private static final int STEP_LIMIT = 32;
     private final ProjectRunStore store;
     private final ProjectAccess access;
@@ -105,6 +106,27 @@ public class ProjectRunService {
     public List<ProjectRunStore.LogLine> logs(long projectId, String jobId, int after) {
         read(projectId, jobId);
         return store.logs(jobId, after);
+    }
+
+    public JobQuota quota(long projectId, String environment) {
+        access.requireRead(projectId);
+        if (environment == null || !ENVIRONMENTS.contains(environment)) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+        }
+        return store.quota(projectId, environment);
+    }
+
+    /** 只有项目负责人或平台管理员可以改这个环境的上限；数值没变时保留原来的人和更新时间。 */
+    @Transactional
+    public JobQuota setQuota(long projectId, long userId, String environment, int maxOpen) {
+        access.requireRead(projectId);
+        access.requireOwner(projectId);
+        if (environment == null || !ENVIRONMENTS.contains(environment)
+                || maxOpen < 1 || maxOpen > ProjectRun.MAX_QUOTA) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+        }
+        return store.saveQuota(projectId, environment, maxOpen, userId,
+                LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
     }
 
     public List<ProjectRunStore.RunStep> steps(long projectId, String jobId) {

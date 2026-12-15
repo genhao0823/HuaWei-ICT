@@ -17,6 +17,7 @@ import cloide.server.security.AuthenticatedUser;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Map;
 import java.util.UUID;
@@ -62,7 +63,8 @@ class MergeBuildTests {
                 new ClassPathResource("db/migration/V75__node_dispatch_leases.sql"),
                 new ClassPathResource("db/migration/V76__project_run_environment.sql"),
                 new ClassPathResource("db/migration/V58__merge_build_runs.sql"),
-                new ClassPathResource("db/migration/V87__server_drains.sql")).execute(db);
+                new ClassPathResource("db/migration/V87__server_drains.sql"),
+                new ClassPathResource("db/migration/V88__project_job_quotas.sql")).execute(db);
         jdbc = new JdbcTemplate(db);
         tx = new TransactionTemplate(new DataSourceTransactionManager(db));
         var factory = new DefaultListableBeanFactory();
@@ -257,5 +259,34 @@ class MergeBuildTests {
         assertEquals("forbidden", run().lastError());
         assertNull(run().jobId());
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM project_runs", Integer.class));
+    }
+
+    @Test
+    void quotaFullKeepsTheMergeRunQueuedAndDispatchesOnceRoomFrees() throws Exception {
+        enable();
+        runs.setQuota(PROJECT, EXECUTOR, "test", 1);
+        String blocker = UUID.randomUUID().toString();
+        jdbc.update("""
+                INSERT INTO project_runs
+                  (job_id, request_id, project_id, created_by, server_id, repository, commit_sha, status, created_at,
+                   environment)
+                VALUES (?,?,?,?,?,?,?,'queued',?,'test')
+                """, blocker, UUID.randomUUID().toString(), PROJECT, EXECUTOR, NODE, "orders", "f".repeat(40),
+                LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
+
+        merged(UUID.randomUUID(), SHA);
+        var waiting = run();
+        assertEquals("queued", waiting.status());
+        assertEquals("job_quota_reached", waiting.lastError());
+        assertNull(waiting.jobId());
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM project_runs", Integer.class));
+
+        jdbc.update("UPDATE project_runs SET status='cancelled' WHERE job_id=?", blocker);
+        assertTrue(merges.dispatchPending(waiting.id(), false, null));
+        var dispatched = run();
+        assertEquals("dispatched", dispatched.status());
+        assertNotNull(dispatched.jobId());
+        assertNull(dispatched.lastError());
+        assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM project_runs", Integer.class));
     }
 }
