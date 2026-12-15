@@ -16,6 +16,7 @@ public class RepositoryController {
     public record Create(@NotBlank String name,@NotNull UUID requestId) {}
     public record Task(@NotNull UUID taskId) {}
     private final RepositoryService service;
+    private final RepositoryManifestDraftService drafts;
 
     @GetMapping
     public ApiResponse<List<RepositoryService.Repository>> list(@PathVariable long projectId) {
@@ -33,6 +34,11 @@ public class RepositoryController {
     public ApiResponse<Void> unlink(@PathVariable long projectId,@PathVariable long repositoryId) {
         service.unlink(projectId,repositoryId);
         return ApiResponse.success(null);
+    }
+    @PostMapping("/{repositoryId}/manifest-draft")
+    public ApiResponse<RepositoryManifestDraftService.Draft> manifestDraft(@PathVariable long projectId,
+            @PathVariable long repositoryId) {
+        return ApiResponse.success(drafts.draft(projectId,repositoryId));
     }
     @GetMapping("/{repositoryId}/pulls")
     public ApiResponse<List<RepositoryService.Pull>> pulls(@PathVariable long projectId,@PathVariable long repositoryId) {

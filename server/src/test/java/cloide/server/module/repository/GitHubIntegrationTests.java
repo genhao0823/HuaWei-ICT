@@ -41,6 +41,7 @@ class GitHubIntegrationTests {
     private JdbcTemplate jdbc;
     private HttpServer server;
     private RepositoryService service;
+    private GitHubApp app;
     private KeyPair keys;
     private volatile boolean branch,pull;
     private String created;
@@ -60,7 +61,7 @@ class GitHubIntegrationTests {
         server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
         server.createContext("/",this::serve);
         server.start();
-        var app=new GitHubApp(json,Clock.systemUTC(),URI.create("http://127.0.0.1:"+server.getAddress().getPort()),
+        app=new GitHubApp(json,Clock.systemUTC(),URI.create("http://127.0.0.1:"+server.getAddress().getPort()),
                 "91",pem.toString(),17,"acme","acme/template","fixture-secret");
         var task=new CodingService.Task(taskId.toString(),1,11,5,"orders",BASE,"change","build",false,"ready_for_review",2,null,null,null,null,null);
         when(coding.get(1,taskId)).thenReturn(task);
@@ -103,7 +104,14 @@ class GitHubIntegrationTests {
             else if(p.equals("/repos/acme/template/generate")) {
                 assertTrue(body.path("private").asBoolean());created=body.get("description").asText();reply(e,201,repo(9,"new"));
             } else if(p.endsWith("/git/commits/"+BASE)) reply(e,200,Map.of("tree",Map.of("sha",TREE)));
-            else if(p.endsWith("/git/trees/"+TREE)) reply(e,200,Map.of("tree",List.of(),"truncated",false));
+            else if(p.endsWith("/git/trees/"+TREE) && "recursive=1".equals(e.getRequestURI().getQuery())) {
+                String sha="5".repeat(40);
+                reply(e,200,Map.of("tree",List.of(Map.of("path","pom.xml","type","blob","sha",sha)),"truncated",false));
+            } else if(p.contains("/git/blobs/")) {
+                String content="<project><parent><artifactId>spring-boot-starter-parent</artifactId></parent><artifactId>orders-api</artifactId><version>1.0</version></project>";
+                reply(e,200,Map.of("size",content.getBytes(StandardCharsets.UTF_8).length,"encoding","base64",
+                        "content",Base64.getEncoder().encodeToString(content.getBytes(StandardCharsets.UTF_8))));
+            } else if(p.endsWith("/git/trees/"+TREE)) reply(e,200,Map.of("tree",List.of(),"truncated",false));
             else if(p.endsWith("/git/trees")) {
                 assertEquals(TREE,body.path("base_tree").asText());assertEquals("done",body.path("tree").get(0).path("content").asText());
                 reply(e,201,Map.of("sha",NEW_TREE));
@@ -129,6 +137,18 @@ class GitHubIntegrationTests {
         assertThrows(BusinessException.class,()->service.connect(2,"orders",null));
         service.unlink(1,9);assertEquals(1,service.list(1).size());
     }
+
+    @Test void manifestDraftScansBoundRepositoryOverGitHubHttp() {
+        service.connect(1,"orders",null);
+        var drafts=new RepositoryManifestDraftService(jdbc,access,app,json);
+        var draft=drafts.draft(1,8);
+        assertTrue(draft.manifest().path("services").has("orders-api"), draft.toString());
+        assertEquals("java-jar",draft.manifest().path("services").path("orders-api").path("kind").asText());
+        assertEquals("target/orders-api-1.0.jar",
+                draft.manifest().path("services").path("orders-api").path("artifact").asText());
+        assertFalse(draft.truncated());
+    }
+
     @Test void bindingGenerationsRecordTemplateOrImportEntry() {
         service.connect(1,"orders",null);
         UUID key=UUID.randomUUID();
@@ -180,7 +200,7 @@ class GitHubIntegrationTests {
             } catch (Exception ignored) {
             } finally { exchange.close(); }
         });
-        var app=new GitHubApp(json,Clock.systemUTC(),URI.create("http://127.0.0.1:"+server.getAddress().getPort()),
+        app=new GitHubApp(json,Clock.systemUTC(),URI.create("http://127.0.0.1:"+server.getAddress().getPort()),
                 "91","unused.pem",17,"acme","acme/template","fixture-secret",Duration.ofMillis(300));
         try {
             BusinessException error=assertTimeoutPreemptively(Duration.ofSeconds(5),
