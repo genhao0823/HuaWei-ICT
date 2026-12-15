@@ -5,11 +5,13 @@ import cloide.server.common.ErrorCode;
 import cloide.server.config.AppProperties;
 import cloide.server.module.project.service.ProjectAccess;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Objects;
@@ -30,13 +32,17 @@ public class ReleaseService {
     public record Release(String id, long projectId, String environment, String service, long serverId, long generation,
             String action, String artifactId, String sha256, String kind, String previousHealthyId, String rollbackOf,
             String status, String evidence, long requestedBy, LocalDateTime createdAt, LocalDateTime claimedAt,
-            LocalDateTime reportedAt, String migrationPhase) { }
+            LocalDateTime reportedAt, String migrationPhase, String configVersionId) { }
     public record Deploy(@NotNull UUID requestId, @NotNull UUID artifactId, @Positive long serverId,
             @NotNull @Pattern(regexp="[a-z][a-z0-9-]{0,62}") String service,
-            @Pattern(regexp="none|expand|contract") String migration) {
-        /** 旧调用不声明迁移。缺省不是收缩，避免把普通发布当成不可回退的结构变更。 */
+            @Pattern(regexp="none|expand|contract") String migration, UUID configVersionId) {
+        /** 旧调用不声明迁移，也不绑定配置。缺省不是收缩，也不是“当时的最新配置”。 */
         public Deploy(UUID requestId, UUID artifactId, long serverId, String service) {
-            this(requestId, artifactId, serverId, service, null);
+            this(requestId, artifactId, serverId, service, null, null);
+        }
+
+        public Deploy(UUID requestId, UUID artifactId, long serverId, String service, String migration) {
+            this(requestId, artifactId, serverId, service, migration, null);
         }
     }
     public record Retry(@NotNull UUID requestId) { }
@@ -68,6 +74,22 @@ public class ReleaseService {
             Long generation) { }
     /** reason 为 contract_without_expand 或 schema_contracted。 */
     public record MigrationGate(String environment, String service, String migration, String reason) { }
+    /** 非密钥配置项。密钥值不进这个结构。 */
+    public record ConfigEntry(@NotNull @Pattern(regexp="[a-z][a-z0-9-]{0,62}") String key,
+            @NotNull @Size(min=1, max=256) String value) { }
+    public record ConfigPublish(@NotNull UUID requestId, @NotNull @Pattern(regexp="[a-z][a-z0-9-]{0,62}") String service,
+            @Size(max=32) List<@Valid ConfigEntry> entries,
+            @Size(max=16) List<@Pattern(regexp="[a-z][a-z0-9-]{0,62}") String> secretRefs) { }
+    /** 未绑定时 id 与 version 为空。secretRefs 只有名字。 */
+    public record ConfigVersion(String id, String environment, String service, Long version, List<ConfigEntry> entries,
+            List<String> secretRefs) { }
+    public record ConfigVersions(List<ConfigVersion> versions, boolean truncated) { }
+    /** reason 为 config_environment：这份配置属于别的环境或服务。 */
+    public record ConfigBinding(String environment, String service, String configVersionId, String reason) { }
+
+    private static final java.util.regex.Pattern NAME = java.util.regex.Pattern.compile("[a-z][a-z0-9-]{0,62}");
+    private static final java.util.regex.Pattern SECRET_MATERIAL = java.util.regex.Pattern.compile(
+            "(?i).*(password|secret|token|credential|private-key).*");
 
     private static final String SELECT = """
             SELECT r.*, a.sha256, a.kind FROM project_releases r JOIN project_artifacts a
@@ -194,7 +216,8 @@ public class ReleaseService {
         requireRelease(project, env);
         artifacts.find(project, request.artifactId().toString());
         return create(project, env, request.service(), request.serverId(), request.artifactId().toString(),
-                request.requestId().toString(), null, migrationPhase(request.migration()));
+                request.requestId().toString(), null, migrationPhase(request.migration()),
+                request.configVersionId() == null ? null : request.configVersionId().toString());
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -204,11 +227,11 @@ public class ReleaseService {
         if (!"healthy".equals(source.status()) || source.previousHealthyId() == null) throw conflict();
         var previous = scoped(project, env, source.previousHealthyId());
         return create(project, env, source.service(), source.serverId(), previous.artifactId(),
-                request.requestId().toString(), id, "none");
+                request.requestId().toString(), id, "none", previous.configVersionId());
     }
 
     private Release create(long project, String env, String service, long server, String artifactId, String requestId,
-            String rollbackOf, String phase) {
+            String rollbackOf, String phase, String configVersionId) {
         long user = access.principal().id();
         jdbc.update("""
                 INSERT INTO release_targets(project_id,environment,service) VALUES (?,?,?)
@@ -223,7 +246,8 @@ public class ReleaseService {
             var release = existing.getFirst();
             if (release.serverId() != server || !env.equals(release.environment()) || !service.equals(release.service())
                     || !artifactId.equals(release.artifactId()) || !Objects.equals(rollbackOf, release.rollbackOf())
-                    || !phase.equals(release.migrationPhase())) throw conflict();
+                    || !phase.equals(release.migrationPhase())
+                    || !Objects.equals(configVersionId, release.configVersionId())) throw conflict();
             return release;
         }
         if (!assigned(project, env, server)) throw new BusinessException(ErrorCode.FORBIDDEN);
@@ -244,6 +268,7 @@ public class ReleaseService {
                 """, project, service, artifactId) == 0) throw conflict();
         requireNotPaused(project, env, service);
         requireSchemaOrder(project, env, service, phase, rollbackOf);
+        requireConfig(project, env, service, configVersionId);
         requireCompatibleArchitecture(project, server, artifactId);
         String id = UUID.randomUUID().toString();
         jdbc.update("""
@@ -251,10 +276,10 @@ public class ReleaseService {
                 """, project, env, service);
         jdbc.update("""
                 INSERT INTO project_releases(id,request_id,project_id,environment,service,server_id,generation,action,
-                artifact_id,previous_healthy_id,rollback_of,status,requested_by,created_at,migration_phase)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,'queued',?,?,?)
+                artifact_id,previous_healthy_id,rollback_of,status,requested_by,created_at,migration_phase,config_version_id)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,'queued',?,?,?,?)
                 """, id, requestId, project, env, service, server, generation + 1, rollbackOf == null ? "deploy" : "rollback",
-                artifactId, previousId, rollbackOf, user, now(), phase);
+                artifactId, previousId, rollbackOf, user, now(), phase, configVersionId);
         event(id, "queued", "user", user, null);
         return scoped(project, env, id);
     }
@@ -320,6 +345,17 @@ public class ReleaseService {
         if (!"applying".equals(release.status()) || !assigned(release.projectId(), release.environment(), server)
                 || !authorized(release)) throw new BusinessException(ErrorCode.FORBIDDEN);
         return artifacts.find(release.projectId(), release.artifactId());
+    }
+
+    /** 只有正在执行的目标节点能读到冻结的配置。响应里没有密钥值。 */
+    public ConfigVersion configForNode(long server, String id) {
+        var release = forNode(server, id, false);
+        if (!"applying".equals(release.status()) || !assigned(release.projectId(), release.environment(), server)
+                || !authorized(release)) throw new BusinessException(ErrorCode.FORBIDDEN);
+        if (release.configVersionId() == null) {
+            return new ConfigVersion(null, release.environment(), release.service(), null, List.of(), List.of());
+        }
+        return readConfig(release.projectId(), release.configVersionId());
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -437,6 +473,125 @@ public class ReleaseService {
             throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
         }
         return raw;
+    }
+
+    public ConfigVersions listConfigs(long project, String env, String service) {
+        access.requireRead(project);
+        if (!Set.of("dev", "test", "prod").contains(env) || !validService(service)) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+        }
+        var ids = jdbc.query("""
+                SELECT id FROM service_config_versions
+                WHERE project_id=? AND environment=? AND service=?
+                ORDER BY version DESC LIMIT 33
+                """, (rs, row) -> rs.getString(1), project, env, service);
+        boolean truncated = ids.size() == 33;
+        if (truncated) ids = ids.subList(0, 32);
+        return new ConfigVersions(ids.stream().map(id -> readConfig(project, id)).toList(), truncated);
+    }
+
+    /** 再次提交同一请求只返回原版本。密钥值在写入前拒绝，表里只留引用名。 */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public ConfigVersion publishConfig(long project, String env, ConfigPublish request) {
+        requireRelease(project, env);
+        var entries = normalizeEntries(request.entries());
+        var refs = normalizeRefs(request.secretRefs(), entries);
+        long user = access.principal().id();
+        var existing = jdbc.query("""
+                SELECT id FROM service_config_versions
+                WHERE project_id=? AND published_by=? AND request_id=?
+                """, (rs, row) -> rs.getString(1), project, user, request.requestId().toString());
+        if (!existing.isEmpty()) {
+            var stored = readConfig(project, existing.getFirst());
+            if (!env.equals(stored.environment()) || !request.service().equals(stored.service())
+                    || !entries.equals(stored.entries()) || !refs.equals(stored.secretRefs())) throw conflict();
+            return stored;
+        }
+        jdbc.update("""
+                INSERT INTO service_config_heads(project_id,environment,service) VALUES (?,?,?)
+                ON DUPLICATE KEY UPDATE version=version
+                """, project, env, request.service());
+        long head = jdbc.queryForObject("""
+                SELECT version FROM service_config_heads
+                WHERE project_id=? AND environment=? AND service=? FOR UPDATE
+                """, Long.class, project, env, request.service());
+        String id = UUID.randomUUID().toString();
+        jdbc.update("""
+                INSERT INTO service_config_versions
+                  (id,request_id,project_id,environment,service,version,published_by,published_at)
+                VALUES (?,?,?,?,?,?,?,?)
+                """, id, request.requestId().toString(), project, env, request.service(), head + 1, user, now());
+        for (var entry : entries) {
+            jdbc.update("INSERT INTO service_config_entries(version_id,entry_key,entry_value) VALUES (?,?,?)",
+                    id, entry.key(), entry.value());
+        }
+        for (String ref : refs) {
+            jdbc.update("INSERT INTO service_config_secret_refs(version_id,secret_name) VALUES (?,?)", id, ref);
+        }
+        jdbc.update("""
+                UPDATE service_config_heads SET version=version+1
+                WHERE project_id=? AND environment=? AND service=?
+                """, project, env, request.service());
+        return readConfig(project, id);
+    }
+
+    private List<ConfigEntry> normalizeEntries(List<ConfigEntry> raw) {
+        var entries = raw == null ? List.<ConfigEntry>of() : raw;
+        var seen = new java.util.HashSet<String>();
+        var sorted = new ArrayList<ConfigEntry>();
+        for (var entry : entries) {
+            if (entry.key() == null || entry.value() == null || !NAME.matcher(entry.key()).matches()
+                    || SECRET_MATERIAL.matcher(entry.key()).matches() || SECRET_MATERIAL.matcher(entry.value()).matches()
+                    || entry.value().length() > 256 || entry.value().chars().anyMatch(ch -> ch < 32)) {
+                throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+            }
+            if (!seen.add(entry.key())) throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+            sorted.add(entry);
+        }
+        sorted.sort(Comparator.comparing(ConfigEntry::key));
+        return List.copyOf(sorted);
+    }
+
+    private List<String> normalizeRefs(List<String> raw, List<ConfigEntry> entries) {
+        var refs = raw == null ? List.<String>of() : raw;
+        var names = entries.stream().map(ConfigEntry::key).collect(Collectors.toSet());
+        var sorted = new ArrayList<String>();
+        for (String ref : refs) {
+            if (ref == null || !NAME.matcher(ref).matches() || SECRET_MATERIAL.matcher(ref).matches() || !names.add(ref)) {
+                throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+            }
+            sorted.add(ref);
+        }
+        sorted.sort(Comparator.naturalOrder());
+        return List.copyOf(sorted);
+    }
+
+    private ConfigVersion readConfig(long project, String id) {
+        var rows = jdbc.query("""
+                SELECT environment, service, version FROM service_config_versions WHERE id=? AND project_id=?
+                """, (rs, row) -> new ConfigVersion(id, rs.getString(1), rs.getString(2), rs.getLong(3), List.of(), List.of()),
+                id, project);
+        if (rows.isEmpty()) throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+        var head = rows.getFirst();
+        var entries = jdbc.query("""
+                SELECT entry_key, entry_value FROM service_config_entries WHERE version_id=? ORDER BY entry_key
+                """, (rs, row) -> new ConfigEntry(rs.getString(1), rs.getString(2)), id);
+        var refs = jdbc.query("SELECT secret_name FROM service_config_secret_refs WHERE version_id=? ORDER BY secret_name",
+                (rs, row) -> rs.getString(1), id);
+        return new ConfigVersion(id, head.environment(), head.service(), head.version(), List.copyOf(entries), List.copyOf(refs));
+    }
+
+    /** 配置必须属于这次发布的项目、环境和服务。缺省保持空，不自动绑到最新版本。 */
+    private void requireConfig(long project, String env, String service, String configVersionId) {
+        if (configVersionId == null) return;
+        var rows = jdbc.query("""
+                SELECT environment, service FROM service_config_versions WHERE id=? AND project_id=?
+                """, (rs, row) -> new String[] {rs.getString(1), rs.getString(2)}, configVersionId, project);
+        if (rows.isEmpty()) throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+        if (!env.equals(rows.getFirst()[0]) || !service.equals(rows.getFirst()[1])) {
+            throw new BusinessException(ErrorCode.RESOURCE_CONFLICT,
+                    new ConfigBinding(env, service, configVersionId, "config_environment"));
+        }
     }
 
     /** 暂停只拒绝新的代次。同一 requestId 的重放在调用前已经返回。 */

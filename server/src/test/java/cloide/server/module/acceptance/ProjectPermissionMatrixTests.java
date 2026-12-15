@@ -118,6 +118,7 @@ class ProjectPermissionMatrixTests {
         reads.put("release.nodeVersions", p -> releases.nodeVersions(p, "prod", "orders"));
         reads.put("release.hold", p -> releases.hold(p, "prod", "orders"));
         reads.put("release.schemaWindow", p -> releases.schemaWindow(p, "prod", "orders"));
+        reads.put("config.list", p -> releases.listConfigs(p, "prod", "orders"));
         reads.put("release.provenance", p -> provenance.read(p, fx.prodReleaseId));
         reads.put("pull.list", p -> repositories.pulls(p, REMOTE));
         reads.put("coding.events", p -> coding.events(p, UUID.fromString(fx.taskId), 0));
@@ -173,6 +174,15 @@ class ProjectPermissionMatrixTests {
         }
         expect("release.pause.test", B_USER, Outcome.NOT_FOUND, A, p -> releases.setPaused(p, "test", "orders", true));
         expect("release.pause.test", PENDING, Outcome.FORBIDDEN, A, p -> releases.setPaused(p, "test", "orders", true));
+        expect("config.publish", VIEWER, Outcome.FORBIDDEN, A, p -> releases.publishConfig(p, "test",
+                new ReleaseService.ConfigPublish(UUID.randomUUID(), "orders",
+                        java.util.List.of(new ReleaseService.ConfigEntry("port", "8080")), java.util.List.of())));
+        expect("config.publish", B_USER, Outcome.NOT_FOUND, A, p -> releases.publishConfig(p, "test",
+                new ReleaseService.ConfigPublish(UUID.randomUUID(), "orders",
+                        java.util.List.of(new ReleaseService.ConfigEntry("port", "8080")), java.util.List.of())));
+        expect("config.publish", PENDING, Outcome.FORBIDDEN, A, p -> releases.publishConfig(p, "test",
+                new ReleaseService.ConfigPublish(UUID.randomUUID(), "orders",
+                        java.util.List.of(new ReleaseService.ConfigEntry("port", "8080")), java.util.List.of())));
         for (long actor : List.of(VIEWER, DEVELOPER, OWNER)) {
             expect("release.pause.prod", actor, Outcome.FORBIDDEN, A, p -> releases.setPaused(p, "prod", "orders", true));
         }

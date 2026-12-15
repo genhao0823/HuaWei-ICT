@@ -38,6 +38,14 @@ public class ReleaseAgentController {
         return artifacts.content(releases.downloadForNode(serverId, releaseId.toString()));
     }
 
+    @GetMapping("/{releaseId}/config")
+    public ApiResponse<ReleaseService.ConfigVersion> config(@PathVariable UUID releaseId, @RequestParam long serverId,
+            @RequestHeader(value="X-Agent-Token", required=false) String token) {
+        authentication.authenticate(serverId, token);
+        if (recovering) throw new cloide.server.common.BusinessException(cloide.server.common.ErrorCode.RESOURCE_CONFLICT);
+        return ApiResponse.success(releases.configForNode(serverId, releaseId.toString()));
+    }
+
     @PostMapping("/{releaseId}/receipt")
     public ApiResponse<Void> receipt(@PathVariable UUID releaseId, @RequestParam long serverId,
             @RequestHeader(value="X-Agent-Token", required=false) String token, @Valid @RequestBody Receipt receipt) {

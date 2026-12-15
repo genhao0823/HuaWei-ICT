@@ -295,7 +295,7 @@
             "description": "指定范围内未找到资源"
           },
           "409": {
-            "description": "状态冲突、数据损坏、幂等冲突或未满足提升条件。制品登记架构与目标节点当前架构都不为空且不相等时，data 含 artifactArch、targetArch、sourceNodeId、targetServerId 和 reason=architecture_mismatch，并且不新增发布。服务处于暂停时，data 为 ReleaseHold 且 paused 为 true，同样不新增发布。migration 为 contract 但还没有健康的 expand 时，data 为 MigrationGate 且 reason=contract_without_expand，不新增发布"
+            "description": "状态冲突、数据损坏、幂等冲突或未满足提升条件。制品登记架构与目标节点当前架构都不为空且不相等时，data 含 artifactArch、targetArch、sourceNodeId、targetServerId 和 reason=architecture_mismatch，并且不新增发布。服务处于暂停时，data 为 ReleaseHold 且 paused 为 true，同样不新增发布。migration 为 contract 但还没有健康的 expand 时，data 为 MigrationGate 且 reason=contract_without_expand，不新增发布。configVersionId 属于别的环境或服务时，data 为 ConfigBinding 且 reason=config_environment，不新增发布"
           }
         }
       },
@@ -1179,6 +1179,136 @@
           "404": { "description": "指定范围内未找到资源" }
         }
       }
+    },
+    "/api/projects/{projectId}/environments/{environment}/service-configs": {
+      "parameters": [
+        {
+          "name": "projectId",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "integer", "format": "int64" }
+        },
+        {
+          "name": "environment",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "string", "enum": ["dev", "test", "prod"] }
+        }
+      ],
+      "get": {
+        "operationId": "listServiceConfigs",
+        "summary": "列出该环境该服务的配置版本",
+        "parameters": [
+          {
+            "name": "service",
+            "in": "query",
+            "required": true,
+            "schema": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功。没有配置时列表为空。响应不含密钥值。超过 32 个版本时截断。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/ConfigVersions" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "环境或服务名不正确" },
+          "401": { "description": "身份认证失败" },
+          "403": { "description": "无权读取该项目" },
+          "404": { "description": "指定范围内未找到资源" }
+        }
+      },
+      "post": {
+        "operationId": "publishServiceConfig",
+        "summary": "发布该环境该服务的下一份配置版本",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ConfigPublish" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功。同一请求再次提交返回原版本。密钥名可以记录，密钥值会被拒绝并且不落库。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/ConfigVersion" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "环境、服务名或配置项不正确。名称或值里带有 password、secret、token、credential、private-key 时拒绝" },
+          "401": { "description": "身份认证失败" },
+          "403": { "description": "权限不足。测试和开发环境需要项目负责人，生产需要平台管理员" },
+          "404": { "description": "指定范围内未找到资源" },
+          "409": { "description": "同一请求键配了不同的配置内容" }
+        }
+      }
+    },
+    "/api/release-agent/{releaseId}/config": {
+      "parameters": [
+        {
+          "name": "releaseId",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "string", "format": "uuid" }
+        }
+      ],
+      "get": {
+        "operationId": "readNodeReleaseConfig",
+        "summary": "正在执行的目标节点读取这次发布冻结的配置",
+        "security": [{ "nodeToken": [] }],
+        "parameters": [
+          {
+            "name": "serverId",
+            "in": "query",
+            "required": true,
+            "schema": { "type": "integer", "format": "int64" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功。未绑定配置时 id 与 version 为空。secretRefs 只有名字，没有密钥值。认领前和回报之后不能读。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/ConfigVersion" }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "节点凭据无效" },
+          "403": { "description": "不是正在执行这次发布的目标节点" },
+          "404": { "description": "指定范围内未找到资源" },
+          "409": { "description": "工程恢复模式下拒绝" }
+        }
+      }
     }
   },
   "components": {
@@ -1365,6 +1495,12 @@
             "type": "string",
             "enum": ["none", "expand", "contract"],
             "description": "这次发布声明的库结构步骤。回滚记为 none，不表示把已收缩的结构改回去"
+          },
+          "configVersionId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "description": "发布时冻结的配置版本。未声明为空，之后发布的新配置版本不改写它。回滚沿用被恢复制品那次发布的配置版本"
           }
         },
         "required": [
@@ -1386,7 +1522,8 @@
           "createdAt",
           "claimedAt",
           "reportedAt",
-          "migrationPhase"
+          "migrationPhase",
+          "configVersionId"
         ]
       },
       "ReleaseEvent": {
@@ -1463,6 +1600,11 @@
             "type": "string",
             "enum": ["none", "expand", "contract"],
             "description": "缺省为 none。expand 只表示向后兼容的扩展，contract 只在已有健康 expand 且尚未被更新的 contract 盖住时接受。中控不执行迁移 SQL"
+          },
+          "configVersionId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "缺省不绑定配置，也不会自动改成当时的最新版本"
           }
         },
         "required": [
@@ -1750,6 +1892,67 @@
           "service": { "type": "string" },
           "migration": { "type": "string", "enum": ["none", "expand", "contract"] },
           "reason": { "type": "string", "enum": ["contract_without_expand", "schema_contracted"] }
+        }
+      },
+      "ConfigEntry": {
+        "type": "object",
+        "required": ["key", "value"],
+        "properties": {
+          "key": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$" },
+          "value": { "type": "string", "minLength": 1, "maxLength": 256 }
+        }
+      },
+      "ConfigPublish": {
+        "type": "object",
+        "required": ["requestId", "service"],
+        "properties": {
+          "requestId": { "type": "string", "format": "uuid" },
+          "service": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$" },
+          "entries": {
+            "type": "array",
+            "maxItems": 32,
+            "items": { "$ref": "#/components/schemas/ConfigEntry" }
+          },
+          "secretRefs": {
+            "type": "array",
+            "maxItems": 16,
+            "items": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$" },
+            "description": "密钥引用名。请求里不能带密钥值"
+          }
+        }
+      },
+      "ConfigVersion": {
+        "type": "object",
+        "required": ["environment", "service", "entries", "secretRefs"],
+        "properties": {
+          "id": { "type": "string", "format": "uuid", "nullable": true },
+          "environment": { "type": "string", "enum": ["dev", "test", "prod"] },
+          "service": { "type": "string" },
+          "version": { "type": "integer", "format": "int64", "nullable": true },
+          "entries": { "type": "array", "items": { "$ref": "#/components/schemas/ConfigEntry" } },
+          "secretRefs": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "ConfigVersions": {
+        "type": "object",
+        "required": ["versions", "truncated"],
+        "properties": {
+          "versions": {
+            "type": "array",
+            "maxItems": 32,
+            "items": { "$ref": "#/components/schemas/ConfigVersion" }
+          },
+          "truncated": { "type": "boolean" }
+        }
+      },
+      "ConfigBinding": {
+        "type": "object",
+        "required": ["environment", "service", "configVersionId", "reason"],
+        "properties": {
+          "environment": { "type": "string", "enum": ["dev", "test", "prod"] },
+          "service": { "type": "string" },
+          "configVersionId": { "type": "string", "format": "uuid" },
+          "reason": { "type": "string", "enum": ["config_environment"] }
         }
       }
     }
