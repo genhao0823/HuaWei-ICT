@@ -115,7 +115,7 @@ func main() {
 			middlewareManager.Start()
 		}
 	}
-	client.SetMessageHandler(nodeMessageHandler(terminalAgent, commandAgent, jobManager, syncManager, middlewareManager, logger))
+	client.SetMessageHandler(nodeMessageHandler(terminalAgent, commandAgent, jobManager, syncManager, middlewareManager, client, logger))
 	client.SetMetricsAckHandler(metricsReporter.HandleMetricsAck)
 	client.SetMetricsNackHandler(metricsReporter.HandleMetricsNack)
 	client.SetHeartbeatStatsProvider(func() wsclient.HeartbeatPayload {
@@ -166,9 +166,18 @@ func main() {
 	logger.Info("agent shutdown complete")
 }
 
-func nodeMessageHandler(terminal *terminalAgent, command *commandAgent, jobManager *jobs.Manager, syncManager *syncs.Manager, middlewareManager *middleware.Manager, logger *slog.Logger) func(context.Context, wsclient.AgentMessage) {
+func nodeMessageHandler(terminal *terminalAgent, command *commandAgent, jobManager *jobs.Manager, syncManager *syncs.Manager, middlewareManager *middleware.Manager, client *wsclient.Client, logger *slog.Logger) func(context.Context, wsclient.AgentMessage) {
 	return func(ctx context.Context, message wsclient.AgentMessage) {
 		switch {
+		case message.Type == "link.check":
+			if err := handleLinkCheck(ctx, message.Payload, func(ctx context.Context, kind string, body any) error {
+				if client == nil {
+					return nil
+				}
+				return client.SendMessage(ctx, wsclient.NewMessage(kind, body))
+			}); err != nil {
+				logger.Warn("link check rejected", "error", err)
+			}
 		case strings.HasPrefix(message.Type, "terminal."):
 			terminal.handle(ctx, message)
 		case strings.HasPrefix(message.Type, "command."):

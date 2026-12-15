@@ -9,7 +9,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+
+	"cloide/agent/internal/link"
 )
 
 // Executor runs the existing node tools (instance.py / postgres_pitr.py).
@@ -136,6 +139,11 @@ func backupEvidence(req Request, stdout string) (json.RawMessage, error) {
 		if image, ok := body["image"].(string); ok && image != "" && len(image) <= 200 && !strings.ContainsAny(image, "\r\n") {
 			evidence["productImage"] = image
 		}
+		// 监听地址来自实例目录里的 compose.json，不由调用方填写。没有发布端口时不写这两项。
+		if host, port, ok := listenFromCompose(req.InstancePath); ok {
+			evidence["listenHost"] = host
+			evidence["listenPort"] = port
+		}
 		return json.Marshal(evidence)
 	}
 	// PITR base/point 把工具标准输出写成收据，满足中控对摘要与字节数的形状要求。
@@ -144,6 +152,40 @@ func backupEvidence(req Request, stdout string) (json.RawMessage, error) {
 		return nil, err
 	}
 	return json.Marshal(sum)
+}
+
+func listenFromCompose(instancePath string) (string, int, bool) {
+	raw, err := os.ReadFile(filepath.Join(instancePath, "compose.json"))
+	if err != nil {
+		return "", 0, false
+	}
+	var body struct {
+		Services map[string]struct {
+			Ports []struct {
+				Target    float64 `json:"target"`
+				Published string  `json:"published"`
+				HostIP    string  `json:"host_ip"`
+			} `json:"ports"`
+		} `json:"services"`
+	}
+	if json.Unmarshal(raw, &body) != nil {
+		return "", 0, false
+	}
+	service, ok := body.Services["service"]
+	if !ok {
+		return "", 0, false
+	}
+	for _, mapping := range service.Ports {
+		if mapping.Target != 5432 && mapping.Target != 6379 && mapping.Target != 5672 {
+			continue
+		}
+		port, err := strconv.Atoi(mapping.Published)
+		if err != nil || !link.Allowed(mapping.HostIP, port) {
+			continue
+		}
+		return mapping.HostIP, port, true
+	}
+	return "", 0, false
 }
 
 func writePitrReceipt(archive, stdout string) (map[string]any, error) {

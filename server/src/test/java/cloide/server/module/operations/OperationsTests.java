@@ -1,10 +1,13 @@
 package cloide.server.module.operations;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
+import cloide.server.common.BusinessException;
+import cloide.server.common.ErrorCode;
 import cloide.server.common.GlobalExceptionHandler;
 import cloide.server.config.AppProperties;
 import cloide.server.module.alert.service.AlertTriggeredEvent;
@@ -51,7 +54,7 @@ import org.springframework.transaction.annotation.*;
 class OperationsTests {
     @Configuration
     @EnableTransactionManagement
-    @Import({OperationsService.class,OperationsController.class,ReleaseService.class,CodingService.class,ProjectAccess.class,SourceBaselineService.class,SourceSyncStore.class})
+    @Import({OperationsService.class,OperationsController.class,ConnectionCheckService.class,ReleaseService.class,CodingService.class,ProjectAccess.class,SourceBaselineService.class,SourceSyncStore.class})
     static class Config {
         @Bean(destroyMethod="shutdown") EmbeddedDatabase source() {
             var db = new EmbeddedDatabaseBuilder().setType(EmbeddedDatabaseType.H2).generateUniqueName(true).build();
@@ -65,7 +68,7 @@ class OperationsTests {
                     "V70__release_migration_phase.sql","V71__service_config_versions.sql",
                     "V43__project_coding_tasks.sql","V49__project_alert_maintenance.sql","V55__coding_snapshot_baselines.sql",
                     "V57__middleware_operations.sql","V66__middleware_operation_alert.sql",
-                    "V78__project_service_dependencies.sql")) {
+                    "V78__project_service_dependencies.sql","V79__project_connection_checks.sql")) {
                 migrations.addScript(new ClassPathResource("db/migration/"+file));
             }
             migrations.execute(db);
@@ -88,6 +91,7 @@ class OperationsTests {
     @Autowired JdbcTemplate jdbc;
     @Autowired OperationsController controller;
     @Autowired OperationsService operations;
+    @Autowired ConnectionCheckService checks;
     @Autowired MetricsService metrics;
     @Autowired ApplicationEventPublisher publisher;
     MockMvc mvc;
@@ -319,6 +323,79 @@ class OperationsTests {
                 .andExpect(jsonPath("$.data.id").value(id));
         mvc.perform(delete(OPS + "/dependencies/" + id)).andExpect(status().isNotFound());
         mvc.perform(get(OPS + "/dependencies")).andExpect(jsonPath("$.data.length()").value(0));
+    }
+
+    @Test void releaseNodeDialsTheListenAddressReportedByTheBackup() throws Exception {
+        jdbc.update("INSERT INTO users VALUES(5,'user','approved')");
+        jdbc.update("INSERT INTO project_members VALUES(10,5,'viewer')");
+        jdbc.update("INSERT INTO servers VALUES(13,'api',0,'online')");
+        jdbc.update("INSERT INTO project_nodes VALUES(13,10,'test')");
+        jdbc.update("""
+                INSERT INTO project_releases(id,request_id,project_id,environment,service,server_id,generation,action,
+                artifact_id,status,requested_by,created_at)
+                VALUES ('rel-4',?,10,'test','api',13,4,'deploy',?,?,2,CURRENT_TIMESTAMP(6))
+                """, UUID.randomUUID().toString(), jdbc.queryForObject(
+                "SELECT artifact_id FROM project_releases WHERE id=?", String.class, later), "healthy");
+        jdbc.update("""
+                INSERT INTO project_middleware_instances
+                  (project_id,server_id,name,kind,instance_path,created_by,created_at)
+                VALUES (10,11,'orders-pg','postgres','/srv/cloide/orders-pg',2,CURRENT_TIMESTAMP(6)),
+                       (10,11,'bare','redis-cache','/srv/cloide/bare',2,CURRENT_TIMESTAMP(6))
+                """);
+        long postgres = jdbc.queryForObject(
+                "SELECT id FROM project_middleware_instances WHERE name='orders-pg'", Long.class);
+        long bare = jdbc.queryForObject(
+                "SELECT id FROM project_middleware_instances WHERE name='bare'", Long.class);
+        backup(postgres, "{\"sha256\":\"" + "ab".repeat(32) + "\",\"bytes\":4,\"listenHost\":\"10.8.0.4\",\"listenPort\":5432}");
+        backup(bare, "{\"sha256\":\"" + "cd".repeat(32) + "\",\"bytes\":4}");
+        login(3);
+        long edge = dependencyId(mvc.perform(post(OPS + "/dependencies").contentType("application/json")
+                .content(dependency(postgres, "test", "api"))).andExpect(status().isOk()));
+        long missingListen = dependencyId(mvc.perform(post(OPS + "/dependencies").contentType("application/json")
+                .content(dependency(bare, "test", "api"))).andExpect(status().isOk()));
+        String request = UUID.randomUUID().toString();
+        var created = mvc.perform(post(OPS + "/dependencies/" + edge + "/connection-checks")
+                .contentType("application/json").content("{\"requestId\":\"" + request + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.appServerId").value(13))
+                .andExpect(jsonPath("$.data.listenHost").value("10.8.0.4"))
+                .andExpect(jsonPath("$.data.listenPort").value(5432))
+                .andExpect(jsonPath("$.data.status").value("queued"))
+                .andExpect(jsonPath("$.data.reachable").value(nullValue()));
+        String checkId = com.jayway.jsonpath.JsonPath.read(created.andReturn().getResponse().getContentAsString(),
+                "$.data.checkId");
+        mvc.perform(post(OPS + "/dependencies/" + edge + "/connection-checks")
+                .contentType("application/json").content("{\"requestId\":\"" + request + "\"}"))
+                .andExpect(jsonPath("$.data.checkId").value(checkId));
+        var dispatched = checks.next(13L).orElseThrow();
+        assertThat(dispatched.payload().get("host")).isEqualTo("10.8.0.4");
+        assertThat(dispatched.payload().get("port")).isEqualTo(5432);
+        assertThat(checks.next(11L)).isEmpty();
+        assertThatThrownBy(() -> checks.finish(11L, checkId, true, null))
+                .isInstanceOf(BusinessException.class)
+                .extracting(error -> ((BusinessException) error).getErrorCode())
+                .isEqualTo(ErrorCode.RESOURCE_NOT_FOUND);
+        checks.finish(13L, checkId, false, "connection refused");
+        assertThatThrownBy(() -> checks.finish(13L, checkId, true, null))
+                .isInstanceOf(BusinessException.class);
+        mvc.perform(get(OPS + "/dependencies/" + edge + "/connection-checks"))
+                .andExpect(jsonPath("$.data[0].status").value("failed"))
+                .andExpect(jsonPath("$.data[0].reachable").value(false))
+                .andExpect(jsonPath("$.data[0].detail").value("connection refused"));
+        mvc.perform(post(OPS + "/dependencies/" + missingListen + "/connection-checks")
+                .contentType("application/json").content("{\"requestId\":\"" + UUID.randomUUID() + "\"}"))
+                .andExpect(status().isConflict());
+        login(5);
+        mvc.perform(post(OPS + "/dependencies/" + edge + "/connection-checks")
+                .contentType("application/json").content("{\"requestId\":\"" + UUID.randomUUID() + "\"}"))
+                .andExpect(status().isForbidden());
+        mvc.perform(get(OPS + "/dependencies/" + edge + "/connection-checks"))
+                .andExpect(jsonPath("$.data.length()").value(1));
+    }
+
+    private long dependencyId(ResultActions result) throws Exception {
+        Number id = com.jayway.jsonpath.JsonPath.read(result.andReturn().getResponse().getContentAsString(), "$.data.id");
+        return id.longValue();
     }
 
     private static String dependency(long instanceId, String environment, String service) {

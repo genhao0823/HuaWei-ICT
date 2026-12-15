@@ -184,6 +184,10 @@ func (m *Manager) poll() {
 		m.logger.Debug("job poll deferred", "error", err)
 		return
 	}
+	// 连接检查走独立帧。发送失败不挡住已经协商好的作业回放。
+	if err := m.emit("link.ready", map[string]int{"protocol_version": 1}); err != nil {
+		m.logger.Debug("link poll deferred", "error", err)
+	}
 	for _, saved := range results {
 		if m.replaySteps(saved) != nil || m.emit("job.result", *saved.Result) != nil {
 			return

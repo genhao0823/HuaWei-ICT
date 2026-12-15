@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -39,7 +41,7 @@ func TestSourceSyncDispatchReachesExecutor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handle := nodeMessageHandler(nil, nil, nil, manager, nil, logger)
+	handle := nodeMessageHandler(nil, nil, nil, manager, nil, nil, logger)
 	handle(context.Background(), wsclient.AgentMessage{Type: "source.sync", Payload: payload})
 	select {
 	case got := <-executed:
@@ -48,6 +50,40 @@ func TestSourceSyncDispatchReachesExecutor(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("source.sync dispatch did not reach the executor")
+	}
+}
+
+func TestLinkCheckDialsTheFrozenAddress(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	_, portText, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	err = handleLinkCheck(context.Background(), []byte(`{"check_id":"00000000-0000-4000-8000-000000000009","host":"127.0.0.1","port":`+strconv.Itoa(port)+`}`),
+		func(_ context.Context, kind string, body any) error {
+			kinds = append(kinds, kind)
+			if kind == "link.result" {
+				result := body.(map[string]any)
+				if result["reachable"] != true || result["detail"] != nil {
+					t.Fatalf("result = %#v", result)
+				}
+			}
+			return nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(kinds) != 2 || kinds[0] != "link.accepted" || kinds[1] != "link.result" {
+		t.Fatalf("frames = %v", kinds)
 	}
 }
 
@@ -73,7 +109,7 @@ func TestMiddlewareDispatchReachesExecutor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handle := nodeMessageHandler(nil, nil, nil, nil, manager, logger)
+	handle := nodeMessageHandler(nil, nil, nil, nil, manager, nil, logger)
 	handle(context.Background(), wsclient.AgentMessage{Type: "middleware.execute", Payload: payload})
 	select {
 	case got := <-executed:
