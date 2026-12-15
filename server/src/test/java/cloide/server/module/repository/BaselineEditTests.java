@@ -56,7 +56,8 @@ class BaselineEditTests {
                 new ClassPathResource("db/migration/V54__snapshot_baselines.sql"),
                 new ClassPathResource("db/migration/V55__coding_snapshot_baselines.sql"),
                 new ClassPathResource("db/migration/V56__workspace_snapshot_baselines.sql"),
-                new ClassPathResource("db/migration/V65__workspace_tracked_diff.sql")).execute(db);
+                new ClassPathResource("db/migration/V65__workspace_tracked_diff.sql"),
+                new ClassPathResource("db/migration/V67__workspace_untracked_sizes.sql")).execute(db);
         jdbc.update("INSERT INTO users VALUES (1,'admin','approved'),(2,'user','approved'),(3,'user','approved'),(4,'user','approved')");
         jdbc.update("INSERT INTO projects(id,name) VALUES (50,'orders')");
         jdbc.update("INSERT INTO project_members VALUES (50,2,'developer'),(50,3,'owner'),(50,4,'developer')");
@@ -113,6 +114,8 @@ class BaselineEditTests {
         assertEquals("Order.java", task.changes().getFirst().path());
         assertEquals("ai line", task.changes().getFirst().content());
         assertFalse(task.changes().stream().anyMatch(change -> "do not inline".equals(change.content())));
+        assertEquals(List.of(new BaselineEditService.SharedPath("Order.java", MINE, 4, TASK, 2, "tracked")), mine.sharedPaths());
+        assertFalse(mine.sharedPathsPartial());
         assertEquals(List.of("55555555-5555-5555-5555-555555555555", "66666666-6666-6666-6666-666666666666"),
                 mine.testRuns().stream().map(BaselineEditService.TestCheckout::jobId).toList());
         assertEquals(COMMIT, mine.testRuns().getFirst().commitSha());
@@ -126,6 +129,9 @@ class BaselineEditTests {
         var both = edits.read(PROJECT, SNAPSHOT);
         assertEquals(List.of(THEIRS, MINE), both.workspaces().stream().map(BaselineEditService.WorkspaceEdit::workspaceId).toList());
         assertEquals("diff --git a/Order.java b/Order.java\n+other", both.workspaces().getFirst().trackedDiff());
+        assertEquals(List.of(
+                new BaselineEditService.SharedPath("Order.java", THEIRS, 2, TASK, 2, "tracked"),
+                new BaselineEditService.SharedPath("Order.java", MINE, 4, TASK, 2, "tracked")), both.sharedPaths());
 
         assertEquals(ErrorCode.RESOURCE_NOT_FOUND, assertThrows(BusinessException.class,
                 () -> edits.read(PROJECT, OTHER.replace('2', '9'))).getErrorCode());
@@ -175,6 +181,48 @@ class BaselineEditTests {
         assertNull(row.trackedDiff());
         assertNull(row.diffTruncated());
         assertNull(row.clean());
+        assertTrue(edits.read(PROJECT, SNAPSHOT).sharedPaths().isEmpty());
+    }
+
+    @Test
+    void sharedPathNamesBothSidesWithoutCopyingEitherBody() {
+        assertEquals(List.of("foo bar.java", "old.java", "new.java", "gone.java"),
+                BaselineEditService.trackedPaths("""
+                        diff --git "a/foo bar.java" "b/foo bar.java"
+                        diff --git a/old.java b/new.java
+                        diff --git a/gone.java /dev/null
+                        """));
+        login(4);
+        jdbc.update("UPDATE workspaces SET working_tree_untracked=1, working_tree_untracked_files=? WHERE id=?",
+                "[{\"path\":\"Pay.java\",\"bytes\":4}]", MINE);
+        jdbc.update("INSERT INTO project_coding_events(task_id,seq,event_json) VALUES (?,?,?)",
+                TASK, 4, "{\"type\":\"change\",\"path\":\"Pay.java\",\"beforeHash\":\"ab\",\"afterHash\":\"cd\",\"content\":\"secret body\"}");
+        var named = edits.read(PROJECT, SNAPSHOT);
+        assertEquals(List.of(
+                new BaselineEditService.SharedPath("Order.java", MINE, 4, TASK, 2, "tracked"),
+                new BaselineEditService.SharedPath("Pay.java", MINE, 4, TASK, 2, "untracked")), named.sharedPaths());
+        assertFalse(named.sharedPaths().toString().contains("secret body"));
+        assertFalse(named.sharedPaths().toString().contains("+human"));
+        assertEquals("diff --git a/Order.java b/Order.java\n+human", named.workspaces().getFirst().trackedDiff());
+        assertEquals("secret body", named.codingTasks().getFirst().changes().get(1).content());
+
+        jdbc.update("UPDATE workspaces SET working_tree_diff_truncated=1 WHERE id=?", MINE);
+        assertTrue(edits.read(PROJECT, SNAPSHOT).sharedPathsPartial());
+
+        var diff = new StringBuilder();
+        for (int i = 0; i < 40; i++) {
+            String path = String.format("f%02d.java", i);
+            diff.append("diff --git a/").append(path).append(" b/").append(path).append('\n');
+            jdbc.update("INSERT INTO project_coding_events(task_id,seq,event_json) VALUES (?,?,?)",
+                    TASK, 20 + i, "{\"type\":\"change\",\"path\":\"" + path + "\",\"content\":\"n\"}");
+        }
+        jdbc.update("UPDATE workspaces SET working_tree_diff=?, working_tree_diff_truncated=0, working_tree_untracked=0, working_tree_untracked_files=NULL WHERE id=?",
+                diff.toString(), MINE);
+        var page = edits.read(PROJECT, SNAPSHOT);
+        assertEquals(32, page.sharedPaths().size());
+        assertTrue(page.sharedPathsPartial());
+        assertEquals("f00.java", page.sharedPaths().getFirst().path());
+        assertEquals("f31.java", page.sharedPaths().get(31).path());
     }
 
     private void insertSnapshot(String id) {
