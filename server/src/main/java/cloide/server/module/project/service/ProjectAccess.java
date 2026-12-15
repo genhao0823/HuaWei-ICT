@@ -34,10 +34,15 @@ public class ProjectAccess {
     }
 
     public void requireOwner(long projectId) {
-        String role = role(projectId);
-        if (!"admin".equals(role) && !"owner".equals(role)) {
+        if (!manages(projectId)) {
             throw new BusinessException(ErrorCode.FORBIDDEN);
         }
+    }
+
+    /** 项目负责人或平台管理员。调用前应已确认调用方可以读这个项目。 */
+    public boolean manages(long projectId) {
+        String role = role(projectId);
+        return "admin".equals(role) || "owner".equals(role);
     }
 
     public void requireDeveloper(long projectId) {

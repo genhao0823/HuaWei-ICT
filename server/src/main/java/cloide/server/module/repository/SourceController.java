@@ -28,6 +28,7 @@ public class SourceController {
             String createdAt) {}
     private final SourceIdentityService service;
     private final MergeBuildService mergeBuilds;
+    private final BaselineEditService edits;
 
     @PutMapping("/repositories/{repositoryId}/source-policy")
     public ApiResponse<PolicyView> updatePolicy(@PathVariable long projectId,@PathVariable long repositoryId,
@@ -76,5 +77,10 @@ public class SourceController {
     @GetMapping("/snapshots/{snapshotId}/drift")
     public ApiResponse<SourceIdentityService.BaselineDrift> drift(@PathVariable long projectId,@PathVariable String snapshotId) {
         return ApiResponse.success(service.drift(projectId,snapshotId));
+    }
+
+    @GetMapping("/snapshots/{snapshotId}/edits")
+    public ApiResponse<BaselineEditService.BaselineEdits> edits(@PathVariable long projectId,@PathVariable String snapshotId) {
+        return ApiResponse.success(edits.read(projectId,snapshotId));
     }
 }
