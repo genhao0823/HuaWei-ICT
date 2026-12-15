@@ -26,14 +26,14 @@ public class ModelAlertDiagnosisAdvisor implements AlertDiagnosisAdvisor {
 
     @Override
     public Optional<Choice> advise(long actorId, OperationsService.Detail detail, String logExcerpt,
-            String metricExcerpt, String recoveryExcerpt) {
+            String metricExcerpt, String recoveryExcerpt, String runtimeExcerpt) {
         AiProviderResolver resolver = resolvers.getIfAvailable();
         if (resolver == null) {
             return Optional.empty();
         }
         try {
             ReleaseActionChoice choice = resolver.resolveForActor(actorId).provider()
-                    .chooseReleaseAction(facts(detail, logExcerpt, metricExcerpt, recoveryExcerpt));
+                    .chooseReleaseAction(facts(detail, logExcerpt, metricExcerpt, recoveryExcerpt, runtimeExcerpt));
             return Optional.of(new Choice(choice.releaseId(), choice.action(), choice.summary(), choice.rationale()));
         } catch (RuntimeException ex) {
             log.info("alert diagnosis model was not used, alertId={}, reason={}",
@@ -43,7 +43,7 @@ public class ModelAlertDiagnosisAdvisor implements AlertDiagnosisAdvisor {
     }
 
     private static AlertReleaseFacts facts(OperationsService.Detail detail, String logExcerpt,
-            String metricExcerpt, String recoveryExcerpt) {
+            String metricExcerpt, String recoveryExcerpt, String runtimeExcerpt) {
         var releases = new LinkedHashMap<String, AlertReleaseFacts.Candidate>();
         for (OperationsService.Change change : detail.healthyAtAlert()) {
             releases.put(change.id(), candidate(change, "healthy"));
@@ -54,7 +54,7 @@ public class ModelAlertDiagnosisAdvisor implements AlertDiagnosisAdvisor {
         OperationsService.Alert alert = detail.alert();
         return new AlertReleaseFacts(alert.id(), alert.metric(), alert.level(), number(alert.currentValue()),
                 number(alert.thresholdValue()), new ArrayList<>(releases.values()), logExcerpt, metricExcerpt,
-                recoveryExcerpt);
+                recoveryExcerpt, runtimeExcerpt);
     }
 
     private static AlertReleaseFacts.Candidate candidate(OperationsService.Change change, String place) {

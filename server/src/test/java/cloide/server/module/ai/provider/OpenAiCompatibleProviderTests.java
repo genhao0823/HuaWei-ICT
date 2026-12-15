@@ -403,7 +403,8 @@ class OpenAiCompatibleProviderTests {
     private AlertReleaseFacts releaseFacts(String releaseId) {
         return new AlertReleaseFacts(51L, "cpu", "warning", "95", "90", List.of(
                 new AlertReleaseFacts.Candidate(releaseId, "api", "healthy", "2".repeat(40), "old", "http", "healthy")),
-                "磁盘写满", "2026-11-12 09:50:00 cpu 40", "postgres pitr restored 2 excluded 1 sourceWritable");
+                "磁盘写满", "2026-11-12 09:50:00 cpu 40", "postgres pitr restored 2 excluded 1 sourceWritable",
+                "2026-11-12 09:55:00 error_rate api 12.5%");
     }
 
     /** 告警解释：未知输出字段在严格解析下被拒绝（与诊断同 fail-closed 姿态）。 */

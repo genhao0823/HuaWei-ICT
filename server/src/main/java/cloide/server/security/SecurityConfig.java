@@ -108,6 +108,7 @@ public class SecurityConfig {
                         // 控制器对每次拉取、下载、回执独立校验节点 Token 和项目分配。
                         .requestMatchers(HttpMethod.GET, "/api/release-agent/next", "/api/release-agent/*/content").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/release-agent/*/receipt").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/release-agent/observations").permitAll()
                         // A2 源码同步：控制器对每次授权领取与内容下载独立校验节点 Token、
                         // 短期授权归属与期限。
                         .requestMatchers(HttpMethod.POST, "/api/source-agent/syncs/*/grant").permitAll()

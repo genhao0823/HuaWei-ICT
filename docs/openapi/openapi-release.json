@@ -1469,6 +1469,54 @@
           "404": { "description": "指定范围内未找到资源" }
         }
       }
+    },
+    "/api/release-agent/observations": {
+      "post": {
+        "operationId": "reportProjectRuntimeObservations",
+        "summary": "节点令牌上报应用错误率、消息积压或脱敏节点日志",
+        "description": "节点令牌认证；只接受节点已分配的项目与环境。批量 1–50 条，同一 observationId 同参数重放返回 replayed；换参数返回 409。node_log 由服务端脱敏后再保存，错误率与积压只接受有界数值。",
+        "security": [
+          { "nodeToken": [] }
+        ],
+        "parameters": [
+          {
+            "name": "serverId",
+            "in": "query",
+            "required": true,
+            "schema": { "type": "integer", "format": "int64" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RuntimeObservationBatch" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已接收或重放",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/RuntimeObservationReported" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "参数、范围或时间无效" },
+          "401": { "description": "节点令牌无效或节点不存在" },
+          "403": { "description": "节点未分配到该项目的该环境" },
+          "409": { "description": "同一 observationId 换参数重放" }
+        }
+      }
     }
   },
   "components": {
@@ -2266,6 +2314,49 @@
           },
           "updatedBy": { "type": "integer", "format": "int64", "nullable": true },
           "updatedAt": { "type": "string", "format": "date-time", "nullable": true }
+        }
+      },
+      "RuntimeObservationBatch": {
+        "type": "object",
+        "required": ["observations"],
+        "properties": {
+          "observations": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "items": { "$ref": "#/components/schemas/RuntimeObservation" }
+          }
+        }
+      },
+      "RuntimeObservation": {
+        "type": "object",
+        "required": ["observationId", "projectId", "environment", "service", "kind", "observedAt"],
+        "properties": {
+          "observationId": { "type": "string", "format": "uuid" },
+          "projectId": { "type": "integer", "format": "int64" },
+          "environment": { "type": "string", "enum": ["dev", "test", "prod"] },
+          "service": { "type": "string", "maxLength": 64 },
+          "kind": { "type": "string", "enum": ["error_rate", "backlog", "node_log"] },
+          "value": {
+            "type": "number",
+            "nullable": true,
+            "description": "error_rate 为 0–100 百分比，backlog 为非负整数；node_log 留空"
+          },
+          "text": {
+            "type": "string",
+            "nullable": true,
+            "maxLength": 4000,
+            "description": "仅 node_log 使用；服务端脱敏并截断后保存"
+          },
+          "observedAt": { "type": "string", "format": "date-time", "description": "UTC 观测时间，不能领先当前超过 5 分钟或早于 30 天" }
+        }
+      },
+      "RuntimeObservationReported": {
+        "type": "object",
+        "required": ["accepted", "replayed"],
+        "properties": {
+          "accepted": { "type": "integer" },
+          "replayed": { "type": "integer" }
         }
       }
     }

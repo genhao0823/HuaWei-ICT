@@ -96,6 +96,7 @@
 | V98 | github_app_credential_checks | GitHub App 凭据核验记录。只保存私钥推导的公钥 SPKI SHA-256 指纹与可用 webhook 秘密来源标记；不保存私钥、密钥或摘要 |
 | V99 | servers.agent_version | 最近一次合法心跳上报的 Agent 构建版本；历史行为空，滚动升级指定目标版本时用于核对节点实际版本 |
 | V100 | project_connection_checks 索引 | 新增 `(status, created_at, check_id)` 索引，支持恢复账本读取尚未收敛的连接检查 |
+| V101 | project_runtime_observations、project_alert_diagnoses.runtime_excerpt | 节点令牌上报的应用错误率、消息积压与脱敏节点日志；诊断草案冻结同一节点告警前 30 分钟内的摘录 |
 
 ## 3. 关键约束与幂等
 
