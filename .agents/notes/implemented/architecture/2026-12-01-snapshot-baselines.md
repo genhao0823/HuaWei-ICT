@@ -20,6 +20,8 @@ A1 已经能钉住提交，A2 已经能把对应包同步到指定节点。但�
 
 已经记下提交的工作区，上报的 HEAD 必须等于这条基线的 `commit_sha`。不一致时换基线返回 40913，`reason` 为 `head_diverged`，`data` 同时给出 `recordedCommitSha`、`headSha` 和 `targetCommitSha`，并且不改快照、代次。还没有记下提交的空卷不比较 HEAD。
 
+节点轮询 `GET /api/workspace-agent/{id}/runtime` 时会拿到当前 `commitSha`，未绑定为 null。管理器只在期望状态为 `running`、工作树干净且对象已在本地时执行 `git checkout --detach`。有本地修改时保留工作树。对象缺失时不上 IDE，观察状态记为 `failed`。`observe` 不检出。检出使用和状态检查同一套钩子隔离，节点令牌不进入 Git 进程。
+
 迁移按表拆成 V54（作业）、V55（编码任务）、V56（工作区及换基线账本），均为可空列，不为历史行回填虚构快照。作业和编码任务派发载荷仍只含解析后的仓库名与提交，不含 `snapshot_id`。
 
 ## 考虑过的备选方案
@@ -39,6 +41,8 @@ A1 已经能钉住提交，A2 已经能把对应包同步到指定节点。但�
 2026-12-14 在 `deploy/workspace` 运行 `python3 -m unittest working_tree_test.py`，5 项通过。覆盖干净提交、已跟踪修改、未跟踪文件、重命名路径，以及用户 Git 配置和仓库 `core.fsmonitor` 都不会执行。没有启动 code-server，也没有做双机换基线。见[工作树上报计划](../../../../docs/plans/20261214-工作区工作树上报.md)。
 
 同日在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=WorkspaceBaselineTests test`，7 项通过。其中 `retargetRejectsCleanTreeWhoseHeadLeftTheRecordedBaseline` 确认干净但 HEAD 偏离时返回 `head_diverged`，并保留原快照和代次。见[偏离提交计划](../../../../docs/plans/20261214-换基线拒绝偏离的提交.md)。
+
+同日在 `deploy/workspace` 再跑 `python3 -m unittest working_tree_test.py`，9 项通过。`AlignCommitTests` 覆盖干净检出、脏树保留、对象缺失不移动 HEAD，以及 `post-checkout` 钩子不执行。运行时响应里的 `commitSha` 由 `WorkspaceBaselineTests` 核对，连同 `WorkspaceGatewayTests` 共 12 项通过。见[检出计划](../../../../docs/plans/20261214-换基线检出已记录提交.md)。
 
 ## 适用范围
 

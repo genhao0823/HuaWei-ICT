@@ -92,6 +92,7 @@ class WorkspaceBaselineTests {
         assertEquals(COMMIT, row.commitSha());
         assertEquals(REMOTE, row.repositoryId());
         assertEquals(1L, row.bindingGeneration());
+        assertEquals(COMMIT, workspaces.runtime(NODE, row.id()).commitSha());
     }
 
     @Test
@@ -189,11 +190,13 @@ class WorkspaceBaselineTests {
     void projectOwnerCanRetargetEmptyWorkspaceWithoutWorkingTree() {
         insertSync(SNAPSHOT_B, "ready");
         var row = workspaces.register(PROJECT, NODE, OWNER, "Orders", "empty", true, null);
+        assertNull(workspaces.runtime(NODE, row.id()).commitSha());
         login(3);
         var updated = tx.execute(s -> workspaces.retarget(PROJECT, row.id(), UUID.randomUUID(), 1, SNAPSHOT_B));
         assertEquals(SNAPSHOT_B, updated.snapshotId());
         assertEquals(2L, updated.generation());
         assertEquals("c".repeat(40), updated.commitSha());
+        assertEquals("c".repeat(40), workspaces.runtime(NODE, row.id()).commitSha());
     }
 
     private void insertSnapshot(String id, String commit) {

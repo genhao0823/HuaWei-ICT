@@ -38,7 +38,8 @@ public class WorkspaceService {
                             String name, String hostname, boolean active, boolean managed, String desired,
                             long generation, String observed, long observedGeneration, long observedAt,
                             String snapshotId, Long repositoryId, String commitSha, Long bindingGeneration) {}
-    public record Runtime(String id, String hostname, long serverId, long projectId, String desired, long generation) {}
+    public record Runtime(String id, String hostname, long serverId, long projectId, String desired, long generation,
+                          String commitSha) {}
     public record Ticket(String ticket, String origin, long expiresAt) {}
 
     public static final long SESSION_TTL_SECONDS = 1800;
@@ -244,10 +245,10 @@ public class WorkspaceService {
                 .stream().findFirst().orElseThrow(()->new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
         if ("running".equals(row.desired) && (!row.active || !access.canRun(row.ownerId,row.projectId,server))) {
             clearCredentials(List.of(id));
-            return new Runtime(id,row.hostname,server,row.projectId,"sleeping",row.generation+1);
+            return new Runtime(id,row.hostname,server,row.projectId,"sleeping",row.generation+1,row.commitSha());
         }
         return new Runtime(id,row.hostname,server,row.projectId,
-                recovery && "running".equals(row.desired) ? "observe" : row.desired,row.generation);
+                recovery && "running".equals(row.desired) ? "observe" : row.desired,row.generation,row.commitSha());
     }
 
     @Transactional
