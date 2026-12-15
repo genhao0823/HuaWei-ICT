@@ -50,11 +50,14 @@ public class ProjectRunService {
         RunRequest materialized = new RunRequest(request.serverId(), baseline.repository(),
                 baseline.commitSha(), request.requestId(), baseline.snapshotId());
         String newId = UUID.randomUUID().toString();
-        ProjectRun run = store.insertOrRead(newId, projectId, userId, materialized,
-                LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
+        LocalDateTime now = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
+        String digest = ProjectRun.digest(materialized);
+        ProjectRun run = store.insertOrRead(newId, projectId, userId, materialized, now,
+                ProjectRun.ACTION_VERSION, digest, now.plus(ProjectRun.DEADLINE));
         if (run.serverId() != materialized.serverId() || !run.repository().equals(materialized.repository())
                 || !run.commitSha().equals(materialized.commitSha())
-                || !Objects.equals(run.snapshotId(), materialized.snapshotId())) {
+                || !Objects.equals(run.snapshotId(), materialized.snapshotId())
+                || (!run.parameterDigest().isEmpty() && !run.parameterDigest().equals(digest))) {
             throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
         }
         rememberNew(newId, run);
@@ -74,11 +77,14 @@ public class ProjectRunService {
             throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
         }
         String newId = UUID.randomUUID().toString();
-        ProjectRun run = store.insertOrRead(newId, projectId, executorId, request,
-                LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
+        LocalDateTime now = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
+        String digest = ProjectRun.digest(request);
+        ProjectRun run = store.insertOrRead(newId, projectId, executorId, request, now,
+                ProjectRun.ACTION_VERSION, digest, now.plus(ProjectRun.DEADLINE));
         if (run.serverId() != request.serverId() || !run.repository().equals(request.repository())
                 || !run.commitSha().equals(request.commitSha())
-                || !Objects.equals(run.snapshotId(), request.snapshotId())) {
+                || !Objects.equals(run.snapshotId(), request.snapshotId())
+                || (!run.parameterDigest().isEmpty() && !run.parameterDigest().equals(digest))) {
             throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
         }
         rememberNew(newId, run);
@@ -178,7 +184,7 @@ public class ProjectRunService {
         if (run.status().equals("cancelling")) {
             return Optional.of(new Dispatch("job.cancel", Map.of("job_id", run.jobId())));
         }
-        var deadline = run.createdAt().plus(ProjectRun.DEADLINE).toInstant();
+        var deadline = run.deadline().toInstant();
         boolean expired = !deadline.isAfter(clock.instant());
         if (expired || !access.canRun(run.createdBy(), run.projectId(), serverId)) {
             // 从未派发的作业可立即取消；曾派发的只能请求节点核实最终效果。
@@ -238,8 +244,8 @@ public class ProjectRunService {
     @Scheduled(fixedDelay=30000)
     public void expireStaleRuns() {
         LocalDateTime now = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
-        store.cancelExpiredQueued(now.minus(ProjectRun.DEADLINE), now);
-        store.expireStale(now.minus(ProjectRun.DEADLINE).minus(ProjectRun.GRACE), now);
+        store.cancelExpiredQueued(now, now.minus(ProjectRun.DEADLINE), now);
+        store.expireStale(now.minus(ProjectRun.GRACE), now.minus(ProjectRun.DEADLINE).minus(ProjectRun.GRACE), now);
         notifyMergeBuilds(null, null, null);
     }
 

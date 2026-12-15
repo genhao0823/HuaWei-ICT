@@ -447,7 +447,23 @@
           "cancel_reason": {
             "type": "string",
             "nullable": true,
-            "description": "服务端自动请求取消的原因。deadline_exceeded 表示超过了创建后 30 分钟的截止时间，authorization_revoked 表示发起人已不能在目标节点上运行。用户取消或正常结束时为 null。排队作业过了截止时间，即使节点一直离线，也会在 30 秒内被取消并带上原因。"
+            "description": "服务端自动请求取消的原因。deadline_exceeded 表示超过了创建时冻结的截止时间，authorization_revoked 表示发起人已不能在目标节点上运行。用户取消或正常结束时为 null。排队作业过了截止时间，即使节点一直离线，也会在 30 秒内被取消并带上原因。"
+          },
+          "action_version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "创建时冻结的作业协议版本。当前为 1。历史作业不随协议升级改写。"
+          },
+          "parameter_digest": {
+            "type": "string",
+            "pattern": "^$|^[0-9a-f]{64}$",
+            "description": "目标节点、仓库、提交和快照的 SHA-256。不含请求号、输出和密钥。迁移前的作业为空字符串。"
+          },
+          "deadline_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "创建时冻结的截止时间。之后改创建时间不会改它。空表示迁移前的作业，仍按创建时间加 30 分钟。"
           }
         },
         "required": [
@@ -457,7 +473,9 @@
           "repository",
           "commit_sha",
           "status",
-          "created_at"
+          "created_at",
+          "action_version",
+          "parameter_digest"
         ]
       },
       "RunStep": {
