@@ -53,8 +53,14 @@ class SourceIdentityTests {
         db.setURL("jdbc:h2:mem:"+UUID.randomUUID()+";MODE=MySQL;DB_CLOSE_DELAY=-1");
         jdbc=new JdbcTemplate(db);
         new ResourceDatabasePopulator(
+                new ClassPathResource("db/migration/V39__create_project_runs.sql"),
+                new ClassPathResource("db/migration/V41__browser_workspaces.sql"),
+                new ClassPathResource("db/migration/V43__project_coding_tasks.sql"),
                 new ClassPathResource("db/migration/V44__project_github_repositories.sql"),
                 new ClassPathResource("db/migration/V51__repository_source_identity.sql"),
+                new ClassPathResource("db/migration/V54__snapshot_baselines.sql"),
+                new ClassPathResource("db/migration/V55__coding_snapshot_baselines.sql"),
+                new ClassPathResource("db/migration/V56__workspace_snapshot_baselines.sql"),
                 new ClassPathResource("db/migration/V59__repository_entry_origin.sql")).execute(db);
         var gen=KeyPairGenerator.getInstance("RSA");gen.initialize(2048);var keys=gen.generateKeyPair();
         var pem=temp.resolve("app.pem");
@@ -160,6 +166,8 @@ class SourceIdentityTests {
         assertEquals(X,same.currentCommitSha());
         assertEquals(false,same.moved());
         assertNull(same.reason());
+        assertTrue(same.conflicts().isEmpty());
+        assertFalse(same.conflictsTruncated());
 
         mainSha=Y;
         var moved=service.drift(1,pinned.snapshotId());
@@ -368,5 +376,95 @@ class SourceIdentityTests {
         assertEquals(8,linked.remoteId());
         assertEquals(1,(long)jdbc.queryForObject(
                 "SELECT COUNT(*) FROM project_repository_bindings WHERE remote_id=8 AND active=1",Long.class));
+    }
+
+    @Test void movedBranchListsLocalConflictsWithoutAnotherDevelopersWorkspace() {
+        var pinned=service.snapshot(1,8,UUID.randomUUID(),"refs/heads/main",null);
+        mainSha=Y;
+        String mine="00000000-0000-0000-0000-000000000001";
+        String theirs="00000000-0000-0000-0000-000000000002";
+        String uncollected="00000000-0000-0000-0000-000000000003";
+        String untracked="00000000-0000-0000-0000-000000000004";
+        insertWorkspace(mine,5,pinned.snapshotId(),0,0,true);
+        insertWorkspace(theirs,9,pinned.snapshotId(),0,0,true);
+        insertWorkspace(uncollected,5,pinned.snapshotId(),null,null,true);
+        insertWorkspace(untracked,5,pinned.snapshotId(),1,3,true);
+        insertWorkspace("00000000-0000-0000-0000-000000000005",5,pinned.snapshotId(),1,0,true);
+        insertWorkspace("00000000-0000-0000-0000-000000000006",5,pinned.snapshotId(),0,0,false);
+        insertWorkspace("00000000-0000-0000-0000-000000000007",5,"22222222-2222-2222-2222-222222222222",0,0,true);
+        String task="33333333-3333-3333-3333-333333333333";
+        insertCoding(task,pinned.snapshotId(),"running","do-not-leak-prompt");
+        insertCoding("33333333-3333-3333-3333-333333333334",pinned.snapshotId(),"cancelled","done");
+        String job="44444444-4444-4444-4444-444444444444";
+        insertRun(job,pinned.snapshotId(),"running","do-not-leak-output");
+        insertRun("44444444-4444-4444-4444-444444444445",pinned.snapshotId(),"succeeded","kept");
+        when(access.manages(1L)).thenReturn(false);
+        var own=service.drift(1,pinned.snapshotId());
+        assertEquals(true,own.moved());
+        assertEquals(Y,own.currentCommitSha());
+        assertEquals(List.of(
+                conflict("workspace",mine,5,"dirty"),
+                conflict("workspace",uncollected,5,"uncollected"),
+                conflict("workspace",untracked,5,"dirty"),
+                conflict("coding_task",task,5,"running"),
+                conflict("test_run",job,5,"running")),own.conflicts());
+        assertFalse(own.conflictsTruncated());
+        assertFalse(own.toString().contains("do-not-leak-prompt"));
+        assertFalse(own.toString().contains("do-not-leak-output"));
+        assertFalse(own.toString().contains(".example.test"));
+        when(access.manages(1L)).thenReturn(true);
+        assertEquals(theirs,service.drift(1,pinned.snapshotId()).conflicts().get(1).id());
+        repositories.unlink(1,8);
+        mainMissing=true;
+        var unbound=service.drift(1,pinned.snapshotId());
+        assertEquals("binding_inactive",unbound.reason());
+        assertEquals(6,unbound.conflicts().size());
+        assertEquals(mine,unbound.conflicts().getFirst().id());
+    }
+
+    @Test void conflictListStopsAtThirtyTwo() {
+        var pinned=service.snapshot(1,8,UUID.randomUUID(),"refs/heads/main",null);
+        for (int i=0;i<33;i++) {
+            insertWorkspace(String.format("00000000-0000-0000-0000-%012d",i),5,pinned.snapshotId(),0,0,true);
+        }
+        insertCoding("33333333-3333-3333-3333-333333333333",pinned.snapshotId(),"running","later");
+        when(access.manages(1L)).thenReturn(false);
+        var drift=service.drift(1,pinned.snapshotId());
+        assertEquals(32,drift.conflicts().size());
+        assertTrue(drift.conflictsTruncated());
+        assertEquals(String.format("00000000-0000-0000-0000-%012d",0),drift.conflicts().getFirst().id());
+        assertEquals(String.format("00000000-0000-0000-0000-%012d",31),drift.conflicts().get(31).id());
+        assertTrue(drift.conflicts().stream().allMatch(item->"workspace".equals(item.kind())));
+    }
+
+    private static SourceIdentityService.BaselineConflict conflict(String kind,String id,long actor,String state) {
+        return new SourceIdentityService.BaselineConflict(kind,id,actor,state);
+    }
+
+    private void insertWorkspace(String id,long owner,String snapshot,Integer clean,Integer untracked,boolean active) {
+        jdbc.update("""
+                INSERT INTO workspaces
+                  (id,project_id,server_id,owner_id,name,hostname,active,snapshot_id,
+                   working_tree_clean,working_tree_untracked,working_tree_summary)
+                VALUES (?,?,13,?,?,?,?,?,?,?,?)
+                """,id,1L,owner,"ws-"+id.substring(0,8),id+".example.test",active,snapshot,clean,untracked,
+                "secret-host-summary");
+    }
+
+    private void insertCoding(String taskId,String snapshot,String status,String prompt) {
+        jdbc.update("""
+                INSERT INTO project_coding_tasks
+                  (task_id,project_id,server_id,created_by,request_id,repository,base_sha,prompt,
+                   permission_mode,plan_only,status,snapshot_id)
+                VALUES (?,?,13,5,?,?,?,?,?,FALSE,?,?)
+                """,taskId,1L,UUID.randomUUID().toString(),"orders",X,prompt,"build",status,snapshot);
+    }
+
+    private void insertRun(String jobId,String snapshot,String status,String output) {
+        jdbc.update("""
+                INSERT INTO project_runs
+                  (job_id,request_id,project_id,created_by,server_id,repository,commit_sha,snapshot_id,status,output,created_at)
+                VALUES (?,?,?,5,13,'orders',?,?,?,?,CURRENT_TIMESTAMP(6))
+                """,jobId,UUID.randomUUID().toString(),1L,X,snapshot,status,output);
     }
 }
