@@ -51,7 +51,9 @@ class MiddlewarePostgresTests {
         new ResourceDatabasePopulator(
                 new ClassPathResource("db/migration/V38__project_members_environments_and_nodes.sql"),
                 new ClassPathResource("db/migration/V48__node_job_capabilities.sql"),
-                new ClassPathResource("db/migration/V57__middleware_operations.sql")).execute(db);
+                new ClassPathResource("db/migration/V49__project_alert_maintenance.sql"),
+                new ClassPathResource("db/migration/V57__middleware_operations.sql"),
+                new ClassPathResource("db/migration/V66__middleware_operation_alert.sql")).execute(db);
         jdbc.update("INSERT INTO users VALUES (1,'admin','approved'),(2,'user','approved'),(4,'user','approved'),(5,'user','approved')");
         jdbc.update("INSERT INTO servers VALUES (13,0)");
         jdbc.update("INSERT INTO projects(id,name) VALUES (50,'orders'),(51,'other')");
@@ -181,6 +183,42 @@ class MiddlewarePostgresTests {
         assertEquals("cancelled", row.status());
         assertEquals("actor_revoked", row.lastError());
         assertNull(row.outcome());
+    }
+
+    @Test
+    void restoreCitesTheAlertOnTheSameNodeAndRejectsAMismatch() {
+        jdbc.update("""
+                INSERT INTO project_alert_scopes
+                  (alert_id,project_id,server_id,environment,metric,level,current_value,threshold_value,triggered_at)
+                VALUES (9,50,13,'dev','cpu','warning',95,90,CURRENT_TIMESTAMP),
+                       (10,50,99,'dev','cpu','warning',95,90,CURRENT_TIMESTAMP),
+                       (11,51,13,'dev','cpu','warning',95,90,CURRENT_TIMESTAMP)
+                """);
+        UUID request = UUID.randomUUID();
+        var created = middleware.create(PROJECT, request, instanceId, "restore", "logical",
+                "/mnt/backup/orders-pg-001", "/srv/cloide/orders-pg-restored", null, null, null, 9L);
+        assertEquals(9L, created.alertId());
+        var replay = middleware.create(PROJECT, request, instanceId, "restore", "logical",
+                "/mnt/backup/orders-pg-001", "/srv/cloide/orders-pg-restored", null, null, null, 9L);
+        assertEquals(created.operationId(), replay.operationId());
+        assertEquals(ErrorCode.RESOURCE_CONFLICT, assertThrows(BusinessException.class,
+                () -> middleware.create(PROJECT, request, instanceId, "restore", "logical",
+                        "/mnt/backup/orders-pg-001", "/srv/cloide/orders-pg-restored", null, null, null, null))
+                .getErrorCode());
+        assertEquals(ErrorCode.RESOURCE_NOT_FOUND, assertThrows(BusinessException.class,
+                () -> middleware.create(PROJECT, UUID.randomUUID(), instanceId, "restore", "logical",
+                        "/mnt/backup/orders-pg-001", "/srv/cloide/orders-pg-other", null, null, null, 11L))
+                .getErrorCode());
+        assertEquals(ErrorCode.RESOURCE_CONFLICT, assertThrows(BusinessException.class,
+                () -> middleware.create(PROJECT, UUID.randomUUID(), instanceId, "restore", "logical",
+                        "/mnt/backup/orders-pg-001", "/srv/cloide/orders-pg-wrong-node", null, null, null, 10L))
+                .getErrorCode());
+        assertEquals(ErrorCode.INVALID_REQUEST_PARAMETER, assertThrows(BusinessException.class,
+                () -> middleware.create(PROJECT, UUID.randomUUID(), instanceId, "backup", "logical",
+                        "/mnt/backup/orders-pg-001", null, null, null, null, 9L))
+                .getErrorCode());
+        assertNull(middleware.create(PROJECT, UUID.randomUUID(), instanceId, "backup", "logical",
+                "/mnt/backup/orders-pg-002", null, null, null, null).alertId());
     }
 
     private void login(long id) {

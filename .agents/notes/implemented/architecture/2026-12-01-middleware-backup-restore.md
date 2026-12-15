@@ -4,7 +4,7 @@
 
 ## 先说结论
 
-节点上已有 PostgreSQL、Redis、RabbitMQ 的备份与恢复工具，但以前只能在机器上手工执行。现在项目成员通过中控 API 登记实例并发起作业，成功后分别读到「备份已生成」和「已恢复并核验」。作业走独立于 `job.execute` v1 的 `middleware.*` 协议；同一作业的丢失回执只对账，不再第二次调用工具。本轮没有对真实中间件实例做演练，不能把单元测试当成真实验收。
+节点上已有 PostgreSQL、Redis、RabbitMQ 的备份与恢复工具，但以前只能在机器上手工执行。现在项目成员通过中控 API 登记实例并发起作业，成功后分别读到「备份已生成」和「已恢复并核验」。作业走独立于 `job.execute` v1 的 `middleware.*` 协议；同一作业的丢失回执只对账，不再第二次调用工具。恢复作业可以指向触发时已经冻结的项目告警，告警详情列出这次恢复的状态和核验结论。本轮没有对真实中间件实例做演练，不能把单元测试当成真实验收。
 
 ## 问题
 
@@ -13,6 +13,8 @@
 ## 决策
 
 中控只登记实例引用和可对账作业，真正执行仍调用 `deploy/middleware/instance.py` 与 `postgres_pitr.py`。恢复目标必须是新的空目录。节点先发送 `middleware.ready`，并在能力中声明 `middleware.ops.v1`，中控才派发。未声明该能力时返回 `MIDDLEWARE_CAPABILITY_MISSING`（40914），给未合并的快照基线预留 40910–40913。清单新增可选 `middleware` 字段，必须先升级能识别该字段的 Agent 再改清单。
+
+恢复请求可以带上 `alertId`。告警必须属于本项目，并且 `server_id` 与实例节点相同；否则分别是 404 和 409。备份不能带告警编号。告警详情的 `recoveries` 只列出关联作业的状态、发起人和核验结论（成功恢复为 `restored_verified`），完整证据仍在中间件作业上。V66 增加可空 `alert_id`，不回填历史作业。
 
 成功备份的证据至少包含 `sha256` 与 `bytes`。成功恢复时，PostgreSQL 要能说明源库订单、目标订单以及源库仍可写入；PITR 还要包含恢复点名称、实际重放位置，以及点后被排除的订单。Redis 持久型核对键和剩余 TTL，缓存型只记录空缓存并以应用为准。RabbitMQ 分开给出拓扑核对和业务消息 ID。证据不合格时中控拒绝写入成功终态。
 
@@ -25,6 +27,7 @@
 
 - 不要把中间件路径或工具参数放进 `job.execute`。
 - 不要对源实例做原地恢复，也不要在没有真实实例时把夹具结果写成演练通过。
+- 不要把其他节点的告警接到这次恢复上，也不要把备份作业写成告警的恢复记录。
 
 ## 考虑过的备选方案
 
@@ -41,7 +44,7 @@ preview 当时止于 V53，本分支最初从 V54 追加。随后为与未合并
 - 项目成员可以在授权范围内对账备份和恢复，丢回执不会重复执行。
 - 节点必须先升级再写入 `middleware` 配置；未升级节点不会被派发。
 - 真实 Docker 中间件演练（`pitr_smoke.py` / `smoke.py`）仍是待验证项。
-- 迁移现为 V57，可与未合并 A3 的 V54–V56 并行合入 preview；A4 若再追加迁移从 V58 起。
+- 迁移当时为 V57，可与未合并 A3 的 V54–V56 并行合入 preview；A4 从 V58 起。2026-12-14 恢复作业另加可空 `alert_id`（V66），不改 V57。
 
 ## 验证
 
@@ -50,12 +53,15 @@ preview 当时止于 V53，本分支最初从 V54 追加。随后为与未合并
 - 契约与文档：`node scripts/check-openapi.mjs`、`node .agents/skills/hwict-docs/scripts/check-docs-links.mjs`、`node .agents/skills/hwict-notes/scripts/verify-agent-notes.mjs`
 - 计划与协议：[B2 计划](../../../../docs/plans/20261201-B2中间件备份恢复接入中控.md)、[middleware-ops-v1](../../../../docs/protocol/middleware-ops-v1.md)
 - 恢复证据原则仍见[有状态服务的恢复证据](2026-11-12-stateful-recovery-evidence.md)
+2026-12-14 在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=MiddlewarePostgresTests,MiddlewareRedisRabbitTests,OperationsTests test`。`MiddlewarePostgresTests` 6 项、`MiddlewareRedisRabbitTests` 3 项通过；修正夹具后 `OperationsTests` 3 项通过，时间 2026-12-14 16:08（Asia/Shanghai）。覆盖同一节点告警可关联、跨项目 404、跨节点 409、备份不能带告警，以及告警详情只列出关联恢复。同日 OpenAPI 20 份、决策笔记 30 篇、文档链接 193 篇通过。见[告警与恢复计划](../../../../docs/plans/20261214-告警与恢复作业.md)。隔离 MySQL 上的 V66 列类型没有在本机跑，CI 的 Verify Server 会跑 `MiddlewareMySqlValidationIT`。真实中间件演练没有做。
+
 - V57 隔离 MySQL IT：`MiddlewareMySqlValidationIT`（2026-12-03，见 [V57/V58 IT 日志](../../../../docs/logs/20261203-V57V58隔离MySQL集成测试.md)）。`MiddlewareStore` 读取时间原先用 `getTimestamp().toLocalDateTime()`，按 JVM 默认时区还原，要求 JVM 时区与 `DB_TIMEZONE` 一致。2026-12-12 起改为 `getObject(列, LocalDateTime.class)` 按字面量读，不再依赖任何时区，见[数据库会话时区固定为 UTC](2026-12-12-database-session-time-zone-utc.md)。
 
 ## 适用范围
 
 - `server/src/main/java/cloide/server/module/middleware/`
 - `server/src/main/resources/db/migration/V57__middleware_operations.sql`
+- `server/src/main/resources/db/migration/V66__middleware_operation_alert.sql`
 - `agent/internal/middleware/`
 - `docs/openapi/openapi-middleware.json`
 - `docs/protocol/middleware-ops-v1.md`

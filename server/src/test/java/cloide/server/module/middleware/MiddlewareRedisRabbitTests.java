@@ -51,7 +51,8 @@ class MiddlewareRedisRabbitTests {
         new ResourceDatabasePopulator(
                 new ClassPathResource("db/migration/V38__project_members_environments_and_nodes.sql"),
                 new ClassPathResource("db/migration/V48__node_job_capabilities.sql"),
-                new ClassPathResource("db/migration/V57__middleware_operations.sql")).execute(db);
+                new ClassPathResource("db/migration/V57__middleware_operations.sql"),
+                new ClassPathResource("db/migration/V66__middleware_operation_alert.sql")).execute(db);
         jdbc.update("INSERT INTO users VALUES (1,'admin','approved'),(2,'user','approved')");
         jdbc.update("INSERT INTO servers VALUES (13,0)");
         jdbc.update("INSERT INTO projects(id,name) VALUES (50,'orders')");

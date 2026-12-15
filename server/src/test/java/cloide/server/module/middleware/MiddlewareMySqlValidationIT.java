@@ -116,6 +116,7 @@ class MiddlewareMySqlValidationIT {
         assertEquals("datetime(6)", columnType("project_middleware_operations", "finished_at"));
         assertEquals("text", columnType("project_middleware_operations", "evidence_json"));
         assertEquals("char(36)", columnType("project_middleware_operations", "operation_id"));
+        assertEquals("bigint unsigned", columnType("project_middleware_operations", "alert_id"));
 
         String collation = jdbcTemplate.queryForObject("""
                 SELECT table_collation FROM information_schema.tables
@@ -370,7 +371,7 @@ class MiddlewareMySqlValidationIT {
             String status, LocalDateTime deadline, LocalDateTime createdAt) {
         return new MiddlewareStore.MiddlewareOperationRow(operationId, requestId, PROJECT, serverId, 1L, ACTOR,
                 "backup", "postgres", "logical", "/mnt/backup/mysql-it", null, null, null, null, status, deadline,
-                createdAt, createdAt);
+                createdAt, createdAt, null);
     }
 
     /** 真实 MySQL 表的必填列（H2 单测用的是手写最小表）。 */

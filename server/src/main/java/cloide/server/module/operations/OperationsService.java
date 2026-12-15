@@ -36,7 +36,10 @@ public class OperationsService {
             String previousHealthyId, LocalDateTime claimedAt, LocalDateTime reportedAt, LocalDateTime matchedAt) {}
     public record Action(String id, long alertId, long actorId, String action, String releaseId, Long buildNode,
             String rationale, String resultId, String resultStatus, LocalDateTime createdAt) {}
-    public record Detail(Alert alert, List<Change> nearby, List<Change> healthyAtAlert, List<Action> actions) {}
+    public record Recovery(String operationId, long actorId, long serverId, String action, String status,
+            String outcome, String lastError, LocalDateTime finishedAt) {}
+    public record Detail(Alert alert, List<Change> nearby, List<Change> healthyAtAlert, List<Action> actions,
+            List<Recovery> recoveries) {}
 
     private final JdbcTemplate jdbc;
     private final ProjectAccess access;
@@ -142,7 +145,16 @@ public class OperationsService {
                 new DataClassRowMapper<>(Change.class),end,project,a.serverId,a.environment,end,end);
         var actions = jdbc.query(ACTION+" AND h.alert_id=? ORDER BY h.created_at DESC,h.id DESC",
                 new DataClassRowMapper<>(Action.class),project,id);
-        return new Detail(a,nearby,healthy,actions);
+        var recoveries = jdbc.query("""
+                SELECT operation_id,actor_id,server_id,action,status,last_error,finished_at
+                FROM project_middleware_operations WHERE project_id=? AND alert_id=?
+                ORDER BY created_at DESC,operation_id DESC LIMIT 50
+                """, (rs, row) -> new Recovery(rs.getString("operation_id"), rs.getLong("actor_id"),
+                rs.getLong("server_id"), rs.getString("action"), rs.getString("status"),
+                "succeeded".equals(rs.getString("status")) && "restore".equals(rs.getString("action"))
+                        ? "restored_verified" : null,
+                rs.getString("last_error"), rs.getObject("finished_at", LocalDateTime.class)), project, id);
+        return new Detail(a,nearby,healthy,actions,recoveries);
     }
 
     @Transactional(isolation=Isolation.READ_COMMITTED)

@@ -51,7 +51,8 @@ class OperationsTests {
             j.execute("CREATE TABLE users(id BIGINT PRIMARY KEY,role VARCHAR,review_status VARCHAR)");
             var migrations = new ResourceDatabasePopulator();
             for (String file : List.of("V38__project_members_environments_and_nodes.sql","V42__project_artifacts_and_releases.sql",
-                    "V43__project_coding_tasks.sql","V49__project_alert_maintenance.sql","V55__coding_snapshot_baselines.sql")) {
+                    "V43__project_coding_tasks.sql","V49__project_alert_maintenance.sql","V55__coding_snapshot_baselines.sql",
+                    "V57__middleware_operations.sql","V66__middleware_operation_alert.sql")) {
                 migrations.addScript(new ClassPathResource("db/migration/"+file));
             }
             migrations.execute(db);
@@ -93,6 +94,17 @@ class OperationsTests {
         var captured = new AlertRecordVo();
         captured.setId(51L);
         publisher.publishEvent(new AlertTriggeredEvent(11L,captured));
+        jdbc.update("""
+                INSERT INTO project_middleware_operations
+                  (operation_id,request_id,project_id,actor_id,server_id,instance_id,action,kind,mode,archive_path,
+                   target_path,status,alert_id,last_error,deadline,created_at,updated_at,finished_at)
+                VALUES ('44444444-4444-4444-4444-444444444444',?,10,2,11,1,'restore','postgres','logical',
+                        '/mnt/backup/orders','/srv/cloide/orders-restored','succeeded',51,NULL,
+                        CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6)),
+                       ('55555555-5555-5555-5555-555555555555',?,10,2,11,1,'restore','postgres','logical',
+                        '/mnt/backup/orders','/srv/cloide/orders-other','succeeded',NULL,NULL,
+                        CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6))
+                """, UUID.randomUUID().toString(), UUID.randomUUID().toString());
         login(2);
     }
 
@@ -124,7 +136,11 @@ class OperationsTests {
         mvc.perform(get(OPS+"/alerts/51")).andExpect(status().isOk()).andExpect(jsonPath("$.data.nearby.length()").value(2))
                 .andExpect(jsonPath("$.data.nearby[0].id").value(later))
                 .andExpect(jsonPath("$.data.healthyAtAlert[0].id").value(current))
-                .andExpect(jsonPath("$.data.actions.length()").value(0));
+                .andExpect(jsonPath("$.data.actions.length()").value(0))
+                .andExpect(jsonPath("$.data.recoveries.length()").value(1))
+                .andExpect(jsonPath("$.data.recoveries[0].operationId").value("44444444-4444-4444-4444-444444444444"))
+                .andExpect(jsonPath("$.data.recoveries[0].outcome").value("restored_verified"))
+                .andExpect(jsonPath("$.data.recoveries[0].status").value("succeeded"));
         mvc.perform(get(OPS+"/alerts/52")).andExpect(status().isNotFound());
         jdbc.update("UPDATE project_nodes SET project_id=20 WHERE server_id=11");
         login(4);

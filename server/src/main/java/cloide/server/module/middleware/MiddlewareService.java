@@ -69,6 +69,13 @@ public class MiddlewareService {
     @Transactional
     public MiddlewareOperation create(long projectId, UUID requestId, long instanceId, String action, String mode,
             String archivePath, String targetPath, String pointLabel, String baseId, String pointName) {
+        return create(projectId, requestId, instanceId, action, mode, archivePath, targetPath, pointLabel, baseId,
+                pointName, null);
+    }
+
+    @Transactional
+    public MiddlewareOperation create(long projectId, UUID requestId, long instanceId, String action, String mode,
+            String archivePath, String targetPath, String pointLabel, String baseId, String pointName, Long alertId) {
         access.requireDeveloper(projectId);
         if (requestId == null || (!"backup".equals(action) && !"restore".equals(action))) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
@@ -79,6 +86,7 @@ public class MiddlewareService {
         }
         MiddlewareInstance instance = store.requireInstance(projectId, instanceId);
         access.requireRun(projectId, instance.serverId());
+        Long linkedAlert = linkedAlert(projectId, action, instance.serverId(), alertId);
         if (!capabilities.supportsAction(projectId, instance.serverId(), ACTION)) {
             throw new BusinessException(ErrorCode.MIDDLEWARE_CAPABILITY_MISSING);
         }
@@ -110,7 +118,7 @@ public class MiddlewareService {
             if (row.instanceId() != instanceId || !row.action().equals(action) || !row.mode().equals(resolvedMode)
                     || !row.archivePath().equals(archive) || !Objects.equals(row.targetPath(), target)
                     || !Objects.equals(row.pointLabel(), label) || !Objects.equals(row.baseId(), base)
-                    || !Objects.equals(row.pointName(), point)) {
+                    || !Objects.equals(row.pointName(), point) || !Objects.equals(row.alertId(), linkedAlert)) {
                 throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
             }
             return row;
@@ -118,7 +126,7 @@ public class MiddlewareService {
         LocalDateTime created = now();
         var row = new MiddlewareStore.MiddlewareOperationRow(UUID.randomUUID().toString(), requestId.toString(),
                 projectId, instance.serverId(), instance.id(), actor, action, instance.kind(), resolvedMode,
-                archive, target, label, base, point, "queued", created.plus(DEADLINE), created, created);
+                archive, target, label, base, point, "queued", created.plus(DEADLINE), created, created, linkedAlert);
         try {
             store.insertOperation(row);
         } catch (DuplicateKeyException e) {
@@ -129,6 +137,22 @@ public class MiddlewareService {
         MiddlewareOperation createdRow = store.read(projectId, row.operationId());
         wake(instance.serverId());
         return createdRow;
+    }
+
+    private Long linkedAlert(long projectId, String action, long serverId, Long alertId) {
+        if (alertId == null) {
+            return null;
+        }
+        // 备份不指向告警：告警账本要能对上一次恢复，而不是每一次预先备份。
+        if (!"restore".equals(action)) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+        }
+        long alertServer = store.alertServer(projectId, alertId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+        if (alertServer != serverId) {
+            throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
+        }
+        return alertId;
     }
 
     public List<MiddlewareOperation> listOperations(long projectId) {
