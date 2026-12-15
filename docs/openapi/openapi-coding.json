@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "工程编码任务与 Pi 节点",
-    "version": "1.1.0"
+    "version": "1.2.0"
   },
   "paths": {
     "/api/projects/{projectId}/coding-tasks": {
@@ -302,6 +302,84 @@
           },
           "404": {
             "description": "项目资源不存在"
+          },
+          "409": {
+            "description": "任务状态、幂等键或授权摘要冲突"
+          }
+        }
+      }
+    },
+    "/api/projects/{projectId}/coding-tasks/{taskId}/subtasks": {
+      "get": {
+        "operationId": "listCodingSubtasks",
+        "summary": "查询指定父任务的直属子任务，按创建时间与任务标识升序最多 50 条",
+        "security": [
+          {
+            "UserJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "taskId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Task"
+                      }
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数或事件无效"
+          },
+          "401": {
+            "description": "缺少有效凭据"
+          },
+          "403": {
+            "description": "不具备项目或节点权限"
+          },
+          "404": {
+            "description": "项目或父任务不存在"
           },
           "409": {
             "description": "任务状态、幂等键或授权摘要冲突"
@@ -670,12 +748,20 @@
             ]
           },
           "plan": {
-            "type": "boolean"
+            "type": "boolean",
+            "nullable": true,
+            "description": "只读计划开关。缺省时继承父任务的 plan；顶层任务缺省为 false。父任务为只读时子任务不能传 false。"
           },
           "snapshotId": {
             "type": "string",
             "format": "uuid",
             "description": "A1 提交快照。可单独使用；与 repository、baseSha 同时出现时必须指向同一仓库和提交。"
+          },
+          "parentTaskId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "description": "父编码任务标识。提供时须锁定并校验父任务开放、同项目负责人或发起人、目标节点与基准一致、嵌套不超过 3 层；mode 与 plan 缺省继承父任务且只能收窄不能放宽（放宽返回 403 并带结构化原因）。仓库与提交省略时继承父任务。"
           }
         },
         "required": [
@@ -683,7 +769,7 @@
           "serverId",
           "prompt"
         ],
-        "description": "创建编码任务。须提供 snapshotId，或同时提供 repository 与 baseSha。新旧来源同时出现时提交与仓库必须与快照一致，否则返回 40910。仅使用快照时，目标节点须已有该快照的 ready 同步，否则返回 40911；绑定失效返回 40912。"
+        "description": "创建编码任务。顶层任务须提供 snapshotId，或同时提供 repository 与 baseSha；子任务省略这组基准字段时继承父任务基准，显式提供时必须与父任务一致。新旧来源同时出现时提交与仓库必须与快照一致，否则返回 40910。仅使用快照时，目标节点须已有该快照的 ready 同步，否则返回 40911；绑定失效返回 40912。子任务受父任务状态、目标节点、基准、嵌套深度及权限收窄约束，失败返回 403 或 409 并带结构化原因。"
       },
       "Task": {
         "type": "object",
@@ -771,6 +857,12 @@
             "format": "date-time",
             "nullable": true,
             "description": "当前待决审批的截止时间，超时后不能再批准；没有待决审批或历史任务为空"
+          },
+          "parentTaskId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "description": "父编码任务标识；顶层任务为 null。"
           }
         },
         "required": [

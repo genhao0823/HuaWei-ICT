@@ -106,6 +106,7 @@
 | V108 | cluster_instance_evictions | 管理员清理已停止/心跳过期中控实例遗留连接归属与派发租约的幂等只追加审计，记录删除行数，不保存 Token 或会话 |
 | V109 | alert_notifications.event_type | 排程时冻结的通知类型（triggered/resolved），避免告警恢复后重试触发通知错发恢复文案；历史行默认 triggered |
 | V110 | credential_key_reencryptions | 企业凭据主密钥多版本轮换的存量重加密只追加审计。按 `(actor_id, request_id)` 幂等，记录目标密钥 ID、四张表重写/已为当前密钥计数与 UTC 时间，不保存密钥、明文凭据或密文原文 |
+| V111 | project_coding_tasks.parent_task_id / idx_coding_parent | 编码任务父子关系。顶层任务该列为空，子任务只继承父任务基准并可沿父任务收窄权限；`(project_id, parent_task_id, created_at)` 索引支持按父任务查询直属子任务 |
 
 ## 3. 关键约束与幂等
 
