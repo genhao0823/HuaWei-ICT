@@ -53,6 +53,7 @@ final class AcceptanceFixture {
                 script("V87__server_drains.sql"),
                 script("V88__project_job_quotas.sql"),
                 script("V89__project_artifact_retention.sql"),
+                script("V103__artifact_digest_locks.sql"),
                 script("V91__project_member_audit.sql"),
                 script("V92__project_run_log_retention.sql"),
                 script("V93__project_deployment_manifests.sql"),

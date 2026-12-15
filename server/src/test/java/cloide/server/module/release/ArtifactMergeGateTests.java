@@ -58,7 +58,8 @@ class ArtifactMergeGateTests {
                 new ClassPathResource("db/migration/V50__artifact_build_origin.sql"),
                 new ClassPathResource("db/migration/V58__merge_build_runs.sql"),
                 new ClassPathResource("db/migration/V68__artifact_source_architecture.sql"),
-                new ClassPathResource("db/migration/V85__artifact_source_toolchains.sql")).execute(source);
+                new ClassPathResource("db/migration/V85__artifact_source_toolchains.sql"),
+                new ClassPathResource("db/migration/V103__artifact_digest_locks.sql")).execute(source);
         jdbc = new JdbcTemplate(source);
         jdbc.execute("""
                 CREATE TABLE servers(id BIGINT PRIMARY KEY, deleted INT, agent_token_revoked_at TIMESTAMP NULL);

@@ -116,6 +116,62 @@ class ArtifactRetentionMySqlValidationIT {
         assertEquals(null, retentions.get(PROJECT).retentionDays());
     }
 
+    @Test
+    void v103AddsArtifactDigestLockTableOnMySql() {
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '103' AND success = 1", Integer.class));
+        assertEquals(4, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                WHERE table_schema = DATABASE() AND table_name = 'artifact_digest_locks'
+                """, Integer.class));
+        assertEquals("char(64)", jdbc.queryForObject("""
+                SELECT column_type FROM information_schema.columns
+                WHERE table_schema = DATABASE() AND table_name = 'artifact_digest_locks' AND column_name = 'digest'
+                """, String.class));
+        Integer expiry = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.statistics
+                WHERE table_schema = DATABASE() AND table_name = 'artifact_digest_locks'
+                  AND index_name = 'idx_artifact_digest_locks_expiry'
+                """, Integer.class);
+        assertEquals(1, expiry);
+    }
+
+    @Test
+    void digestLockSerializesAcrossMySqlConnections() throws Exception {
+        String digest = "b".repeat(64);
+        var held = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            var first = executor.submit(() -> ArtifactBlobLocks.call(jdbc, clock, digest, () -> {
+                held.countDown();
+                try {
+                    if (!release.await(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                        throw new java.io.IOException("test timeout");
+                    }
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new java.io.IOException("interrupted", interrupted);
+                }
+                return "first";
+            }));
+            assertTrue(held.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            var busy = org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException.class,
+                    () -> ArtifactBlobLocks.call(jdbc, clock, digest, () -> "second",
+                            java.time.Duration.ofMinutes(1), java.time.Duration.ofMillis(200)));
+            assertEquals("artifact digest lock timeout", busy.getMessage());
+            release.countDown();
+            assertEquals("first", first.get(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(0, count("SELECT COUNT(*) FROM artifact_digest_locks WHERE digest=?", digest));
+            assertEquals("third", ArtifactBlobLocks.call(jdbc, clock, digest, () -> "third",
+                    java.time.Duration.ofMinutes(1), java.time.Duration.ofMillis(500)));
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+            jdbc.update("DELETE FROM artifact_digest_locks WHERE digest=?", digest);
+        }
+    }
+
     private String artifact(long project, String createdAt, String content) {
         String id = UUID.randomUUID().toString();
         String sha;

@@ -86,6 +86,7 @@ public class ArtifactRetentionService {
         int blobsDeleted = 0;
         int blobFailures = 0;
         LocalDateTime now = now();
+        jdbc.update("DELETE FROM artifact_digest_locks WHERE locked_until < ?", now.minusHours(1));
         for (Policy policy : policies) {
             if (policy.days() < 1 || policy.days() > MAX_RETENTION_DAYS) {
                 log.warn("artifact retention policy skipped for project {}: invalid days {}", policy.project(), policy.days());
@@ -131,7 +132,7 @@ public class ArtifactRetentionService {
 
     private Removal remove(long project, Candidate candidate) {
         try {
-            return ArtifactBlobLocks.call(candidate.sha256(), () -> {
+            return ArtifactBlobLocks.call(jdbc, clock, candidate.sha256(), () -> {
                 int removed = jdbc.update("DELETE FROM project_artifacts WHERE project_id=? AND id=?",
                         project, candidate.id());
                 if (removed != 1) {
