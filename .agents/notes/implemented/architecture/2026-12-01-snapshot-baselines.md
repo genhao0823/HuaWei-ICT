@@ -18,6 +18,8 @@ A1 已经能钉住提交，A2 已经能把对应包同步到指定节点。但�
 
 受管工作区的管理器在每轮心跳之后检查配置里的宿主机 `repository` 目录。它执行 `git rev-parse` 和 `git status --porcelain=v1 -z`，把代次、40 位 HEAD、是否有已跟踪改动、未跟踪文件数量和至多 32 条路径发给上述接口。命令固定 `core.hooksPath=/dev/null`、清空 fsmonitor、禁止 SSH 和协议传输，并且使用一份不含节点令牌、也不读取用户 Git 配置的环境。没有提交、git 不可用、输出超过 256KiB 的前半段无法证明干净，或 5 秒内没有结果时，这一轮不上报。子模块使用 `--ignore-submodules=dirty`：提交或已跟踪内容变了算脏，子模块内部仅有未跟踪文件不单独挡住换基线。
 
+已经记下提交的工作区，上报的 HEAD 必须等于这条基线的 `commit_sha`。不一致时换基线返回 40913，`reason` 为 `head_diverged`，`data` 同时给出 `recordedCommitSha`、`headSha` 和 `targetCommitSha`，并且不改快照、代次。还没有记下提交的空卷不比较 HEAD。
+
 迁移按表拆成 V54（作业）、V55（编码任务）、V56（工作区及换基线账本），均为可空列，不为历史行回填虚构快照。作业和编码任务派发载荷仍只含解析后的仓库名与提交，不含 `snapshot_id`。
 
 ## 考虑过的备选方案
@@ -35,6 +37,8 @@ A1 已经能钉住提交，A2 已经能把对应包同步到指定节点。但�
 从仓库根加载 JDK 21 环境后，在 `server/` 运行 `sh ./mvnw -B -ntp test`，并运行 `node scripts/check-openapi.mjs`。聚焦用例包括 `SourceBaselineServiceTests`、`ProjectRunBaselineTests`、`WorkspaceBaselineTests`、`CodingBaselineTests` 和 `SourceBaselineGateTests`。2026-12-01 在本机得到 970 项测试全部通过，OpenAPI 17 份契约通过。计划与过程见[开发计划](../../../../docs/plans/20261201-A3统一快照基线.md)和[开发日志](../../../../docs/logs/20261201-A3统一快照基线.md)。本轮未跑真实 MySQL 迁移 IT。
 
 2026-12-14 在 `deploy/workspace` 运行 `python3 -m unittest working_tree_test.py`，5 项通过。覆盖干净提交、已跟踪修改、未跟踪文件、重命名路径，以及用户 Git 配置和仓库 `core.fsmonitor` 都不会执行。没有启动 code-server，也没有做双机换基线。见[工作树上报计划](../../../../docs/plans/20261214-工作区工作树上报.md)。
+
+同日在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=WorkspaceBaselineTests test`，7 项通过。其中 `retargetRejectsCleanTreeWhoseHeadLeftTheRecordedBaseline` 确认干净但 HEAD 偏离时返回 `head_diverged`，并保留原快照和代次。见[偏离提交计划](../../../../docs/plans/20261214-换基线拒绝偏离的提交.md)。
 
 ## 适用范围
 
