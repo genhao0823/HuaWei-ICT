@@ -90,6 +90,7 @@
 | V92 | project_run_log_retentions | 项目作业日志保留策略。只清理过期终态作业的分段日志，签收账本锚定的合并运行日志永久保护；没有策略不清理 |
 | V93 | project_deployment_manifests | 项目部署清单确认版本。按项目和版本唯一保存校验后的规范化 cloide.dev/v1alpha1 JSON、摘要、确认人和幂等请求号 |
 | V94 | project_coding_tasks.approval_requested_at / approval_expires_at | 编码任务待决变更审批的请求与截止时间。有效期内可批准，超时后自动拒绝并让节点继续；历史行为空值 |
+| V95 | server_upgrade_rollouts、server_upgrade_rollout_nodes | 节点滚动升级批次。按顺序逐台排空、检查在途工作、管理员确认后解除排空并切到下一台；可取消未完成节点 |
 
 ## 3. 关键约束与幂等
 
