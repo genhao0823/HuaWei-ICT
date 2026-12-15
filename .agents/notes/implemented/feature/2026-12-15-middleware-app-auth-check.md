@@ -16,7 +16,7 @@
 - 复用 `middleware.ops.v1` WebSocket 连接，新增 `middleware.auth_check`、`middleware.auth_accepted`、`middleware.auth_result`、`middleware.auth_result.ack` 帧；不带密码。节点只读取管理员清单里登记的实例目录，执行 `instance.py auth-check`。
 - `instance.py auth-check` 从实例目录读取 `app` 凭据并校验 64 位十六进制格式，通过标准输入传给容器内命令：PostgreSQL 执行 `SELECT 1`、Redis 以 `orders_app` 用户执行 `PING`、RabbitMQ 调用 `rabbitmqctl authenticate_user`。脚本不输出密码；失败给出有界且不含凭据的说明。
 - V104 `project_connection_auth_checks` 记录检查，按 `(project_id, actor_id, request_id)` 幂等；`authenticated` 在节点回报前为空。成功返回 `true` 并清空说明；失败必须有非空说明；相同终态重放幂等，不同终态冲突；截止时间 5 分钟加 5 分钟宽限后无回执记 `uncertain/deadline_exceeded`。
-- 节点排空时尚未下发的检查记 `cancelled/node_draining`；派发阶段发现实例登记已移除记 `failed/instance_not_found`，不伪造认证结果。检查只读，不修改中间件数据。
+- 节点排空时尚未下发的检查记 `cancelled/node_draining`；派发阶段发现实例登记已移除记 `failed/instance_not_found`，不伪造认证结果。检查只读，不修改中间件数据。真实容器演练暴露官方 PostgreSQL 镜像默认回环 host `trust` 会让错误密码假通过；因此新实例 compose 使用 `POSTGRES_HOST_AUTH_METHOD=scram-sha-256`，且 `up` 对实例执行 `harden_postgres_auth`：保留容器内 local socket 管理员维护，把回环 host 改为 `scram-sha-256` 并补齐通用 TCP 规则后重载，已初始化实例下次 `up` 同样收紧。
 - 与现有 TCP 连接检查分开：TCP 是否通和账号是否能登录是两个证据，调用方可以分别发起。
 
 ## 考虑过的备选方案
@@ -33,11 +33,11 @@
 - 旧 Agent 不认识新帧，不支持认证检查；中控排队检查会在宽限后变为 `uncertain`，升级 Agent 后重试即可。
 - 节点重复收到同一 `check_id` 时忽略正在运行的检查；结果丢失后中控可能重派，认证检查只读，重复执行不会改数据。
 - 说明固定限 64 字符且清理控制字符；RabbitMQ 容器内短暂进程参数含密码，属于容器内管理员本地事实，脚本 stdout/stderr 和帧中不输出密码。
-- 尚未在真实三类中间件容器上执行成功/失败演练；H2 与隔离 MySQL 只验证中控方言和状态机。
+- 已在真实 PostgreSQL、Redis 缓存/持久型和 RabbitMQ 一次性实例上验证正确凭据通过、错误凭据拒绝及恢复目标可认证，并清理容器/卷/网络/临时目录；PostgreSQL 的默认 loopback `trust` 假通过问题已随此验证修复。真实业务应用路径与企业密钥系统接入仍待复验。
 
 ## 验证
 
-H2 `OperationsTests` 覆盖发起、幂等、派发字段、接单、错误节点、失败冲突、成功清空说明、节点排空、权限与跨项目隔离，以及实例缺失和截止超时；`MiddlewareAuthChannelTests` 覆盖新帧路由与确认；Go `internal/middleware/auth_test.go` 覆盖 Agent 接受/结果帧、非法请求和说明截断；隔离 MySQL `ConnectionAuthCheckMySqlValidationIT` 覆盖 V104 DDL 与完整状态流。详情见[开发日志](../../../../docs/logs/20261215-中间件应用级认证检查.md)。
+H2 `OperationsTests` 覆盖发起、幂等、派发字段、接单、错误节点、失败冲突、成功清空说明、节点排空、权限与跨项目隔离，以及实例缺失和截止超时；`MiddlewareAuthChannelTests` 覆盖新帧路由与确认；Go `internal/middleware/auth_test.go` 覆盖 Agent 接受/结果帧、非法请求和说明截断；隔离 MySQL `ConnectionAuthCheckMySqlValidationIT` 覆盖 V104 DDL 与完整状态流；`deploy/middleware/smoke.py` 在 CI 与 susumonitor 真实四类中间件容器上验证源实例/恢复目标正确凭据通过、错误凭据拒绝且不泄露密码。详情见[开发日志](../../../../docs/logs/20261215-中间件应用级认证检查.md)。
 
 ## 适用范围
 

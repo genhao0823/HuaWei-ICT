@@ -57,6 +57,6 @@ python3 postgres_pitr.py restore-new /srv/cloide/orders-review /mnt/backup/order
 
 恢复工具在新实例校验基础备份清单和目标 WAL 摘要，通过只读挂载回放，核对系统标识与实际重放 LSN。模板管理员及业务角色更换为目标实例的新密码，源集群的其他角色、授权和数据仍保留其恢复点状态，企业需单独核对和轮换。目标不发布宿主机端口；完成业务核查后再绑定网络和凭据。保留失败目录查证原因，以另一新目录重试。可运行 `python3 pitr_smoke.py --image postgres@sha256:...` 验证真实恢复点前后的订单及目标的独立写入。[PostgreSQL 恢复目标](https://www.postgresql.org/docs/18/recovery-target-settings.html)
 
-`auth-check` 退出码 0 表示应用账号认证通过；失败只输出有界、不含凭据的说明。它只验证认证，不修改账号、拓扑或业务数据。
+`auth-check` 退出码 0 表示应用账号认证通过；失败只输出有界、不含凭据的说明。它只验证认证，不修改账号、拓扑或业务数据。`up` 会把 PostgreSQL 所有 TCP 连接（含 `127.0.0.1` 和 `::1`）收紧为 `scram-sha-256`，保留容器内 local socket 给管理员维护；新实例 compose 同时声明 `POSTGRES_HOST_AUTH_METHOD=scram-sha-256`。`smoke.py` 会在源实例和恢复目标上分别确认正确凭据通过、错误凭据被拒绝。
 
 本工具目前由节点管理员运行。自动调度、跨机 S3 归档、审计索引、容量告警与多副本故障切换属于后续工作。[独立实例验收记录](verification.md)
