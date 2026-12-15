@@ -6,8 +6,10 @@ import static org.mockito.Mockito.*;
 import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
 import cloide.server.module.project.service.ProjectAccess;
+import cloide.server.module.repository.GitHubApp;
 import cloide.server.module.repository.MergeBuildService;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.UUID;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.AfterEach;
@@ -21,6 +23,7 @@ import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 /** 发布溯源只读：按已落库的制品、作业与合并运行拼证据，不为历史行回填虚构合并证明。 */
 class ReleaseProvenanceTests {
     private final ProjectAccess access = mock(ProjectAccess.class);
+    private final GitHubApp github = mock(GitHubApp.class);
     private JdbcTemplate jdbc;
     private ReleaseProvenanceService provenance;
 
@@ -36,14 +39,15 @@ class ReleaseProvenanceTests {
                 new ClassPathResource("db/migration/V52__project_runs_sweep_index.sql"),
                 new ClassPathResource("db/migration/V54__snapshot_baselines.sql"),
                 new ClassPathResource("db/migration/V64__project_runs_cancel_reason.sql"),
-                new ClassPathResource("db/migration/V58__merge_build_runs.sql")).execute(db);
+                new ClassPathResource("db/migration/V58__merge_build_runs.sql"),
+                new ClassPathResource("db/migration/V51__repository_source_identity.sql")).execute(db);
         jdbc = new JdbcTemplate(db);
         var factory = new DefaultListableBeanFactory();
         var merges = new MergeBuildService(jdbc, access, mock(cloide.server.module.repository.RepositoryService.class),
                 factory.getBeanProvider(cloide.server.module.job.ProjectRunService.class),
                 java.time.Clock.systemUTC());
         factory.registerSingleton("mergeBuildService", merges);
-        provenance = new ReleaseProvenanceService(jdbc, access, factory.getBeanProvider(MergeBuildService.class));
+        provenance = new ReleaseProvenanceService(jdbc, access, factory.getBeanProvider(MergeBuildService.class), github);
     }
 
     @AfterEach
@@ -135,5 +139,131 @@ class ReleaseProvenanceTests {
         assertEquals(snapshot, view.snapshotId());
         assertEquals("succeeded", view.testStatus());
         assertEquals("signed", view.signatureEvidence());
+    }
+
+    @Test
+    void commitListsItsDeploymentsAndHidesAnotherProject() {
+        String commit = "a".repeat(40);
+        String testArtifact = insertArtifact(UUID.randomUUID().toString(), 11L, "1".repeat(64), commit);
+        String prodArtifact = insertArtifact(UUID.randomUUID().toString(), 11L, "2".repeat(64), commit);
+        String otherArtifact = insertArtifact(UUID.randomUUID().toString(), 11L, "3".repeat(64), "b".repeat(40));
+        String testRelease = insertRelease(testArtifact, "test", 1, null, "probe-secret-text", "2026-12-14 00:00:01");
+        String prodRelease = insertRelease(prodArtifact, "prod", 1, null, "probe-secret-text", "2026-12-14 00:00:02");
+        String otherRelease = insertRelease(otherArtifact, "test", 2, null, "kept", "2026-12-14 00:00:03");
+        jdbc.update("UPDATE project_releases SET project_id=2 WHERE id=?", prodRelease);
+        jdbc.update("UPDATE project_artifacts SET project_id=2 WHERE id=?", prodArtifact);
+        var own = provenance.deployments(1, commit);
+        assertEquals(List.of(testRelease), own.deployments().stream().map(ReleaseProvenanceService.Deployment::releaseId).toList());
+        assertEquals("test", own.deployments().getFirst().environment());
+        assertFalse(own.deploymentsTruncated());
+        assertFalse(own.toString().contains("probe-secret-text"));
+        assertTrue(provenance.deployments(2, commit).deployments().stream()
+                .map(ReleaseProvenanceService.Deployment::releaseId).toList().contains(prodRelease));
+        assertEquals(List.of(otherRelease), provenance.deployments(1, "b".repeat(40)).deployments().stream()
+                .map(ReleaseProvenanceService.Deployment::releaseId).toList());
+        assertTrue(provenance.deployments(2, "b".repeat(40)).deployments().isEmpty());
+        assertEquals(ErrorCode.INVALID_REQUEST_PARAMETER, assertThrows(BusinessException.class,
+                () -> provenance.deployments(1, "short")).getErrorCode());
+    }
+
+    @Test
+    void deploymentListStopsAtThirtyTwo() {
+        String commit = "c".repeat(40);
+        for (int i = 0; i < 33; i++) {
+            String artifact = insertArtifact(UUID.randomUUID().toString(), 11L, String.format("%064x", i), commit);
+            insertRelease(artifact, "test", i + 1, null, "later", "2026-12-14 00:00:" + String.format("%02d", i));
+        }
+        var page = provenance.deployments(1, commit);
+        assertEquals(32, page.deployments().size());
+        assertTrue(page.deploymentsTruncated());
+        assertEquals(33, page.deployments().getFirst().generation());
+        assertEquals(2, page.deployments().get(31).generation());
+    }
+
+    @Test
+    void changesNamesPathsAgainstPreviousHealthyRelease() {
+        String base = "a".repeat(40);
+        String head = "b".repeat(40);
+        String baseArtifact = insertArtifact(UUID.randomUUID().toString(), 11L, "4".repeat(64), base);
+        String headArtifact = insertArtifact(UUID.randomUUID().toString(), 11L, "5".repeat(64), head);
+        String previous = insertRelease(baseArtifact, "test", 1, null, "probe-secret-text", "2026-12-14 00:00:01");
+        String release = insertRelease(headArtifact, "test", 2, previous, "probe-secret-text", "2026-12-14 00:00:02");
+        bind(8, "acme", "orders");
+        when(github.changedPaths(8, "acme", "orders", base, head)).thenReturn(new GitHubApp.ComparePaths(List.of(
+                new GitHubApp.ChangedPath("Order.java", null, "modified"),
+                new GitHubApp.ChangedPath("../secret", null, "modified"),
+                new GitHubApp.ChangedPath("Pay.java", "../old", "renamed")), false, false));
+        var view = provenance.changes(1, release);
+        assertEquals(base, view.baseCommitSha());
+        assertEquals(head, view.headCommitSha());
+        assertEquals(previous, view.previousReleaseId());
+        assertNull(view.reason());
+        assertTrue(view.pathsTruncated());
+        assertEquals(List.of(
+                new ReleaseProvenanceService.ReleasePath("Order.java", null, "modified"),
+                new ReleaseProvenanceService.ReleasePath("Pay.java", null, "renamed")), view.paths());
+        assertFalse(view.toString().contains("probe-secret-text"));
+        assertFalse(view.toString().contains("secret-patch"));
+        assertEquals(ErrorCode.RESOURCE_NOT_FOUND, assertThrows(BusinessException.class,
+                () -> provenance.changes(2, release)).getErrorCode());
+        when(github.changedPaths(8, "acme", "orders", base, head)).thenReturn(new GitHubApp.ComparePaths(List.of(
+                new GitHubApp.ChangedPath("Order.java", null, "modified")), true, true));
+        var huge = provenance.changes(1, release);
+        assertEquals("diff_too_large", huge.reason());
+        assertTrue(huge.pathsTruncated());
+        assertEquals("Order.java", huge.paths().getFirst().path());
+    }
+
+    @Test
+    void changesDoesNotCallGitHubWithoutAUniqueActiveBinding() {
+        String artifact = insertArtifact(UUID.randomUUID().toString(), null, "6".repeat(64), "a".repeat(40));
+        String first = insertRelease(artifact, "test", 1, null, "none", "2026-12-14 00:00:01");
+        var missing = provenance.changes(1, first);
+        assertEquals("no_previous_healthy", missing.reason());
+        assertNull(missing.baseCommitSha());
+        String same = insertRelease(artifact, "prod", 1, first, "none", "2026-12-14 00:00:02");
+        assertEquals("same_commit", provenance.changes(1, same).reason());
+        String movedArtifact = insertArtifact(UUID.randomUUID().toString(), null, "7".repeat(64), "b".repeat(40));
+        String moved = insertRelease(movedArtifact, "staging", 1, first, "none", "2026-12-14 00:00:03");
+        assertEquals("binding_inactive", provenance.changes(1, moved).reason());
+        assertEquals("b".repeat(40), provenance.changes(1, moved).headCommitSha());
+        bind(8, "acme", "orders");
+        bind(9, "other", "orders");
+        assertEquals("ambiguous_repository", provenance.changes(1, moved).reason());
+        verify(github, never()).changedPaths(anyLong(), any(), any(), any(), any());
+    }
+
+    private void bind(long remoteId, String owner, String repo) {
+        jdbc.update("""
+                INSERT INTO project_repository_bindings
+                  (project_id,remote_id,owner_name,repo_name,default_branch,installation_id,generation,active,linked_by)
+                VALUES (1,?,?,?,'main',17,1,1,5)
+                """, remoteId, owner, repo);
+    }
+
+    private String insertArtifact(String runId, Long sourceNode, String sha, String commit) {
+        String id = UUID.randomUUID().toString();
+        jdbc.update("""
+                INSERT INTO project_artifacts
+                  (id,project_id,run_id,repository,commit_sha,kind,sha256,byte_count,uploaded_by,created_at,source_node_id)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                """, id, 1, runId, "orders", commit, "static-tar", sha, 4, 5, "2026-12-14 00:00:00", sourceNode);
+        return id;
+    }
+
+    private String insertRelease(String artifactId, String env, long generation, String previous, String evidence,
+            String createdAt) {
+        jdbc.update("""
+                INSERT INTO release_targets (project_id,environment,service,generation) VALUES (1,?,?,?)
+                ON DUPLICATE KEY UPDATE generation=generation
+                """, env, "orders", generation);
+        String id = UUID.randomUUID().toString();
+        jdbc.update("""
+                INSERT INTO project_releases
+                  (id,request_id,project_id,environment,service,server_id,generation,action,artifact_id,
+                   previous_healthy_id,status,evidence,requested_by,created_at)
+                VALUES (?,?,1,?,?,11,?,'deploy',?,?,'healthy',?,5,?)
+                """, id, UUID.randomUUID().toString(), env, "orders", generation, artifactId, previous, evidence, createdAt);
+        return id;
     }
 }

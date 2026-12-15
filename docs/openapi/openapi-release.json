@@ -921,6 +921,84 @@
           }
         }
       }
+    },
+    "/api/projects/{projectId}/releases/{releaseId}/changes": {
+      "parameters": [
+        {
+          "name": "projectId",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "integer", "format": "int64" }
+        },
+        {
+          "name": "releaseId",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "string", "format": "uuid" }
+        }
+      ],
+      "get": {
+        "operationId": "getReleaseChanges",
+        "summary": "对照这次发布和上一健康发布的提交，并点名变化路径",
+        "responses": {
+          "200": {
+            "description": "成功。reason 为空表示已向当前绑定的仓库取过路径。补丁正文不返回。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/ReleaseChanges" }
+                  }
+                }
+              }
+            }
+          },
+          "404": { "description": "发布不存在" }
+        }
+      }
+    },
+    "/api/projects/{projectId}/deployments": {
+      "parameters": [
+        {
+          "name": "projectId",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "integer", "format": "int64" }
+        },
+        {
+          "name": "commitSha",
+          "in": "query",
+          "required": true,
+          "schema": { "type": "string", "pattern": "^[0-9a-f]{40}$" }
+        }
+      ],
+      "get": {
+        "operationId": "listDeploymentsByCommit",
+        "summary": "按提交反查本项目里用过这份提交的发布",
+        "responses": {
+          "200": {
+            "description": "成功。没有发布时列表为空，不表示其他项目是否使用过该提交。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/Deployments" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "提交 SHA 格式不正确" }
+        }
+      }
     }
   },
   "components": {
@@ -1352,6 +1430,62 @@
           "artifactSha256",
           "source"
         ]
+      },
+      "ReleasePath": {
+        "type": "object",
+        "description": "两次提交之间的一个路径。不含补丁正文。",
+        "required": ["path", "status"],
+        "properties": {
+          "path": { "type": "string" },
+          "previousPath": { "type": "string", "nullable": true },
+          "status": { "type": "string" }
+        }
+      },
+      "ReleaseChanges": {
+        "type": "object",
+        "description": "这次发布相对上一健康发布的路径变化。reason 说明为什么没有询问远端。",
+        "required": ["releaseId", "headCommitSha", "paths", "pathsTruncated"],
+        "properties": {
+          "releaseId": { "type": "string", "format": "uuid" },
+          "baseCommitSha": { "type": "string", "nullable": true, "pattern": "^[0-9a-f]{40}$" },
+          "headCommitSha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+          "previousReleaseId": { "type": "string", "format": "uuid", "nullable": true },
+          "paths": {
+            "type": "array",
+            "maxItems": 32,
+            "items": { "$ref": "#/components/schemas/ReleasePath" }
+          },
+          "pathsTruncated": { "type": "boolean" },
+          "reason": { "type": "string", "nullable": true }
+        }
+      },
+      "Deployment": {
+        "type": "object",
+        "description": "一份提交在某个环境的发布落点。不含探针正文。",
+        "required": ["releaseId", "environment", "service", "serverId", "generation", "status", "artifactId", "action"],
+        "properties": {
+          "releaseId": { "type": "string", "format": "uuid" },
+          "environment": { "type": "string" },
+          "service": { "type": "string" },
+          "serverId": { "type": "integer", "format": "int64" },
+          "generation": { "type": "integer", "format": "int64" },
+          "status": { "type": "string" },
+          "artifactId": { "type": "string", "format": "uuid" },
+          "action": { "type": "string" }
+        }
+      },
+      "Deployments": {
+        "type": "object",
+        "required": ["commitSha", "deployments", "deploymentsTruncated"],
+        "properties": {
+          "commitSha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+          "deployments": {
+            "type": "array",
+            "maxItems": 32,
+            "items": { "$ref": "#/components/schemas/Deployment" }
+          },
+          "deploymentsTruncated": { "type": "boolean" }
+        }
       }
     }
   }

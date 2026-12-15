@@ -87,7 +87,8 @@ class ProjectPermissionMatrixTests {
         var factory = new DefaultListableBeanFactory();
         factory.registerSingleton("mergeBuildService", new MergeBuildService(fx.jdbc, access,
                 mock(RepositoryService.class), factory.getBeanProvider(ProjectRunService.class), clock));
-        provenance = new ReleaseProvenanceService(fx.jdbc, access, factory.getBeanProvider(MergeBuildService.class));
+        provenance = new ReleaseProvenanceService(fx.jdbc, access, factory.getBeanProvider(MergeBuildService.class),
+                mock(GitHubApp.class));
         workspaces = new WorkspaceService(fx.jdbc, access, clock, "ide.example.test",
                 "https://console.example.test", KEY, false, baselines);
         coding = new CodingService(fx.jdbc, access, new ObjectMapper(), clock, baselines, null);
