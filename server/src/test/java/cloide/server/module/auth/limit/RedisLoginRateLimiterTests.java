@@ -2,6 +2,7 @@ package cloide.server.module.auth.limit;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
 import org.mockito.stubbing.OngoingStubbing;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
 
@@ -70,6 +72,22 @@ class RedisLoginRateLimiterTests {
                 any(Object[].class))).thenReturn(null);
 
         assertDoesNotThrow(() -> limiter.checkAttempt("10.0.0.1"));
+    }
+
+    /** Redis 连接异常或超时映射为 50302，保留原始异常 cause。 */
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void checkAttemptShouldMapRedisFailureToServiceUnavailable() {
+        DataAccessResourceFailureException failure =
+                new DataAccessResourceFailureException("redis down");
+        when(redisTemplate.execute(ArgumentMatchers.<RedisScript<Long>>any(), anyList(),
+                any(Object[].class))).thenThrow(failure);
+
+        BusinessException exception = assertThrows(BusinessException.class,
+                () -> limiter.checkAttempt("10.0.0.1"));
+
+        assertEquals(ErrorCode.REDIS_UNAVAILABLE, exception.getErrorCode());
+        assertSame(failure, exception.getCause());
     }
 
     /** 打桩脚本计数返回序列（首次调用及后续调用依次返回）。 */

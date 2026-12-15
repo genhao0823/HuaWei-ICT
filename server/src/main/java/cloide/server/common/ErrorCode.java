@@ -12,8 +12,9 @@ public enum ErrorCode {
     INVALID_USERNAME_OR_PASSWORD(40001, "invalid username or password", HttpStatus.BAD_REQUEST),
     INVALID_REQUEST_PARAMETER(40002, "invalid request parameter", HttpStatus.BAD_REQUEST),
     TERMINAL_INVALID_PAYLOAD(40003, "terminal invalid payload", HttpStatus.BAD_REQUEST),
-    // 框架级异常（后端审计 #16）：请求方法不支持、请求体媒体类型不支持。
+    // 框架级异常（后端审计 #16、U39）：请求方法不支持、响应媒体类型不可接受、请求体媒体类型不支持。
     METHOD_NOT_ALLOWED(40500, "method not allowed", HttpStatus.METHOD_NOT_ALLOWED),
+    NOT_ACCEPTABLE(40600, "not acceptable", HttpStatus.NOT_ACCEPTABLE),
     UNSUPPORTED_MEDIA_TYPE(41500, "unsupported media type", HttpStatus.UNSUPPORTED_MEDIA_TYPE),
     UNAUTHORIZED(40100, "unauthorized", HttpStatus.UNAUTHORIZED),
     FORBIDDEN(40300, "forbidden", HttpStatus.FORBIDDEN),
