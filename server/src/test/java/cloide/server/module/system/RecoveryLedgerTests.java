@@ -75,7 +75,7 @@ class RecoveryLedgerTests {
                     "V39__create_project_runs.sql",
                     "V41__browser_workspaces.sql",
                     "V42__project_artifacts_and_releases.sql",
-                    "V43__project_coding_tasks.sql",
+                    "V43__project_coding_tasks.sql", "V94__coding_approval_expiry.sql",
                     "V46__workspace_runtime.sql",
                     "V53__source_syncs.sql",
                     "V57__middleware_operations.sql",

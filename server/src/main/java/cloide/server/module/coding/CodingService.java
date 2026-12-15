@@ -19,6 +19,8 @@ import java.util.HexFormat;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -43,15 +45,18 @@ public class CodingService {
     private final ObjectProvider<ModelGatewayService> modelGateway;
     private static final String SELECT_TASK = """
             SELECT task_id,project_id,server_id,created_by,repository,base_sha,prompt,permission_mode,
-                   plan_only,status,last_seq,approval_id,approval_decision,worker_id,snapshot_id
+                   plan_only,status,last_seq,approval_id,approval_decision,worker_id,snapshot_id,
+                   approval_requested_at,approval_expires_at
                    FROM project_coding_tasks WHERE
             """;
     private static final Set<String> ACTIVE = Set.of("running","awaiting_approval","cancelling");
     private static final Set<String> OUTCOMES = Set.of("ready_for_review","cancelled","failed","uncertain");
+    /** 待决变更审批的固定有效期。过期后不能再批准，节点会收到拒绝结果继续任务。 */
+    private static final Duration APPROVAL_TTL = Duration.ofMinutes(30);
 
     public record Task(String taskId, long projectId, long serverId, long createdBy, String repository, String baseSha,
             String prompt, String mode, boolean plan, String status, int lastSeq, String approvalId, Boolean decision,
-            String snapshotId) {}
+            String snapshotId, LocalDateTime approvalRequestedAt, LocalDateTime approvalExpiresAt) {}
     public record Event(int seq, JsonNode event) {}
     private record Row(Task task,String worker) {}
     private static Row row(ResultSet rs, int ignored) throws SQLException {
@@ -60,7 +65,9 @@ public class CodingService {
         return new Row(new Task(rs.getString("task_id"), rs.getLong("project_id"), rs.getLong("server_id"),
                 rs.getLong("created_by"), rs.getString("repository"), rs.getString("base_sha"), rs.getString("prompt"),
                 rs.getString("permission_mode"), rs.getBoolean("plan_only"), rs.getString("status"), rs.getInt("last_seq"),
-                rs.getString("approval_id"), decision, rs.getString("snapshot_id")),rs.getString("worker_id"));
+                rs.getString("approval_id"), decision, rs.getString("snapshot_id"),
+                rs.getObject("approval_requested_at", LocalDateTime.class),
+                rs.getObject("approval_expires_at", LocalDateTime.class)),rs.getString("worker_id"));
     }
     private static BusinessException invalid() { return new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER); }
     private static BusinessException conflict() { return new BusinessException(ErrorCode.RESOURCE_CONFLICT); }
@@ -123,6 +130,8 @@ public class CodingService {
     @Transactional
     public Task decide(long projectId,UUID id,CodingController.Decision decision) {
         Task t = manageable(projectId,id);
+        expireApprovalDue(t.taskId(), clock.instant());
+        t = lookup(projectId,id,false).task();
         if (!"awaiting_approval".equals(t.status()) || !decision.approvalId().toString().equals(t.approvalId())) throw conflict();
         if (t.decision()!=null && !decision.allow().equals(t.decision())) throw conflict();
         if (t.decision()==null) {
@@ -132,6 +141,15 @@ public class CodingService {
                     t.taskId(),t.approvalId(),access.principal().id(),decision.allow());
         }
         return lookup(projectId,id,false).task();
+    }
+
+    /** 过期未决的审批自动改为拒绝；返回是否真的改动了行。历史任务没有过期时间时不处理。 */
+    private boolean expireApprovalDue(String taskId, Instant now) {
+        return jdbc.update("""
+                UPDATE project_coding_tasks SET approval_decision=FALSE, decided_by=NULL
+                WHERE task_id=? AND status='awaiting_approval' AND approval_id IS NOT NULL
+                  AND approval_decision IS NULL AND approval_expires_at IS NOT NULL AND approval_expires_at <= ?
+                """, taskId, LocalDateTime.ofInstant(now, ZoneOffset.UTC)) > 0;
     }
     @Transactional
     public Task cancel(long projectId,UUID id) {
@@ -148,6 +166,11 @@ public class CodingService {
     public void expireLeases() {
         // 缺少节点收尾证据时保留待核实状态，防止把有改动的任务再执行一遍。
         Instant now=clock.instant();
+        jdbc.update("""
+            UPDATE project_coding_tasks SET approval_decision=FALSE, decided_by=NULL
+            WHERE status='awaiting_approval' AND approval_id IS NOT NULL
+              AND approval_decision IS NULL AND approval_expires_at IS NOT NULL AND approval_expires_at <= ?
+            """, LocalDateTime.ofInstant(now, ZoneOffset.UTC));
         jdbc.update("""
             UPDATE project_coding_tasks SET status='uncertain'
             WHERE status IN ('running','awaiting_approval','cancelling') AND last_seen < ?
@@ -169,6 +192,9 @@ public class CodingService {
             if (!authorised || "cancelling".equals(t.status())) {
                 jdbc.update("UPDATE project_coding_tasks SET status='cancelling' WHERE task_id=?",t.taskId());
                 return withGateway(Map.of("action","cancel","revoked",!authorised,"lastSeq",t.lastSeq()), t);
+            }
+            if (t.decision()==null && expireApprovalDue(t.taskId(), clock.instant())) {
+                t = nodeRow(node, p.taskId()).task();
             }
             if (t.decision()!=null) return withGateway(Map.of("action","decision","approvalId",t.approvalId(),"allow",t.decision()), t);
             return withGateway(Map.of("action","continue"), t);
@@ -214,6 +240,8 @@ public class CodingService {
         String state=t.status();
         String approval=t.approvalId();
         Boolean decision=t.decision();
+        LocalDateTime approvalRequested=t.approvalRequestedAt();
+        LocalDateTime approvalExpires=t.approvalExpiresAt();
         if (!access.canRun(t.createdBy(),t.projectId(),node)) {
             if (!"finished".equals(type) || !"cancelled".equals(event.path("status").asText())) throw conflict();
         }
@@ -241,12 +269,12 @@ public class CodingService {
                             .allMatch(field->original.path(field).equals(event.path(field)))) throw conflict();
                 }
                 if (!"cancelling".equals(state)) state="running";
-                approval=null; decision=null;
+                approval=null; decision=null; approvalRequested=null; approvalExpires=null;
             }
             case "declined" -> {
                 if (!Boolean.FALSE.equals(decision) || !Objects.equals(approval,event.path("approvalId").asText())) throw conflict();
                 if (!"cancelling".equals(state)) state="running";
-                approval=null; decision=null;
+                approval=null; decision=null; approvalRequested=null; approvalExpires=null;
             }
             case "approval" -> {
                 if (t.plan() || "cancelling".equals(state) || (approval!=null && decision==null)) throw conflict();
@@ -259,20 +287,25 @@ public class CodingService {
                         !digest(content).equals(requiredText(event,"afterHash",64))) throw invalid();
                 jdbc.update("UPDATE project_coding_tasks SET approval_seq=? WHERE task_id=?",body.seq(),t.taskId());
                 state="awaiting_approval"; decision=null;
+                approvalRequested=LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
+                approvalExpires=approvalRequested.plus(APPROVAL_TTL);
             }
             case "patch" -> requiredText(event,"text",5*1024*1024);
             case "finished" -> {
                 state=requiredText(event,"status",24);
                 if (!OUTCOMES.contains(state)) throw invalid();
-                approval=null; decision=null;
+                approval=null; decision=null; approvalRequested=null; approvalExpires=null;
             }
             default -> throw invalid();
         }
         String encoded=event.toString();
         if (encoded.length()> ("patch".equals(type) ? 6*1024*1024 : 400000)) throw invalid();
         jdbc.update("INSERT INTO project_coding_events(task_id,seq,event_json) VALUES(?,?,?)",t.taskId(),body.seq(),encoded);
-        jdbc.update("UPDATE project_coding_tasks SET status=?,last_seq=?,approval_id=?,approval_decision=? WHERE task_id=?",
-                state,body.seq(),approval,decision,t.taskId());
+        jdbc.update("""
+                UPDATE project_coding_tasks
+                SET status=?,last_seq=?,approval_id=?,approval_decision=?,approval_requested_at=?,approval_expires_at=?
+                WHERE task_id=?
+                """, state, body.seq(), approval, decision, approvalRequested, approvalExpires, t.taskId());
         return body.seq();
     }
     private String requiredText(JsonNode event,String field,int limit) {
