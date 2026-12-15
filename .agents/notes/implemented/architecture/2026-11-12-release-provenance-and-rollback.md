@@ -8,6 +8,8 @@
 
 生产新发布还要一份未过期的授权。它绑定制件、目标节点、配置版本、迁移声明和链接，有效期由签发人给出，最长 24 小时。换了其中任何一项就对不上，过期也不能再开新代次。已经排队的那一代不受后来过期影响。回滚不把上一版重新批一次。测试和开发发布不走这道门。
 
+服务在这个环境记下了中间件依赖之后，新的发布还要有一次 24 小时内拨通的检查。拨测节点必须仍分配在这个环境。最近一次失败不能用更早的成功代替。没有依赖的服务不走这道门。回滚也不看它。
+
 ## 问题
 
 同一提交重新打包可能得到不同字节，登记人关联一个成功的测试作业也不能证明所上传的文件由该作业生成。部署后已有订单继续变化，遇到坏版本时直接恢复整库会抹去发布后的合法交易。
@@ -31,6 +33,8 @@
 生产提升只认同一条链接上的健康测试发布。测试里的消费者不能代替站点，站点也不能代替消费者。不满足时在增加代次之前返回 `test_link_missing`。链接对上了但制品没有构建节点来源时，仍返回原来的空冲突。回滚不走这条检查，`previousHealthyId` 也不按链接重算。
 
 生产新发布在这些检查之后还要一份未过期授权。签发只接受 `prod`。有效期必须晚于现在，并且不超过 24 小时。同一请求重放返回原行，不把有效期顺延。对上的是制品、节点、配置版本、迁移声明和链接；缺一则 `authorization_missing`，过期则 `authorization_expired`，两种都不增加代次。配置为空和指定了版本不是同一份授权。回滚不消费授权，否则坏版本要等再批一次才能撤。测试和开发保持原来的负责人权限。
+
+依赖检查放在授权之后。只看这个环境、这个服务已经记下的依赖。最近一条检查是 `succeeded`、结果为接通、`finished_at` 晚于现在减 24 小时，并且 `app_server_id` 仍分配在这个环境，才增加代次。没有记录、还在排队、结果不确定、超过 24 小时，或拨测节点已经移走，都是 `dependency_unverified`。最近一条是失败，是 `dependency_unreachable`。别的服务的依赖不影响这次。同一请求重放在这道门之前返回。回滚跳过，否则检查一过期就撤不回上一版。拨测仍由站点节点执行，不要求它等于这次发布的目标节点。没有新增列，证据留在原来的检查行上。
 
 一次发布在创建时冻结投递方式，缺省是 `http`。`http` 切换站点活动链接。`consumer` 只接受 `java-jar`；静态包在增加代次之前返回 `consumer_requires_jar`。执行器只在本机配置与这次发布同为 `consumer` 时切换 `consumer` 链接和消费者单元，不移动 `active`。两边不一致时，在下载制品和切换之前失败。回滚沿用当前健康发布的投递方式，把上一健康制品装回同一条链接。未声明的旧发布保持 `http`，不会改去动消费者链接。
 
@@ -76,6 +80,12 @@
 
 回滚也要一份新授权。坏版本已经在生产上，再等一次签发才会撤。因此回滚沿用原来的负责人加管理员路径，不消费这份授权。
 
+没有依赖也要求先拨通。那样第一笔发布无法创建，现有没有依赖的服务也会被拦住。因此只在已经记下依赖时才看检查。
+
+要求拨测节点等于这次发布的目标节点。连接检查在站点还在时总是拨站点那台，消费者发布就永远对不上。因此只要求拨测节点仍分配在这个环境。
+
+回滚也要一份未过期的拨通记录。检查一过期，坏版本就撤不回来。因此回滚不看这道门。
+
 ## 后果
 
 发布审查可以回查作业、字节、目标和实际健康回执。节点登记的制品还带上当时的工具链标签；人工上传和未上报的为空。更换工具链不会改写已经入库的制品。给定一次发布，可以对照它和同一节点上一次健康发布的提交，并点名变化路径和两边的投递方式；给定一个提交，可以列出本项目里用过它的环境、服务和链接。补丁正文留在 GitHub，探针正文也不进这两次读取。仓库当前没有唯一的活动绑定时，只返回两个提交，不去问远端。企业需要维护可信构建环境、签名密钥和健康探针。已有证据覆盖签名静态站点的真实切换。Java 长进程与消息消费者交接、跨物理节点滚动切流及业务数据库兼容性需要各自的运行证据。
@@ -83,6 +93,10 @@
 超时扫描让卡住的发布可见、可处理，代价是慢发布会被转成待核实，需要人工看一眼；部署确实很慢的环境应调大时限。作废只改中控记录，不回滚节点上已经切换的版本，实际状态以人工核实为准。配置版本在中控冻结。执行器把非密钥项和密钥引用名写到版本目录外的 `runtime-config.json`、`runtime.env`，并按代次留在 `process-configs`。Java 重启前交给该发布账户的 systemd 用户管理器；引用名不是密钥值。像密钥的名字或值在写文件前拒绝。静态站点不调用 systemctl。一个发布账户只跑这一个服务，所以用 `set-environment`，不改已经装好的单元文件。真实环境上两个环境跑同一制品仍未核对。
 
 生产新发布没有未过期且对象相同的授权时，不增加代次。测试和开发不受这道门影响。回滚不要求把上一版重新批一次。已经创建的发布在授权过期后重放，仍返回原来的那一代。
+
+已记下依赖的服务，没有 24 小时内拨通的检查时不增加代次。没有依赖的服务不受影响。回滚不看这道门。已经创建的发布在后来的失败检查之后重放，仍返回原来的那一代。
+
+
 
 消费者和站点的链接已经分开。生产提升也不能跨链接。站点执行器认领不到消费者发布，未声明链接的旧执行器也只领 HTTP。每条链接可以各有一笔未终态发布，同一条链接上的第二笔仍被拒绝。中控不探测消费者进程，健康与否仍以节点回执为准。活动版本名单可以同时看到两条链接上仍在服务的版本，以及各自的未终态。真实节点上的消费者交接、不停机切换和多节点切流仍未做，名单也还没有和真实进程对照。
 
@@ -128,6 +142,8 @@ python scripts/api-test/run-project-jobs-e2e.py --central CENTRAL_ALIAS --worker
 
 2026-12-15 04:43（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=ReleaseServiceTests,ProjectPermissionMatrixTests test`，发布 17 项、权限矩阵 4 项通过。没有授权时生产代次不增加，并返回 `authorization_missing`；换制品或换节点同样对不上。授权过期后新发布返回 `authorization_expired`。已经创建的发布在更晚的时钟上重放仍返回原代次。回滚不要求把上一版重新批一次。测试环境签发返回参数错误，不写入授权行。04:45 全量 1237 项，0 失败；`SourceSyncTests` 22 项仍因本机 Git 配置 `gpg.format=ssh` 被 JGit 拒绝，与授权无关。同日 OpenAPI 20 份、决策笔记 31 篇、文档链接 288 篇通过。MySQL 集成测试未跑。真实双环境换包没有做。见[生产发布授权](../../../../docs/plans/20261215-生产发布授权.md)。
 
+2026-12-15 04:52（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=ReleaseServiceTests#freshDependencyCheckIsRequiredBeforeTheNextGeneration,ProjectPermissionMatrixTests test`，新用例与权限矩阵 4 项通过。04:53 的 `sh ./mvnw -B -ntp -Dtest=ReleaseServiceTests test` 18 项通过。别的服务的依赖不挡住这次发布。没有检查、拨测节点不在该环境时返回 `dependency_unverified`，最近一次失败返回 `dependency_unreachable`，都不增加代次。同一请求在后来的失败检查之后重放仍返回原发布。超过 24 小时的成功记录不再放行。回滚仍创建新代次。04:54 全量 1238 项，0 失败；`SourceSyncTests` 22 项仍因本机 Git 配置 `gpg.format=ssh` 被 JGit 拒绝，与这次改动无关。同日 OpenAPI 20 份、决策笔记 31 篇、文档链接 290 篇通过。没有新增迁移。MySQL 集成测试未跑。真实端口没有拨。见[发布前要有拨通的依赖](../../../../docs/plans/20261215-发布前要有拨通的依赖.md)。
+
 ## 适用范围
 
-`server/src/main/java/cloide/server/module/release/`、`server/src/main/resources/db/migration/V84__release_delivery.sql`、`server/src/main/resources/db/migration/V85__artifact_source_toolchains.sql`、`server/src/main/resources/db/migration/V86__release_authorizations.sql`、`GitHubApp.changedPaths`、`deploy/agent/publish-build.py`、`deploy/release/`、[生产提升留在同一条链接](../../../../docs/plans/20261215-生产提升留在同一条链接.md)、[生产发布授权](../../../../docs/plans/20261215-生产发布授权.md)、[认领按投递方式分开](../../../../docs/plans/20261215-认领按投递方式分开.md)、[未终态按链接分开](../../../../docs/plans/20261215-未终态按链接分开.md)、[制品记下工具链](../../../../docs/plans/20261215-制品记下工具链.md)和[节点构建制品协议](../../../../docs/protocol/node-jobs-v1.md)。
+`server/src/main/java/cloide/server/module/release/`、`server/src/main/resources/db/migration/V84__release_delivery.sql`、`server/src/main/resources/db/migration/V85__artifact_source_toolchains.sql`、`server/src/main/resources/db/migration/V86__release_authorizations.sql`、`GitHubApp.changedPaths`、`deploy/agent/publish-build.py`、`deploy/release/`、[生产提升留在同一条链接](../../../../docs/plans/20261215-生产提升留在同一条链接.md)、[生产发布授权](../../../../docs/plans/20261215-生产发布授权.md)、[发布前要有拨通的依赖](../../../../docs/plans/20261215-发布前要有拨通的依赖.md)、[认领按投递方式分开](../../../../docs/plans/20261215-认领按投递方式分开.md)、[未终态按链接分开](../../../../docs/plans/20261215-未终态按链接分开.md)、[制品记下工具链](../../../../docs/plans/20261215-制品记下工具链.md)和[节点构建制品协议](../../../../docs/protocol/node-jobs-v1.md)。

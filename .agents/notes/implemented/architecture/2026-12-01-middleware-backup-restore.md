@@ -4,7 +4,7 @@
 
 ## 先说结论
 
-节点上已有 PostgreSQL、Redis、RabbitMQ 的备份与恢复工具，但以前只能在机器上手工执行。现在项目成员通过中控 API 登记实例并发起作业，成功后分别读到「备份已生成」和「已恢复并核验」。作业走独立于 `job.execute` v1 的 `middleware.*` 协议；同一作业的丢失回执只对账，不再第二次调用工具。恢复作业可以指向触发时已经冻结的项目告警，告警详情列出这次恢复的状态和核验结论。升级前检查只在最近一次成功备份带有受支持镜像、同一归档已经成功恢复到新目录、并且没有未结束作业时才记下。它不启动升级。项目拓扑在发布行之后列出已登记实例，镜像取最近一次成功备份。只有磁盘告警会点名同一节点上的这些实例。依赖的 TCP 检查先拨这个服务最近一次站点发布所在的节点，后健康的消费者不把这次拨测拿走。本轮没有对真实中间件实例做演练，不能把单元测试当成真实验收。
+节点上已有 PostgreSQL、Redis、RabbitMQ 的备份与恢复工具，但以前只能在机器上手工执行。现在项目成员通过中控 API 登记实例并发起作业，成功后分别读到「备份已生成」和「已恢复并核验」。作业走独立于 `job.execute` v1 的 `middleware.*` 协议；同一作业的丢失回执只对账，不再第二次调用工具。恢复作业可以指向触发时已经冻结的项目告警，告警详情列出这次恢复的状态和核验结论。升级前检查只在最近一次成功备份带有受支持镜像、同一归档已经成功恢复到新目录、并且没有未结束作业时才记下。它不启动升级。项目拓扑在发布行之后列出已登记实例，镜像取最近一次成功备份。只有磁盘告警会点名同一节点上的这些实例。依赖的 TCP 检查先拨这个服务最近一次站点发布所在的节点，后健康的消费者不把这次拨测拿走。服务记下依赖之后，新发布要有 24 小时内由仍分配在该环境的节点拨通的检查，否则不增加代次；回滚不看这次检查。本轮没有对真实中间件实例做演练，不能把单元测试当成真实验收。
 
 ## 问题
 
@@ -42,6 +42,7 @@
 - 不要把依赖记录写成连接已经测通，也不要让测试环境的服务指向另一个环境的实例。
 - 不要让调用方填剩余字节。数字只来自节点已经上报的挂载点，并且只取盖住实例目录的最长挂载点。
 - 不要让调用方填监听地址或“已经连通”。地址来自实例目录的 compose.json，是否接通只由发布节点的拨测回报。
+- 不要在没有依赖时也拦住发布，也不要要求拨测节点等于这次发布的目标节点。回滚不因为检查过期而停住。
 
 ## 考虑过的备选方案
 
@@ -77,7 +78,7 @@ preview 当时止于 V53，本分支最初从 V54 追加。随后为与未合并
 - 节点必须先升级再写入 `middleware` 配置；未升级节点不会被派发。
 - 升级检查只记下一组已核验的备份和恢复，不启动升级，也不代替节点上的剩余磁盘检查。
 - 拓扑和磁盘告警只引用已经登记的实例。剩余字节来自该节点约 90 秒内的挂载点上报，是文件系统剩余空间，不是目录内文件合计。没有上报时为空。TCP 是否接通由站点发布所在节点拨备份回执里的监听地址。只有消费者发布时才改由消费者那台去拨。应用账号是否能登录，仍然要在节点上核对。
-- 服务依赖只约束同一环境。它不代替发布前的连通性检查。
+- 服务依赖只约束同一环境。记下依赖之后，新发布要有 24 小时内拨通的检查，否则不增加代次。回滚不看这次检查。没有依赖的服务不受影响。
 - 真实 Docker 中间件演练（`pitr_smoke.py` / `smoke.py`）仍是待验证项。
 - 迁移当时为 V57，可与未合并 A3 的 V54–V56 并行合入 preview；A4 从 V58 起。2026-12-14 恢复作业另加可空 `alert_id`（V66），不改 V57。
 
@@ -86,7 +87,7 @@ preview 当时止于 V53，本分支最初从 V54 追加。随后为与未合并
 - 中控：`sh ./mvnw -Dtest=MiddlewarePostgresTests,MiddlewareRedisRabbitTests,OperationsTests test`
 - 节点：`go test ./internal/middleware ./internal/jobs ./cmd/cloide-agent`
 - 契约与文档：`node scripts/check-openapi.mjs`、`node .agents/skills/hwict-docs/scripts/check-docs-links.mjs`、`node .agents/skills/hwict-notes/scripts/verify-agent-notes.mjs`
-- 计划与协议：[B2 计划](../../../../docs/plans/20261201-B2中间件备份恢复接入中控.md)、[升级前检查](../../../../docs/plans/20261215-中间件升级前检查.md)、[拓扑与磁盘告警](../../../../docs/plans/20261215-中间件拓扑与磁盘告警.md)、[服务依赖](../../../../docs/plans/20261215-服务对中间件的依赖.md)、[实例目录剩余容量](../../../../docs/plans/20261215-实例目录剩余容量.md)、[连接检查](../../../../docs/plans/20261215-依赖的连接检查.md)、[留在站点节点](../../../../docs/plans/20261215-连接检查留在站点节点.md)、[middleware-ops-v1](../../../../docs/protocol/middleware-ops-v1.md)
+- 计划与协议：[B2 计划](../../../../docs/plans/20261201-B2中间件备份恢复接入中控.md)、[升级前检查](../../../../docs/plans/20261215-中间件升级前检查.md)、[拓扑与磁盘告警](../../../../docs/plans/20261215-中间件拓扑与磁盘告警.md)、[服务依赖](../../../../docs/plans/20261215-服务对中间件的依赖.md)、[实例目录剩余容量](../../../../docs/plans/20261215-实例目录剩余容量.md)、[连接检查](../../../../docs/plans/20261215-依赖的连接检查.md)、[留在站点节点](../../../../docs/plans/20261215-连接检查留在站点节点.md)、[发布前要有拨通的依赖](../../../../docs/plans/20261215-发布前要有拨通的依赖.md)、[middleware-ops-v1](../../../../docs/protocol/middleware-ops-v1.md)
 - 恢复证据原则仍见[有状态服务的恢复证据](2026-11-12-stateful-recovery-evidence.md)
 2026-12-14 在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=MiddlewarePostgresTests,MiddlewareRedisRabbitTests,OperationsTests test`。`MiddlewarePostgresTests` 6 项、`MiddlewareRedisRabbitTests` 3 项通过；修正夹具后 `OperationsTests` 3 项通过，时间 2026-12-14 16:08（Asia/Shanghai）。覆盖同一节点告警可关联、跨项目 404、跨节点 409、备份不能带告警，以及告警详情只列出关联恢复。同日 OpenAPI 20 份、决策笔记 30 篇、文档链接 193 篇通过。见[告警与恢复计划](../../../../docs/plans/20261214-告警与恢复作业.md)。隔离 MySQL 上的 V66 列类型没有在本机跑，CI 的 Verify Server 会跑 `MiddlewareMySqlValidationIT`。真实中间件演练没有做。
 
@@ -101,6 +102,8 @@ preview 当时止于 V53，本分支最初从 V54 追加。随后为与未合并
 2026-12-15 01:49（Asia/Shanghai）在 `agent/` 运行 `GOTOOLCHAIN=go1.26.11 go test ./internal/link/ ./internal/middleware/ ./internal/jobs/ ./cmd/cloide-agent/`，通过。01:50 在 `server/` 运行连接检查这一项，通过。01:52 的全量跑了 1213 项；`SourceSyncTests` 22 项仍因本机 Git 配置 `gpg.format=ssh` 被 JGit 拒绝，与拨测无关，其余没有失败。覆盖检查派到发布节点、地址来自备份回执、失败不能改成成功、没有监听地址时拒绝、只读成员不能发起。同日 OpenAPI 20 份（运维 9 个端点）、决策笔记 30 篇、文档链接 245 篇通过。隔离 MySQL 上的 V79 没有在本机跑。没有对真实中间件拨端口。应用级认证没有做。
 
 2026-12-15 03:37（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=OperationsTests#consumerReleaseLeavesTheHttpNodeOnTheConnectionCheck,OperationsTests#releaseNodeDialsTheListenAddressReportedByTheBackup test`，2 项通过。03:38 的全量 `sh ./mvnw -B -ntp test` 跑了 1227 项；`SourceSyncTests` 22 项仍因本机 Git 配置 `gpg.format=ssh` 被 JGit 拒绝，与拨测派发无关，其余没有失败。`OperationsTests` 16 项通过。覆盖后健康的消费者不把拨测从站点节点拿走，以及只有消费者发布时才拨消费者那台。没有新增迁移。同日 OpenAPI 20 份、决策笔记 31 篇、文档链接 270 篇通过。没有对真实中间件拨端口。应用级认证没有做。
+
+2026-12-15 04:53（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=ReleaseServiceTests test`，18 项通过。04:54 全量 1238 项，0 失败；`SourceSyncTests` 22 项仍因本机 Git 配置 `gpg.format=ssh` 被 JGit 拒绝，与这次改动无关。已记下依赖但没有 24 小时内拨通记录时，新发布不增加代次。没有新增迁移。同日 OpenAPI 20 份、决策笔记 31 篇、文档链接 290 篇通过。真实端口没有拨。见[发布前要有拨通的依赖](../../../../docs/plans/20261215-发布前要有拨通的依赖.md)。
 
 - V57 隔离 MySQL IT：`MiddlewareMySqlValidationIT`（2026-12-03，见 [V57/V58 IT 日志](../../../../docs/logs/20261203-V57V58隔离MySQL集成测试.md)）。`MiddlewareStore` 读取时间原先用 `getTimestamp().toLocalDateTime()`，按 JVM 默认时区还原，要求 JVM 时区与 `DB_TIMEZONE` 一致。2026-12-12 起改为 `getObject(列, LocalDateTime.class)` 按字面量读，不再依赖任何时区，见[数据库会话时区固定为 UTC](2026-12-12-database-session-time-zone-utc.md)。
 
@@ -117,3 +120,4 @@ preview 当时止于 V53，本分支最初从 V54 追加。随后为与未合并
 - `docs/openapi/openapi-middleware.json`
 - `docs/openapi/openapi-operations.json`
 - `docs/protocol/middleware-ops-v1.md`
+- [发布前要有拨通的依赖](../../../../docs/plans/20261215-发布前要有拨通的依赖.md)
