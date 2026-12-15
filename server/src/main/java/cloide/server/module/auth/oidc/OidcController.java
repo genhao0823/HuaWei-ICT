@@ -49,7 +49,8 @@ public class OidcController {
         requireOrigin(request);
         String nonce=state.consume(exchange.state(),verifier);
         cookie(response,"",0);
-        return ApiResponse.success(accounts.login(provider.exchange(exchange.code(),verifier,nonce)));
+        var identity=provider.exchange(exchange.code(),verifier,nonce);
+        return ApiResponse.success(accounts.login(identity.subject(),identity.groups()));
     }
     private void requireOrigin(HttpServletRequest request){
         if(!settings.enabled)throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);

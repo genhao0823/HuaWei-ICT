@@ -38,7 +38,7 @@
 | `openapi-auth.json` | 首管理员初始化状态查询 / 注册（待初始化时须一次性初始化令牌）/ 登录 / 当前用户 / 登出 | 5 路径 / 5 端点操作 |
 | [openapi-coding.json](openapi-coding.json) | 项目编码任务、逐次审批、按游标查询与节点出站收发 | 7 路径 / 8 端点操作 |
 | [openapi-gateway.json](openapi-gateway.json) | 项目编码模型网关策略、任务用量与 OpenAI 兼容代理出口 | 3 路径 / 4 端点操作 |
-| [openapi-oidc.json](openapi-oidc.json) | 可选企业登录、PKCE 回调及受管本地账号映射 | 4 路径 / 5 端点操作 |
+| [openapi-oidc.json](openapi-oidc.json) | 可选企业登录、PKCE 回调、受管本地账号映射及目录组到项目角色映射 | 5 路径 / 8 端点操作 |
 | `openapi-admin.json` | 管理员用户分页/搜索与单个、批量审核（ROLE_ADMIN） | 5 |
 | `openapi-server.json` | 服务器 CRUD / 状态 / SSH 主机指纹与观察 / SSH 测试与历史 / Agent Token / Monitor Ticket / 指标最新值 / 进程快照 / 扩展资源快照 / 指标历史 | 15 路径 / 18 端点操作 |
 | `openapi-alert.json` | 告警规则 CRUD / 告警记录分页 / 标记已读 / 通知投递历史 / 告警智能解释回看（ROLE_ADMIN + 已认证） | 6 路径 / 8 端点操作 |

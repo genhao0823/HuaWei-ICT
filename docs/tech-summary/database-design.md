@@ -85,6 +85,7 @@
 | V87 | server_drains | 节点排空。进行中的发布和作业可以结束，新的不再开始 |
 | V88 | project_job_quotas | 项目环境的未终态作业配额。没有这一行时用平台默认上限，负责人可以按环境设置 |
 | V89 | project_artifact_retentions、project_artifacts.sha256 索引 | 项目制品保留策略。只清理超过天数且未被发布、生产授权或签收证据引用的制品；没有策略行不清理 |
+| V90 | oidc_group_role_mappings、oidc_granted_memberships | 企业 OIDC 目录组到项目 viewer/developer 的映射，以及由组映射写入的项目成员关系。组名和发行方按字节精确匹配 |
 
 ## 3. 关键约束与幂等
 

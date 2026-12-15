@@ -17,7 +17,10 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.Base64;
+import java.util.Collection;
 import java.util.Date;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
@@ -28,6 +31,8 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 @Slf4j
 public class OidcIdentityProvider {
+    record Identity(String subject, List<String> groups) { }
+
     private final OidcSettings settings;
     private final Clock clock;
     private final ObjectMapper json;
@@ -43,7 +48,7 @@ public class OidcIdentityProvider {
                 "response_type","code","scope","openid","state",a.state(),"nonce",a.nonce(),"code_challenge_method","S256",
                 "code_challenge",OidcState.base64(OidcState.digest(a.verifier()))));
     }
-    String exchange(String code,String verifier,String nonceHash) {
+    Identity exchange(String code,String verifier,String nonceHash) {
         String stage="exchange";
         try {
             String basic=Base64.getEncoder().encodeToString((encode(settings.clientId)+":"+encode(settings.clientSecret))
@@ -79,7 +84,7 @@ public class OidcIdentityProvider {
                     claims.getIssuedAt().toInstant().isAfter(clock.instant().plusSeconds(60)) ||
                     claims.getIssuedAt().toInstant().isBefore(clock.instant().minusSeconds(360)) ||
                     ((azp!=null || claims.getAudience().size()>1) && !settings.clientId.equals(azp))) throw OidcState.denied();
-            return subject;
+            return new Identity(subject, readGroups(claims, settings.groupsClaim));
         } catch(InterruptedException err){Thread.currentThread().interrupt();throw OidcState.denied();}
         catch(IOException | RuntimeException invalid){
             log.debug("OIDC verification failed stage={} error={}",stage,invalid.getClass().getSimpleName());
@@ -91,5 +96,24 @@ public class OidcIdentityProvider {
                 HttpResponse.BodyHandlers.ofByteArray());
         if(response.statusCode()!=200 || response.body().length>262144)throw OidcState.denied();
         return new String(response.body(),StandardCharsets.UTF_8);
+    }
+
+    /**
+     * 只接受字符串数组形式的组声明；缺失按空组处理，格式不符、组数超过 100 或单个组名超过 255 字节时拒绝登录。
+     * 重复组名去重，保留首次出现顺序。
+     */
+    static List<String> readGroups(Map<String, ?> claims, String claimName) {
+        Object raw = claims.get(claimName);
+        if (raw == null) return List.of();
+        if (!(raw instanceof Collection<?> values) || values.size() > 100) throw OidcState.denied();
+        LinkedHashSet<String> kept = new LinkedHashSet<>();
+        for (Object value : values) {
+            if (!(value instanceof String group) || group.isBlank()
+                    || group.getBytes(StandardCharsets.UTF_8).length > 255) {
+                throw OidcState.denied();
+            }
+            kept.add(group);
+        }
+        return List.copyOf(kept);
     }
 }

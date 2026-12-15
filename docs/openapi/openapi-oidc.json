@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "企业 OIDC 登录",
-    "version": "1.0.0"
+    "version": "1.1.0"
   },
   "paths": {
     "/api/auth/oidc/status": {
@@ -351,6 +351,123 @@
           }
         }
       }
+    },
+    "/api/admin/oidc/group-roles": {
+      "get": {
+        "operationId": "listOidcGroupRoles",
+        "summary": "管理员列出当前发行方的目录组到项目角色映射",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "format": "int64" },
+                    "message": { "type": "string" },
+                    "data": {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/GroupRole" }
+                    }
+                  },
+                  "required": ["code", "message", "data"]
+                }
+              }
+            }
+          },
+          "401": { "description": "身份认证失败" },
+          "403": { "description": "不是平台管理员" }
+        }
+      },
+      "put": {
+        "operationId": "upsertOidcGroupRole",
+        "summary": "管理员登记或更新目录组到项目 viewer/developer 的映射；不授予 owner",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/GroupRoleUpsert" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "format": "int64" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/GroupRole" }
+                  },
+                  "required": ["code", "message", "data"]
+                }
+              }
+            }
+          },
+          "400": { "description": "参数无效或企业登录未启用" },
+          "401": { "description": "身份认证失败" },
+          "403": { "description": "不是平台管理员" },
+          "404": { "description": "项目不存在" }
+        }
+      },
+      "delete": {
+        "operationId": "deleteOidcGroupRole",
+        "summary": "管理员删除一条目录组到项目角色的映射",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "group",
+            "in": "query",
+            "required": true,
+            "schema": { "type": "string", "minLength": 1, "maxLength": 255 }
+          },
+          {
+            "name": "projectId",
+            "in": "query",
+            "required": true,
+            "schema": { "type": "integer", "format": "int64" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "format": "int64" },
+                    "message": { "type": "string" },
+                    "data": { "nullable": true }
+                  },
+                  "required": ["code", "message", "data"]
+                }
+              }
+            }
+          },
+          "400": { "description": "参数无效" },
+          "401": { "description": "身份认证失败" },
+          "403": { "description": "不是平台管理员" }
+        }
+      }
     }
   },
   "components": {
@@ -390,6 +507,26 @@
         "required": [
           "subject"
         ]
+      },
+      "GroupRole": {
+        "type": "object",
+        "properties": {
+          "group": { "type": "string", "maxLength": 255 },
+          "projectId": { "type": "integer", "format": "int64" },
+          "role": { "type": "string", "enum": ["viewer", "developer"] },
+          "assignedBy": { "type": "integer", "format": "int64" },
+          "assignedAt": { "type": "string", "format": "date-time" }
+        },
+        "required": ["group", "projectId", "role", "assignedBy", "assignedAt"]
+      },
+      "GroupRoleUpsert": {
+        "type": "object",
+        "properties": {
+          "group": { "type": "string", "minLength": 1, "maxLength": 255 },
+          "projectId": { "type": "integer", "format": "int64" },
+          "role": { "type": "string", "enum": ["viewer", "developer"] }
+        },
+        "required": ["group", "projectId", "role"]
       },
       "Status": {
         "type": "object",
