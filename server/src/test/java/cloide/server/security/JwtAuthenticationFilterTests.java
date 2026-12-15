@@ -1,8 +1,10 @@
 package cloide.server.security;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -12,13 +14,18 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import cloide.server.config.AppProperties;
 import cloide.server.module.auth.entity.UserEntity;
 import cloide.server.module.auth.mapper.UserMapper;
+import io.jsonwebtoken.ExpiredJwtException;
 import io.jsonwebtoken.MalformedJwtException;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -267,6 +274,118 @@ class JwtAuthenticationFilterTests {
                 (servletRequest, servletResponse) -> {
                     throw new IllegalStateException("downstream failure");
                 }));
+    }
+
+    /**
+     * U27：公开/非用户 JWT 端点按精确方法与路径白名单跳过过滤器，携带过期 Bearer 仍可进入下游。
+     */
+    @ParameterizedTest(name = "{0} {1}")
+    @MethodSource("publicEndpoints")
+    void publicEndpointsShouldIgnoreExpiredBearer(String method, String path) throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest(method, path);
+        request.addHeader("Authorization", "Bearer expired-token");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        AtomicReference<Boolean> reached = new AtomicReference<>(false);
+
+        assertTrue(filter.shouldNotFilter(request), "public endpoint should skip JWT filter");
+        filter.doFilter(request, response, (servletRequest, servletResponse) -> reached.set(true));
+
+        assertTrue(reached.get());
+        verify(jwtTokenService, never()).parseToken(org.mockito.ArgumentMatchers.anyString());
+    }
+
+    /**
+     * U27：需要用户 JWT 的受保护端点、HTTP 方法不匹配、路径段数量不符均不能跳过过滤器。
+     */
+    @ParameterizedTest(name = "{0} {1}")
+    @MethodSource("protectedOrMismatchedEndpoints")
+    void protectedAndMismatchedEndpointsShouldNotSkipFilter(String method, String path) {
+        MockHttpServletRequest request = new MockHttpServletRequest(method, path);
+
+        assertFalse(filter.shouldNotFilter(request), "protected or mismatched request must be filtered");
+    }
+
+    /**
+     * U27：受保护端点携带过期 Bearer 仍返回 401/40100。
+     */
+    @Test
+    void expiredBearerOnProtectedEndpointShouldReturnUnauthorized() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/auth/me");
+        request.addHeader("Authorization", "Bearer expired-token");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        when(jwtTokenService.parseToken("expired-token"))
+                .thenThrow(new ExpiredJwtException(null, null, "expired"));
+
+        filter.doFilter(request, response, (servletRequest, servletResponse) -> { });
+
+        assertEquals(401, response.getStatus());
+        assertEquals(40100, new ObjectMapper().readTree(response.getContentAsByteArray()).get("code").asInt());
+        verify(userMapper, never()).selectAuthenticationUserById(org.mockito.ArgumentMatchers.anyLong());
+    }
+
+    private static Stream<Arguments> publicEndpoints() {
+        return Stream.of(
+                Arguments.of("GET", "/api/health"),
+                Arguments.of("GET", "/api/ready"),
+                Arguments.of("GET", "/api/auth/bootstrap-status"),
+                Arguments.of("GET", "/api/auth/oidc/status"),
+                Arguments.of("GET", "/api/workspace-gateway/authorize"),
+                Arguments.of("GET", "/swagger-ui.html"),
+                Arguments.of("GET", "/swagger-ui/index.html"),
+                Arguments.of("GET", "/api-docs"),
+                Arguments.of("GET", "/api-docs/anything"),
+                Arguments.of("GET", "/webjars/swagger-ui/index.js"),
+                Arguments.of("GET", "/api/workspace-agent/node-1/runtime"),
+                Arguments.of("GET", "/api/release-agent/next"),
+                Arguments.of("GET", "/api/release-agent/release-1/content"),
+                Arguments.of("GET", "/api/source-agent/syncs/sync-1/content"),
+                Arguments.of("POST", "/api/auth/register"),
+                Arguments.of("POST", "/api/auth/login"),
+                Arguments.of("POST", "/api/auth/oidc/start"),
+                Arguments.of("POST", "/api/auth/oidc/complete"),
+                Arguments.of("POST", "/api/node-enrollments/redeem"),
+                Arguments.of("POST", "/api/build-agent/node-1/artifact"),
+                Arguments.of("POST", "/api/workspace-agent/node-1/observations"),
+                Arguments.of("POST", "/api/workspace-agent/node-1/working-tree"),
+                Arguments.of("POST", "/api/integrations/github/webhook"),
+                Arguments.of("POST", "/api/release-agent/release-1/receipt"),
+                Arguments.of("POST", "/api/release-agent/observations"),
+                Arguments.of("POST", "/api/source-agent/syncs/sync-1/grant"),
+                Arguments.of("POST", "/api/coding-agent/poll"),
+                Arguments.of("POST", "/api/coding-agent/events"),
+                Arguments.of("POST", "/api/model-gateway/v1/chat/completions"),
+                Arguments.of("POST", "/api/workspace-gateway/session"));
+    }
+
+    private static Stream<Arguments> protectedOrMismatchedEndpoints() {
+        return Stream.of(
+                Arguments.of("GET", "/api/auth/me"),
+                Arguments.of("POST", "/api/auth/logout"),
+                Arguments.of("GET", "/api/auth/oidc/bindings"),
+                Arguments.of("GET", "/api/projects"),
+                Arguments.of("GET", "/api/projects/1"),
+                Arguments.of("GET", "/api/admin/users/pending"),
+                Arguments.of("GET", "/api/servers"),
+                Arguments.of("POST", "/api/auth/bootstrap-status"),
+                Arguments.of("GET", "/api/auth/login"),
+                Arguments.of("POST", "/api/health"),
+                Arguments.of("GET", "/api/workspace-agent/node-1/observations"),
+                Arguments.of("POST", "/api/workspace-agent/node-1/runtime"),
+                Arguments.of("POST", "/api/auth/oidc/status"),
+                Arguments.of("GET", "/api/source-agent/syncs/sync-1/extra/content"),
+                Arguments.of("POST", "/api/source-agent/syncs/sync-1/extra/grant"),
+                Arguments.of("POST", "/api/source-agent/sync-1/grant"),
+                Arguments.of("GET", "/api/workspace-agent/../runtime"),
+                Arguments.of("GET", "/api/workspace-agent/./runtime"),
+                Arguments.of("GET", "/api/workspace-agent/%2e%2e/runtime"),
+                Arguments.of("GET", "/api/workspace-agent/%2E%2E/runtime"),
+                Arguments.of("GET", "/api/workspace-agent/a%2fb/runtime"),
+                Arguments.of("GET", "/api/workspace-agent/a\\b/runtime"),
+                Arguments.of("GET", "/api/health/../admin/users"),
+                Arguments.of("GET", "/api//health"),
+                Arguments.of("GET", "/api/workspace-agent/node-1/runtime/extra"),
+                Arguments.of("GET", "/api/release-agent/release-1/content/extra"),
+                Arguments.of("POST", "/api/integrations/github/webhook/extra"));
     }
 
     /**

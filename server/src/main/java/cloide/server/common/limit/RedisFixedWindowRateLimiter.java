@@ -1,6 +1,11 @@
 package cloide.server.common.limit;
 
+import cloide.server.common.BusinessException;
+import cloide.server.common.ErrorCode;
 import java.util.List;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
 
@@ -12,6 +17,8 @@ import org.springframework.data.redis.core.script.RedisScript;
  * （进程在两步间失败会导致计数 key 永不过期）。</p>
  */
 public class RedisFixedWindowRateLimiter {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(RedisFixedWindowRateLimiter.class);
 
     /** 原子 INCR + 首次 EXPIRE：窗口起点为首个请求，TTL 到期自动清理计数。 */
     private static final RedisScript<Long> INCR_WITH_WINDOW = RedisScript.of(
@@ -38,10 +45,18 @@ public class RedisFixedWindowRateLimiter {
      *
      * @param key 限流维度标识（如客户端 IP 或管理员 ID 字符串）
      * @return 窗口内未超过 maxRequests 时为 true；Redis 返回 null（不可用）时放行
+     * @throws BusinessException Redis 访问故障统一映射为 {@link ErrorCode#REDIS_UNAVAILABLE}
      */
     public boolean tryAcquire(String key) {
-        Long count = redisTemplate.execute(INCR_WITH_WINDOW, List.of(keyPrefix + key),
-                String.valueOf(windowSeconds));
-        return count == null || count <= maxRequests;
+        try {
+            Long count = redisTemplate.execute(INCR_WITH_WINDOW, List.of(keyPrefix + key),
+                    String.valueOf(windowSeconds));
+            return count == null || count <= maxRequests;
+        } catch (DataAccessException exception) {
+            // 日志只带 key 前缀和异常类名，避免把 IP、用户 ID 等限流维度值写入日志。
+            LOGGER.warn("Redis rate limit counter unavailable (keyPrefix={}, error={})", keyPrefix,
+                    exception.getClass().getSimpleName());
+            throw new BusinessException(ErrorCode.REDIS_UNAVAILABLE, exception);
+        }
     }
 }

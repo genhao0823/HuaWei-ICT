@@ -7,10 +7,14 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.validation.BindException;
+import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
+import org.springframework.web.bind.MissingPathVariableException;
 import org.springframework.web.bind.MissingRequestCookieException;
 import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
@@ -19,6 +23,7 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
 import org.springframework.web.servlet.NoHandlerFoundException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
@@ -179,6 +184,43 @@ public class GlobalExceptionHandler {
     }
 
     /**
+     * 缺失路径变量或请求部分时映射为参数错误（400/40002），仅记录缺失名称，不记录值。
+     *
+     * @param exception 缺失路径变量或请求部分异常
+     * @return 统一参数错误响应
+     */
+    @ExceptionHandler({MissingPathVariableException.class, MissingServletRequestPartException.class})
+    public ResponseEntity<ApiResponse<Void>> handleMissingPathVariableOrPart(Exception exception) {
+        String name = exception instanceof MissingPathVariableException pathVariable
+                ? pathVariable.getVariableName()
+                : ((MissingServletRequestPartException) exception).getRequestPartName();
+        LOGGER.warn("Required request path variable or part is missing: {}", name);
+        ErrorCode errorCode = ErrorCode.INVALID_REQUEST_PARAMETER;
+        return ResponseEntity.status(errorCode.getHttpStatus()).body(ApiResponse.error(errorCode));
+    }
+
+    /**
+     * 参数绑定失败时映射为参数错误（400/40002），仅记录去重排序后的字段名，不记录字段值。
+     * 更具体的 MethodArgumentNotValidException 由上方专用处理器优先匹配。
+     *
+     * @param exception 参数绑定异常
+     * @return 统一参数错误响应
+     */
+    @ExceptionHandler(BindException.class)
+    public ResponseEntity<ApiResponse<Void>> handleBindException(BindException exception) {
+        List<String> invalidFields = exception.getBindingResult()
+                .getFieldErrors()
+                .stream()
+                .map(FieldError::getField)
+                .distinct()
+                .sorted()
+                .toList();
+        LOGGER.warn("Request binding failed for fields: {}", invalidFields);
+        ErrorCode errorCode = ErrorCode.INVALID_REQUEST_PARAMETER;
+        return ResponseEntity.status(errorCode.getHttpStatus()).body(ApiResponse.error(errorCode));
+    }
+
+    /**
      * 请求方法不支持时映射为 405/40500，并按 RFC 9110 带 Allow 头。
      *
      * @param exception 方法不支持异常
@@ -207,6 +249,22 @@ public class GlobalExceptionHandler {
         LOGGER.warn("Request media type not supported: {}", exception.getContentType());
         ErrorCode errorCode = ErrorCode.UNSUPPORTED_MEDIA_TYPE;
         return ResponseEntity.status(errorCode.getHttpStatus()).body(ApiResponse.error(errorCode));
+    }
+
+    /**
+     * 客户端 Accept 媒体类型不可接受时映射为 406/40600；显式指定 JSON 避免内容协商二次失败。
+     *
+     * @param exception 媒体类型不可接受异常
+     * @return 统一媒体类型不可接受响应（406，JSON）
+     */
+    @ExceptionHandler(HttpMediaTypeNotAcceptableException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMediaTypeNotAcceptable(
+            HttpMediaTypeNotAcceptableException exception) {
+        LOGGER.warn("Requested response media type is not acceptable");
+        ErrorCode errorCode = ErrorCode.NOT_ACCEPTABLE;
+        return ResponseEntity.status(errorCode.getHttpStatus())
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(ApiResponse.error(errorCode));
     }
 
     /**

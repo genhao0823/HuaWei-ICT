@@ -45,6 +45,7 @@ import cloide.server.module.alert.mapper.AlertRecordMapper;
 import cloide.server.module.alert.mapper.AlertRecordCleanupMapper;
 import cloide.server.module.alert.mapper.AlertStateMapper;
 import cloide.server.module.terminal.mapper.TerminalSessionMapper;
+import io.jsonwebtoken.ExpiredJwtException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.stream.Collectors;
@@ -53,6 +54,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.test.context.ActiveProfiles;
@@ -199,6 +201,59 @@ class AuthControllerTests {
     }
 
     @Test
+    // U27：浏览器残留过期 Bearer 时，bootstrap-status 公开端点仍可访问。
+    void bootstrapStatusShouldIgnoreExpiredBearerHeader() throws Exception {
+        when(userService.getBootstrapPending()).thenReturn(true);
+
+        mockMvc.perform(get("/api/auth/bootstrap-status")
+                        .header("Authorization", "Bearer expired-or-invalid-token"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.bootstrapPending").value(true));
+
+        org.mockito.Mockito.verify(jwtTokenService, org.mockito.Mockito.never())
+                .parseToken(org.mockito.ArgumentMatchers.anyString());
+    }
+
+    @Test
+    // U27：OIDC 登录入口不受浏览器残留过期 Bearer 影响，允许重新登录流程到达控制器。
+    void oidcEndpointsShouldIgnoreExpiredBearerHeader() throws Exception {
+        mockMvc.perform(get("/api/auth/oidc/status")
+                        .header("Authorization", "Bearer expired-or-invalid-token"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.enabled").value(false));
+
+        // OIDC 默认关闭：越过过滤器后由控制器返回 404/40400，而不是被过期 Bearer 拦成 401。
+        mockMvc.perform(post("/api/auth/oidc/start")
+                        .header("Authorization", "Bearer expired-or-invalid-token"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(40400));
+
+        mockMvc.perform(post("/api/auth/oidc/complete")
+                        .header("Authorization", "Bearer expired-or-invalid-token")
+                        .contentType("application/json")
+                        .content("{\"code\":\"code\",\"state\":\"state\"}"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(40400));
+
+        org.mockito.Mockito.verify(jwtTokenService, org.mockito.Mockito.never())
+                .parseToken(org.mockito.ArgumentMatchers.anyString());
+    }
+
+    @Test
+    // U27：带过期 Bearer 访问受保护端点仍返回 401/40100。
+    void protectedEndpointShouldRejectExpiredBearerHeader() throws Exception {
+        when(jwtTokenService.parseToken("expired-or-invalid-token"))
+                .thenThrow(new ExpiredJwtException(null, null, "expired"));
+
+        mockMvc.perform(get("/api/auth/me")
+                        .header("Authorization", "Bearer expired-or-invalid-token"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(40100));
+    }
+
+    @Test
     // 验证注册在首管理员未初始化且缺令牌时透传 403/40310 业务错误。
     void registerShouldReturn403WhenBootstrapTokenRequired() throws Exception {
         RegisterRequest request = request("admin", "Password123");
@@ -302,6 +357,26 @@ class AuthControllerTests {
                 .andExpect(header().string("Retry-After", "60"))
                 .andExpect(jsonPath("$.code").value(42905))
                 .andExpect(jsonPath("$.message").value("login rate limit reached"));
+
+        org.mockito.Mockito.verify(userService, org.mockito.Mockito.never())
+                .login(org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
+    // U26：Redis 限流不可用时登录返回 503/50302，不落入兜底 500。
+    void loginShouldReturn503WhenRedisRateLimiterUnavailable() throws Exception {
+        LoginRequest request = loginRequest("admin", "Password123");
+        org.mockito.Mockito.doThrow(new BusinessException(
+                        ErrorCode.REDIS_UNAVAILABLE,
+                        new DataAccessResourceFailureException("redis down")))
+                .when(loginRateLimiter).checkAttempt(org.mockito.ArgumentMatchers.anyString());
+
+        mockMvc.perform(post("/api/auth/login")
+                        .contentType("application/json")
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value(50302))
+                .andExpect(jsonPath("$.message").value("redis unavailable"));
 
         org.mockito.Mockito.verify(userService, org.mockito.Mockito.never())
                 .login(org.mockito.ArgumentMatchers.any());

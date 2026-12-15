@@ -26,6 +26,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.http.HttpMethod;
+import org.springframework.util.AntPathMatcher;
 
 /**
  * 验证 Bearer JWT，并依据数据库最新用户状态建立无状态认证上下文。
@@ -64,6 +65,49 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private static final ZoneId APPLICATION_ZONE = ZoneOffset.UTC;
 
+    private static final AntPathMatcher PATH_MATCHER = new AntPathMatcher();
+
+    /**
+     * 公开或独立鉴权（非用户 JWT）的 GET 端点；与 SecurityConfig 的 permitAll 规则保持一致。
+     * 单星 {@code *} 只匹配一个路径段，避免误放行受保护接口或路径穿越。
+     */
+    private static final List<String> PUBLIC_GET_PATTERNS = List.of(
+            "/api/health",
+            "/api/ready",
+            "/api/auth/bootstrap-status",
+            "/api/auth/oidc/status",
+            "/api/workspace-gateway/authorize",
+            "/swagger-ui.html",
+            "/swagger-ui/**",
+            "/api-docs",
+            "/api-docs/**",
+            "/webjars/**",
+            "/api/workspace-agent/*/runtime",
+            "/api/release-agent/next",
+            "/api/release-agent/*/content",
+            "/api/source-agent/syncs/*/content");
+
+    /**
+     * 公开或独立鉴权（非用户 JWT）的 POST 端点；与 SecurityConfig 的 permitAll 规则保持一致。
+     */
+    private static final List<String> PUBLIC_POST_PATTERNS = List.of(
+            "/api/auth/register",
+            "/api/auth/login",
+            "/api/auth/oidc/start",
+            "/api/auth/oidc/complete",
+            "/api/node-enrollments/redeem",
+            "/api/build-agent/*/artifact",
+            "/api/workspace-agent/*/observations",
+            "/api/workspace-agent/*/working-tree",
+            "/api/integrations/github/webhook",
+            "/api/release-agent/*/receipt",
+            "/api/release-agent/observations",
+            "/api/source-agent/syncs/*/grant",
+            "/api/coding-agent/poll",
+            "/api/coding-agent/events",
+            "/api/model-gateway/v1/chat/completions",
+            "/api/workspace-gateway/session");
+
     private final JwtTokenService jwtTokenService;
 
     private final UserMapper userMapper;
@@ -101,7 +145,8 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     }
 
     /**
-     * 公开接口忽略 Authorization Header，确保过期 Token 不阻止健康检查、注册或重新登录。
+     * 公开及非用户 JWT 端点忽略 Authorization Header，确保过期 Token 不阻止健康检查、
+     * 注册、OIDC 重新登录或节点/网关独立鉴权；受保护端点与方法不匹配的请求仍进入过滤。
      *
      * @param request HTTP 请求
      * @return 是否跳过 JWT 验证
@@ -109,12 +154,39 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
         String path = request.getRequestURI();
-        return (HttpMethod.GET.matches(request.getMethod())
-                && ("/api/health".equals(path) || "/api/ready".equals(path)))
-                || (HttpMethod.POST.matches(request.getMethod())
-                && ("/api/auth/register".equals(path) || "/api/auth/login".equals(path)
-                        // 编码模型代理使用任务租约 Bearer，不是用户 JWT。
-                        || "/api/model-gateway/v1/chat/completions".equals(path)));
+        if (HttpMethod.GET.matches(request.getMethod())) {
+            return matchesAny(path, PUBLIC_GET_PATTERNS);
+        }
+        if (HttpMethod.POST.matches(request.getMethod())) {
+            return matchesAny(path, PUBLIC_POST_PATTERNS);
+        }
+        return false;
+    }
+
+    private boolean matchesAny(String path, List<String> patterns) {
+        if (!isStrictPath(path)) {
+            return false;
+        }
+        return patterns.stream().anyMatch(pattern -> PATH_MATCHER.match(pattern, path));
+    }
+
+    /**
+     * 拒绝点段、编码斜杠/点与反斜杠路径，避免 AntPathMatcher 的单段通配被路径穿越绕过。
+     */
+    private boolean isStrictPath(String path) {
+        if (path == null || !path.startsWith("/") || path.contains("//") || path.indexOf('\\') >= 0) {
+            return false;
+        }
+        String lowerCase = path.toLowerCase(Locale.ROOT);
+        if (lowerCase.contains("%2e") || lowerCase.contains("%2f") || lowerCase.contains("%5c")) {
+            return false;
+        }
+        for (String segment : path.split("/", -1)) {
+            if (".".equals(segment) || "..".equals(segment)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
