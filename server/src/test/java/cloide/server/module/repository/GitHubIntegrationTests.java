@@ -99,7 +99,11 @@ class GitHubIntegrationTests {
                 reply(e,201,Map.of("token","short-lived")); return;
             }
             assertEquals("Bearer short-lived",auth);
-            if(p.equals("/repos/acme/orders")) reply(e,200,repo(8,"orders"));
+            if(p.equals("/installation/repositories")) reply(e,200,Map.of("total_count",3,"repositories",List.of(
+                    repo(8,"orders"),repo(9,"new"),
+                    Map.of("id",10,"name","foreign","owner",Map.of("login","other"),
+                            "private",true,"default_branch","main"))));
+            else if(p.equals("/repos/acme/orders")) reply(e,200,repo(8,"orders"));
             else if(p.equals("/repos/acme/new")) reply(e,created==null?404:200,repo(9,"new"));
             else if(p.equals("/repos/acme/template/generate")) {
                 assertTrue(body.path("private").asBoolean());created=body.get("description").asText();reply(e,201,repo(9,"new"));
@@ -136,6 +140,26 @@ class GitHubIntegrationTests {
         assertEquals(2,service.list(1).size());
         assertThrows(BusinessException.class,()->service.connect(2,"orders",null));
         service.unlink(1,9);assertEquals(1,service.list(1).size());
+    }
+
+    @Test void listsAvailableInstallationRepositoriesAndMarksProjectBindings() {
+        service.connect(1,"orders",null);
+        clearInvocations(access);
+        var available=service.available(1);
+        assertFalse(available.truncated());
+        assertEquals(List.of("new","orders"),
+                available.items().stream().map(RepositoryService.Available::repoName).toList());
+        var fresh=available.items().getFirst();
+        assertEquals(9, fresh.remoteId());
+        assertEquals("acme", fresh.ownerName());
+        assertEquals("main", fresh.defaultBranch());
+        assertTrue(fresh.privateRepository());
+        assertFalse(fresh.boundToProject());
+        var bound=available.items().getLast();
+        assertEquals(8, bound.remoteId());
+        assertTrue(bound.boundToProject());
+        verify(access).requireAdmin();
+        verify(access).requireRead(1);
     }
 
     @Test void manifestDraftScansBoundRepositoryOverGitHubHttp() {

@@ -22,6 +22,10 @@ public class RepositoryController {
     public ApiResponse<List<RepositoryService.Repository>> list(@PathVariable long projectId) {
         return ApiResponse.success(service.list(projectId));
     }
+    @GetMapping("/available")
+    public ApiResponse<RepositoryService.AvailableRepositories> available(@PathVariable long projectId) {
+        return ApiResponse.success(service.available(projectId));
+    }
     @PostMapping("/import")
     public ApiResponse<RepositoryService.Repository> connect(@PathVariable long projectId,@Valid @RequestBody Import body) {
         return ApiResponse.success(service.connect(projectId,body.name(),null));

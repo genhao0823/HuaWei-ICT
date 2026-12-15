@@ -151,6 +151,44 @@
         }
       }
     },
+    "/api/projects/{projectId}/repositories/available": {
+      "parameters": [
+        {
+          "name": "projectId",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "integer", "format": "int64" }
+        }
+      ],
+      "get": {
+        "operationId": "listAvailableRepositories",
+        "summary": "列出 GitHub App installation 可访问的仓库供导入选择",
+        "description": "平台管理员可调用。使用配置组织下的 installation token 读取最多 100 个可访问仓库，只保留 owner 与 cloide.github.owner 一致的仓库，不返回其他组织的仓库；标记每个仓库是否已绑定本项目，按仓库名排序，total_count 大于本页返回数量时 truncated=true。只读，不绑定或修改仓库。",
+        "responses": {
+          "200": {
+            "description": "可访问仓库列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer", "format": "int64" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/AvailableRepositories" }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "认证失败" },
+          "403": { "description": "仅平台管理员可查看" },
+          "404": { "description": "项目不存在或不可见" },
+          "409": { "description": "GitHub 返回的安装仓库响应不符合预期" },
+          "503": { "description": "GitHub App 未配置或远端服务暂时不可用" }
+        }
+      }
+    },
     "/api/projects/{projectId}/repositories/import": {
       "parameters": [
         {
@@ -1614,6 +1652,26 @@
       }
     },
     "schemas": {
+      "AvailableRepository": {
+        "type": "object",
+        "required": ["remoteId", "ownerName", "repoName", "defaultBranch", "privateRepository", "boundToProject"],
+        "properties": {
+          "remoteId": { "type": "integer", "format": "int64" },
+          "ownerName": { "type": "string" },
+          "repoName": { "type": "string" },
+          "defaultBranch": { "type": "string" },
+          "privateRepository": { "type": "boolean" },
+          "boundToProject": { "type": "boolean", "description": "是否已绑定到当前项目" }
+        }
+      },
+      "AvailableRepositories": {
+        "type": "object",
+        "required": ["items", "truncated"],
+        "properties": {
+          "items": { "type": "array", "items": { "$ref": "#/components/schemas/AvailableRepository" } },
+          "truncated": { "type": "boolean", "description": "installation 返回的总数大于本次单页读取数量" }
+        }
+      },
       "RepositoryManifestDraft": {
         "type": "object",
         "required": ["manifest", "unresolved", "truncated"],
