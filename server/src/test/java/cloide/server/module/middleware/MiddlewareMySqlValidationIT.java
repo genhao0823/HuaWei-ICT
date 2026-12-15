@@ -183,6 +183,18 @@ class MiddlewareMySqlValidationIT {
     }
 
     @Test
+    void v81FreezesANullableLogExcerptOnTheDiagnosis() {
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '81' AND success = 1",
+                Integer.class));
+        assertEquals("varchar(1200)", columnType("project_alert_diagnoses", "log_excerpt"));
+        assertEquals("YES", jdbcTemplate.queryForObject("""
+                SELECT is_nullable FROM information_schema.columns
+                WHERE table_schema = DATABASE() AND table_name = 'project_alert_diagnoses' AND column_name = 'log_excerpt'
+                """, String.class));
+    }
+
+    @Test
     void insertInstanceMapsDuplicateNameToResourceConflict() {
         LocalDateTime now = LocalDateTime.of(2099, 1, 1, 10, 0, 0);
         MiddlewareInstance first = store.insertInstance(PROJECT, MISC_SERVER, "pg-conflict", "postgres",

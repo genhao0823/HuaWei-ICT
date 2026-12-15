@@ -6,5 +6,5 @@ import java.util.Optional;
 public interface AlertDiagnosisAdvisor {
     record Choice(String releaseId, String action, String summary, String rationale) {}
 
-    Optional<Choice> advise(long actorId, OperationsService.Detail detail);
+    Optional<Choice> advise(long actorId, OperationsService.Detail detail, String logExcerpt);
 }
