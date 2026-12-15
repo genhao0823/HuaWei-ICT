@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
@@ -28,6 +29,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 
 class ClusterInstanceRegistryTests {
+    private static final long ACTOR = 7L;
     private JdbcTemplate jdbc;
     private ProjectAccess access;
     private MutableClock clock;
@@ -44,8 +46,11 @@ class ClusterInstanceRegistryTests {
         new ResourceDatabasePopulator(
                 new ClassPathResource("db/migration/V47__node_connection_ownership.sql"),
                 new ClassPathResource("db/migration/V75__node_dispatch_leases.sql"),
-                new ClassPathResource("db/migration/V107__cluster_instances.sql")).execute(db);
+                new ClassPathResource("db/migration/V107__cluster_instances.sql"),
+                new ClassPathResource("db/migration/V108__cluster_instance_evictions.sql")).execute(db);
         access = mock(ProjectAccess.class);
+        when(access.principal()).thenReturn(
+                new AuthenticatedUser(ACTOR, "cluster-admin", "admin", "approved", null, null));
         clock = new MutableClock(Instant.parse("2026-12-15T13:00:00Z"));
         identity = new ClusterInstanceIdentity();
         registry = new ClusterInstanceRegistry(identity, jdbc, clock, access);
@@ -98,6 +103,47 @@ class ClusterInstanceRegistryTests {
         clock.set(Instant.parse("2026-12-15T13:03:00Z"));
         registry.heartbeat();
         assertEquals("2026-12-15T13:02:00Z", registry.instances().getFirst().heartbeatAt());
+    }
+
+    @Test
+    void evictsOnlyStaleInstancesReleasesOwnershipAndLeasesAndIsIdempotent() {
+        registry.register();
+        String live = UUID.randomUUID().toString();
+        LocalDateTime now = LocalDateTime.of(2026, 12, 15, 13, 0);
+        jdbc.update("INSERT INTO cluster_instances(instance_id,started_at,heartbeat_at) VALUES (?,?,?)",
+                live, now, now);
+        String stale = UUID.randomUUID().toString();
+        LocalDateTime old = now.minusMinutes(2);
+        jdbc.update("INSERT INTO cluster_instances(instance_id,started_at,heartbeat_at) VALUES (?,?,?)",
+                stale, old, old);
+        jdbc.update("INSERT INTO node_connection_owners(server_id,instance_id,session_id) VALUES (8,?,'s1')", stale);
+        jdbc.update("INSERT INTO node_dispatch_leases(server_id,holder,leased_until) VALUES (8,?,?)",
+                stale, now.plusMinutes(1));
+
+        assertEquals(ErrorCode.RESOURCE_CONFLICT, assertThrows(BusinessException.class,
+                () -> registry.evict(live, UUID.randomUUID())).getErrorCode());
+        assertEquals(ErrorCode.RESOURCE_CONFLICT, assertThrows(BusinessException.class,
+                () -> registry.evict(identity.id(), UUID.randomUUID())).getErrorCode());
+        UUID request = UUID.randomUUID();
+        var eviction = registry.evict(stale, request);
+        assertEquals(stale, eviction.instanceId());
+        assertEquals(ACTOR, eviction.actorId());
+        assertEquals(1, eviction.removedOwners());
+        assertEquals(1, eviction.removedLeases());
+        assertEquals("2026-12-15T13:00:00Z", eviction.createdAt());
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM node_connection_owners", Integer.class));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM node_dispatch_leases", Integer.class));
+        assertNotNull(jdbc.queryForObject(
+                "SELECT stopped_at FROM cluster_instances WHERE instance_id=?", LocalDateTime.class, stale));
+        assertEquals(eviction, registry.evict(stale, request));
+        assertEquals(1, registry.evictions().size());
+        assertEquals(eviction, registry.evictions().getFirst());
+        assertEquals(ErrorCode.RESOURCE_CONFLICT, assertThrows(BusinessException.class,
+                () -> registry.evict(live, request)).getErrorCode());
+        assertEquals(ErrorCode.RESOURCE_NOT_FOUND, assertThrows(BusinessException.class,
+                () -> registry.evict(UUID.randomUUID().toString(), UUID.randomUUID())).getErrorCode());
+        assertEquals(ErrorCode.INVALID_REQUEST_PARAMETER, assertThrows(BusinessException.class,
+                () -> registry.evict("not-a-uuid", UUID.randomUUID())).getErrorCode());
     }
 
     @Test

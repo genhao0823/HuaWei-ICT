@@ -10,18 +10,24 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 /** 登记当前中控实例并维护心跳；供管理员在多实例故障核对时查看。 */
 @Service
 public class ClusterInstanceRegistry {
     public record Instance(String instanceId, String startedAt, String heartbeatAt, String stoppedAt,
             boolean live, long ownedNodes, long activeLeases) {}
+
+    public record Eviction(String eventId, String instanceId, long actorId, long removedOwners,
+            long removedLeases, String createdAt) {}
 
     private static final Logger LOG = LoggerFactory.getLogger(ClusterInstanceRegistry.class);
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXXX");
@@ -102,6 +108,91 @@ public class ClusterInstanceRegistry {
                     stopped == null && heartbeat != null && !heartbeat.isBefore(cutoff),
                     rs.getLong("owned_nodes"), rs.getLong("active_leases"));
         }, now);
+    }
+
+    /**
+     * 清理已停止或心跳过期的失效实例遗留的连接归属与派发租约。
+     * 只允许清理非当前实例且不在新鲜窗口内者；清理动作按管理员与 requestId 幂等并写入审计。
+     */
+    @Transactional
+    public Eviction evict(String instanceId, UUID requestId) {
+        access.requireAdmin();
+        if (requestId == null) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+        }
+        String id = checkedInstanceId(instanceId);
+        long actor = access.principal().id();
+        var existing = findEviction(actor, requestId.toString());
+        if (existing.isPresent()) {
+            if (!existing.get().instanceId().equals(id)) {
+                throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
+            }
+            return existing.get();
+        }
+        if (id.equals(identity.id())) {
+            throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
+        }
+        var rows = jdbc.query("""
+                SELECT stopped_at, heartbeat_at FROM cluster_instances WHERE instance_id=? FOR UPDATE
+                """, (rs, row) -> new Object[] {rs.getObject("stopped_at", LocalDateTime.class),
+                rs.getObject("heartbeat_at", LocalDateTime.class)}, id);
+        if (rows.isEmpty()) {
+            throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+        }
+        LocalDateTime now = now();
+        LocalDateTime cutoff = now.minusSeconds(LIVE_SECONDS);
+        LocalDateTime stopped = (LocalDateTime) rows.getFirst()[0];
+        LocalDateTime heartbeat = (LocalDateTime) rows.getFirst()[1];
+        boolean live = stopped == null && heartbeat != null && !heartbeat.isBefore(cutoff);
+        if (live) {
+            throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
+        }
+        int removedOwners = jdbc.update("DELETE FROM node_connection_owners WHERE instance_id=?", id);
+        int removedLeases = jdbc.update("DELETE FROM node_dispatch_leases WHERE holder=?", id);
+        jdbc.update("UPDATE cluster_instances SET stopped_at=COALESCE(stopped_at,?) WHERE instance_id=?", now, id);
+        String eventId = UUID.randomUUID().toString();
+        try {
+            jdbc.update("""
+                    INSERT INTO cluster_instance_evictions
+                      (event_id,instance_id,actor_id,request_id,removed_owners,removed_leases,created_at)
+                    VALUES (?,?,?,?,?,?,?)
+                    """, eventId, id, actor, requestId.toString(), removedOwners, removedLeases, now);
+        } catch (DuplicateKeyException raced) {
+            var again = findEviction(actor, requestId.toString());
+            if (again.isPresent() && again.get().instanceId().equals(id)) return again.get();
+            throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
+        }
+        return new Eviction(eventId, id, actor, removedOwners, removedLeases, time(now));
+    }
+
+    public List<Eviction> evictions() {
+        access.requireAdmin();
+        return jdbc.query("""
+                SELECT event_id,instance_id,actor_id,removed_owners,removed_leases,created_at
+                FROM cluster_instance_evictions ORDER BY id DESC LIMIT 50
+                """, (rs, row) -> new Eviction(rs.getString("event_id"), rs.getString("instance_id"),
+                rs.getLong("actor_id"), rs.getLong("removed_owners"), rs.getLong("removed_leases"),
+                time(rs.getObject("created_at", LocalDateTime.class))));
+    }
+
+    private java.util.Optional<Eviction> findEviction(long actor, String requestId) {
+        return jdbc.query("""
+                SELECT event_id,instance_id,actor_id,removed_owners,removed_leases,created_at
+                FROM cluster_instance_evictions WHERE actor_id=? AND request_id=?
+                """, (rs, row) -> new Eviction(rs.getString("event_id"), rs.getString("instance_id"),
+                rs.getLong("actor_id"), rs.getLong("removed_owners"), rs.getLong("removed_leases"),
+                time(rs.getObject("created_at", LocalDateTime.class))), actor, requestId).stream().findFirst();
+    }
+
+    private static String checkedInstanceId(String instanceId) {
+        try {
+            if (instanceId == null || !UUID.fromString(instanceId).toString().equals(instanceId)) {
+                throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+            }
+            return instanceId;
+        } catch (IllegalArgumentException invalid) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+        }
     }
 
     private LocalDateTime now() {

@@ -38,6 +38,7 @@ class ClusterInstancesMySqlValidationIT {
 
     private ClusterInstanceIdentity identity;
     private ClusterInstanceRegistry registry;
+    private String staleInstanceId;
 
     @BeforeEach
     void seed() {
@@ -58,9 +59,11 @@ class ClusterInstancesMySqlValidationIT {
     void cleanup() {
         if (jdbc == null) return;
         String id = identity == null ? "" : identity.id();
-        jdbc.update("DELETE FROM node_connection_owners WHERE instance_id = ? OR server_id = ?", id, SERVER);
-        jdbc.update("DELETE FROM node_dispatch_leases WHERE holder = ? OR server_id = ?", id, SERVER);
-        jdbc.update("DELETE FROM cluster_instances WHERE instance_id = ?", id);
+        String stale = staleInstanceId == null ? "" : staleInstanceId;
+        jdbc.update("DELETE FROM cluster_instance_evictions WHERE instance_id IN (?, ?)", id, stale);
+        jdbc.update("DELETE FROM node_connection_owners WHERE instance_id IN (?, ?) OR server_id = ?", id, stale, SERVER);
+        jdbc.update("DELETE FROM node_dispatch_leases WHERE holder IN (?, ?) OR server_id = ?", id, stale, SERVER);
+        jdbc.update("DELETE FROM cluster_instances WHERE instance_id IN (?, ?)", id, stale);
         jdbc.update("DELETE FROM servers WHERE id = ?", SERVER);
     }
 
@@ -108,6 +111,68 @@ class ClusterInstancesMySqlValidationIT {
                 .findFirst().orElseThrow();
         assertFalse(instance.live());
         assertEquals("2026-12-15T13:00:00Z", instance.stoppedAt());
+    }
+
+    @Test
+    void v108CreatesEvictionAuditTableWithMySqlTypesAndIndexes() {
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '108' AND success = 1",
+                Integer.class));
+        assertEquals(8, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                WHERE table_schema = DATABASE() AND table_name = 'cluster_instance_evictions'
+                """, Integer.class));
+        assertEquals("char(36)", columnType("cluster_instance_evictions", "event_id"));
+        assertEquals("char(36)", columnType("cluster_instance_evictions", "instance_id"));
+        assertEquals("bigint", columnType("cluster_instance_evictions", "actor_id"));
+        assertEquals("char(36)", columnType("cluster_instance_evictions", "request_id"));
+        assertEquals("int unsigned", columnType("cluster_instance_evictions", "removed_owners"));
+        assertEquals("datetime(6)", columnType("cluster_instance_evictions", "created_at"));
+        assertEquals(2, indexCount("cluster_instance_evictions", "uk_cluster_instance_evictions_request", true));
+        assertEquals(2, indexCount("cluster_instance_evictions", "idx_cluster_instance_evictions_instance", false));
+    }
+
+    @Test
+    void evictsStaleInstanceAndReleasesOwnershipAndLeaseRowsOnMySql() {
+        registry.register();
+        staleInstanceId = java.util.UUID.randomUUID().toString();
+        var old = java.time.LocalDateTime.of(2026, 12, 15, 12, 0);
+        jdbc.update("INSERT INTO cluster_instances(instance_id,started_at,heartbeat_at) VALUES (?,?,?)",
+                staleInstanceId, old, old);
+        jdbc.update("""
+                INSERT INTO node_connection_owners(server_id,instance_id,session_id,claimed_at)
+                VALUES (?,?,'stale-session','2026-12-15 12:00:00')
+                """, SERVER, staleInstanceId);
+        jdbc.update("""
+                INSERT INTO node_dispatch_leases(server_id,holder,leased_until)
+                VALUES (?,?,'2026-12-15 12:10:00')
+                """, SERVER, staleInstanceId);
+        java.util.UUID request = java.util.UUID.randomUUID();
+        var eviction = registry.evict(staleInstanceId, request);
+        assertEquals(1, eviction.removedOwners());
+        assertEquals(1, eviction.removedLeases());
+        assertEquals(ADMIN, eviction.actorId());
+        assertEquals("2026-12-15T13:00:00Z", eviction.createdAt());
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM node_connection_owners WHERE instance_id=?", Integer.class, staleInstanceId));
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM node_dispatch_leases WHERE holder=?", Integer.class, staleInstanceId));
+        assertEquals(eviction, registry.evict(staleInstanceId, request));
+        assertTrue(registry.evictions().stream().anyMatch(item -> item.eventId().equals(eviction.eventId())));
+    }
+
+    private String columnType(String table, String column) {
+        return jdbc.queryForObject("""
+                SELECT column_type FROM information_schema.columns
+                WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?
+                """, String.class, table, column);
+    }
+
+    private Integer indexCount(String table, String index, boolean unique) {
+        return jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.statistics
+                WHERE table_schema = DATABASE() AND table_name = ? AND index_name = ? AND non_unique = ?
+                """, Integer.class, table, index, unique ? 0 : 1);
     }
 
     private String columnType(String column) {
