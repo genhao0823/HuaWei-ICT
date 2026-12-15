@@ -87,6 +87,7 @@ class MiddlewareMySqlValidationIT {
     @AfterEach
     void tearDown() {
         SecurityContextHolder.clearContext();
+        jdbcTemplate.update("DELETE FROM middleware_upgrade_checks WHERE project_id = ?", PROJECT);
         jdbcTemplate.update("DELETE FROM project_middleware_operations WHERE project_id = ?", PROJECT);
         jdbcTemplate.update("DELETE FROM project_middleware_instances WHERE project_id = ?", PROJECT);
         jdbcTemplate.update("DELETE FROM node_job_capabilities WHERE server_id = ?", NODE);
@@ -129,6 +130,18 @@ class MiddlewareMySqlValidationIT {
         List<String> operationUniques = uniqueIndexes("project_middleware_operations");
         assertTrue(operationUniques.contains("uk_middleware_operations_id"));
         assertTrue(operationUniques.contains("uk_middleware_operations_request"));
+    }
+
+    @Test
+    void v77RecordsUpgradeChecksWithoutChangingOlderOperations() {
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '77' AND success = 1",
+                Integer.class));
+        assertEquals("datetime(6)", columnType("middleware_upgrade_checks", "recorded_at"));
+        assertEquals("char(36)", columnType("middleware_upgrade_checks", "backup_operation_id"));
+        assertEquals("varchar(200)", columnType("middleware_upgrade_checks", "product_image"));
+        List<String> uniques = uniqueIndexes("middleware_upgrade_checks");
+        assertTrue(uniques.contains("uk_middleware_upgrade_checks_basis"));
     }
 
     @Test

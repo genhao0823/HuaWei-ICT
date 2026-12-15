@@ -67,6 +67,9 @@ elif cmd == "restore-new":
 	if evidence["bytes"] != float64(2048) {
 		t.Fatalf("backup evidence = %v", evidence)
 	}
+	if _, present := evidence["productImage"]; present {
+		t.Fatalf("old manifest must not invent an image: %v", evidence)
+	}
 	restore := exec.Execute(context.Background(), Request{
 		ID: "8aff7ee7-b9b1-44b0-89a3-a4e4a1a080cc", Project: 50, Action: "restore", Kind: "postgres", Mode: "logical",
 		InstancePath: instance, ArchivePath: archive, TargetPath: target, Deadline: "2026-12-01T11:00:00Z",
@@ -79,5 +82,45 @@ elif cmd == "restore-new":
 	}
 	if evidence["sourceWritable"] != true {
 		t.Fatalf("restore evidence = %v", evidence)
+	}
+}
+
+func TestExecutorBackupCopiesTheManifestImage(t *testing.T) {
+	root := t.TempDir()
+	tools := filepath.Join(root, "tools")
+	if err := os.Mkdir(tools, 0700); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/usr/bin/env python3
+import json, pathlib, sys
+dest = pathlib.Path(sys.argv[3])
+dest.mkdir(parents=True, exist_ok=True)
+(dest / "manifest.json").write_text(json.dumps({
+    "sha256": "b"*64, "bytes": 11, "image": "postgres:18.6-alpine3.23"}))
+`
+	for _, name := range []string{"instance.py", "postgres_pitr.py"} {
+		if err := os.WriteFile(filepath.Join(tools, name), []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	instance := filepath.Join(root, "orders-pg")
+	archive := filepath.Join(root, "archive")
+	if err := os.Mkdir(instance, 0700); err != nil {
+		t.Fatal(err)
+	}
+	exec := NewExecutor(tools, []Instance{{Kind: "postgres", InstancePath: instance}})
+	backup := exec.Execute(context.Background(), Request{
+		ID: testOperationID, Project: 50, Action: "backup", Kind: "postgres", Mode: "logical",
+		InstancePath: instance, ArchivePath: archive, Deadline: "2026-12-01T11:00:00Z",
+	})
+	if backup.Status != "succeeded" {
+		t.Fatalf("backup failed: %+v", backup)
+	}
+	var evidence map[string]any
+	if err := json.Unmarshal(backup.Evidence, &evidence); err != nil {
+		t.Fatal(err)
+	}
+	if evidence["productImage"] != "postgres:18.6-alpine3.23" || evidence["bytes"] != float64(11) {
+		t.Fatalf("backup evidence = %v", evidence)
 	}
 }

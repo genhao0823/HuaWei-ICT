@@ -67,6 +67,35 @@ public class MiddlewareService {
     }
 
     @Transactional
+    public MiddlewareUpgradeCheck recordUpgradeCheck(long projectId, long instanceId) {
+        access.requireDeveloper(projectId);
+        MiddlewareInstance instance = store.requireInstance(projectId, instanceId);
+        if (store.hasOpenOperation(instanceId)) {
+            throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
+        }
+        MiddlewareOperation backup = store.latestSucceeded(projectId, instanceId, "backup")
+                .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_CONFLICT));
+        String image = productImage(backup.evidence());
+        if (!MiddlewareEvidence.supportedImage(instance.kind(), image)) {
+            throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
+        }
+        MiddlewareOperation restore = store.latestSucceededRestore(projectId, instanceId, backup.archivePath())
+                .filter(row -> row.targetPath() != null && !row.targetPath().equals(instance.instancePath()))
+                .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_CONFLICT));
+        var existing = store.findUpgradeCheck(instanceId, backup.operationId(), restore.operationId());
+        if (existing.isPresent()) {
+            return existing.get();
+        }
+        try {
+            return store.insertUpgradeCheck(projectId, instanceId, access.principal().id(), backup.operationId(),
+                    restore.operationId(), image, now());
+        } catch (DuplicateKeyException e) {
+            return store.findUpgradeCheck(instanceId, backup.operationId(), restore.operationId())
+                    .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_CONFLICT));
+        }
+    }
+
+    @Transactional
     public MiddlewareOperation create(long projectId, UUID requestId, long instanceId, String action, String mode,
             String archivePath, String targetPath, String pointLabel, String baseId, String pointName) {
         return create(projectId, requestId, instanceId, action, mode, archivePath, targetPath, pointLabel, baseId,
@@ -303,5 +332,16 @@ public class MiddlewareService {
 
     private static boolean blank(String value) {
         return value == null || value.isBlank();
+    }
+
+    private static String productImage(JsonNode evidence) {
+        if (evidence == null) {
+            return null;
+        }
+        JsonNode value = evidence.get("productImage");
+        if (value == null || !value.isTextual() || value.textValue().isBlank()) {
+            return null;
+        }
+        return value.textValue();
     }
 }

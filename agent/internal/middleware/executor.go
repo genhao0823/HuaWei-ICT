@@ -131,7 +131,12 @@ func backupEvidence(req Request, stdout string) (json.RawMessage, error) {
 		if digest == "" || body["bytes"] == nil {
 			return nil, errors.New("backup manifest missing sha256 or bytes")
 		}
-		return json.Marshal(map[string]any{"sha256": digest, "bytes": body["bytes"]})
+		evidence := map[string]any{"sha256": digest, "bytes": body["bytes"]}
+		// 镜像来自节点备份清单，不由调用方填写。没有这一项的旧清单仍然只交摘要和字节数。
+		if image, ok := body["image"].(string); ok && image != "" && len(image) <= 200 && !strings.ContainsAny(image, "\r\n") {
+			evidence["productImage"] = image
+		}
+		return json.Marshal(evidence)
 	}
 	// PITR base/point 把工具标准输出写成收据，满足中控对摘要与字节数的形状要求。
 	sum, err := writePitrReceipt(req.ArchivePath, stdout)

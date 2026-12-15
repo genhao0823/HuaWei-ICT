@@ -53,7 +53,8 @@ class MiddlewarePostgresTests {
                 new ClassPathResource("db/migration/V48__node_job_capabilities.sql"),
                 new ClassPathResource("db/migration/V49__project_alert_maintenance.sql"),
                 new ClassPathResource("db/migration/V57__middleware_operations.sql"),
-                new ClassPathResource("db/migration/V66__middleware_operation_alert.sql")).execute(db);
+                new ClassPathResource("db/migration/V66__middleware_operation_alert.sql"),
+                new ClassPathResource("db/migration/V77__middleware_upgrade_checks.sql")).execute(db);
         jdbc.update("INSERT INTO users VALUES (1,'admin','approved'),(2,'user','approved'),(4,'user','approved'),(5,'user','approved')");
         jdbc.update("INSERT INTO servers VALUES (13,0)");
         jdbc.update("INSERT INTO projects(id,name) VALUES (50,'orders'),(51,'other')");
@@ -219,6 +220,76 @@ class MiddlewarePostgresTests {
                 .getErrorCode());
         assertNull(middleware.create(PROJECT, UUID.randomUUID(), instanceId, "backup", "logical",
                 "/mnt/backup/orders-pg-002", null, null, null, null).alertId());
+    }
+
+    @Test
+    void upgradeCheckNeedsTheSupportedImageAndARestoreOfThatArchive() {
+        login(5);
+        assertEquals(ErrorCode.FORBIDDEN, assertThrows(BusinessException.class,
+                () -> middleware.recordUpgradeCheck(PROJECT, instanceId)).getErrorCode());
+        login(2);
+        assertEquals(ErrorCode.RESOURCE_CONFLICT, assertThrows(BusinessException.class,
+                () -> middleware.recordUpgradeCheck(PROJECT, instanceId)).getErrorCode());
+        succeed("backup", "/mnt/backup/orders-pg-plain", null, backupEvidence(null));
+        assertEquals(ErrorCode.RESOURCE_CONFLICT, assertThrows(BusinessException.class,
+                () -> middleware.recordUpgradeCheck(PROJECT, instanceId)).getErrorCode());
+        String archive = "/mnt/backup/orders-pg-current";
+        String backupId = succeed("backup", archive, null, backupEvidence("postgres:18.6-alpine3.23"));
+        succeed("restore", "/mnt/backup/orders-pg-other", "/srv/cloide/orders-pg-other", logicalRestore());
+        assertEquals(ErrorCode.RESOURCE_CONFLICT, assertThrows(BusinessException.class,
+                () -> middleware.recordUpgradeCheck(PROJECT, instanceId)).getErrorCode());
+        String restoreId = succeed("restore", archive, "/srv/cloide/orders-pg-verified", logicalRestore());
+        var recorded = middleware.recordUpgradeCheck(PROJECT, instanceId);
+        assertEquals(backupId, recorded.backupOperationId());
+        assertEquals(restoreId, recorded.restoreOperationId());
+        assertEquals("postgres:18.6-alpine3.23", recorded.productImage());
+        assertEquals(recorded.id(), middleware.recordUpgradeCheck(PROJECT, instanceId).id());
+        middleware.create(PROJECT, UUID.randomUUID(), instanceId, "backup", "logical",
+                "/mnt/backup/orders-pg-open", null, null, null, null);
+        assertEquals(ErrorCode.RESOURCE_CONFLICT, assertThrows(BusinessException.class,
+                () -> middleware.recordUpgradeCheck(PROJECT, instanceId)).getErrorCode());
+    }
+
+    @Test
+    void backupReceiptRejectsAnImageOutsideTheSupportedLine() {
+        var created = middleware.create(PROJECT, UUID.randomUUID(), instanceId, "backup", "logical",
+                "/mnt/backup/orders-pg-old", null, null, null, null);
+        assertEquals(ErrorCode.RESOURCE_CONFLICT, assertThrows(BusinessException.class,
+                () -> tx.executeWithoutResult(s -> middleware.finish(NODE, created.operationId(), "succeeded",
+                        backupEvidence("postgres:9.6"), "ok"))).getErrorCode());
+        assertEquals("queued", middleware.read(PROJECT, created.operationId()).status());
+    }
+
+    @Test
+    void upgradeCheckAcceptsThePinnedDigestForThatProduct() {
+        String image = "postgres@sha256:" + "c".repeat(64);
+        String archive = "/mnt/backup/orders-pg-pinned";
+        succeed("backup", archive, null, backupEvidence(image));
+        succeed("restore", archive, "/srv/cloide/orders-pg-pinned-restored", logicalRestore());
+        assertEquals(image, middleware.recordUpgradeCheck(PROJECT, instanceId).productImage());
+    }
+
+    private ObjectNode backupEvidence(String image) {
+        ObjectNode evidence = json.createObjectNode().put("sha256", "ab".repeat(32)).put("bytes", 2048);
+        if (image != null) {
+            evidence.put("productImage", image);
+        }
+        return evidence;
+    }
+
+    private ObjectNode logicalRestore() {
+        ObjectNode evidence = json.createObjectNode().put("sourceWritable", true);
+        evidence.putArray("sourceOrders").add(301);
+        evidence.putArray("restoredOrders").add(301);
+        return evidence;
+    }
+
+    private String succeed(String action, String archive, String target, ObjectNode evidence) {
+        var created = middleware.create(PROJECT, UUID.randomUUID(), instanceId, action, "logical", archive, target,
+                null, null, null);
+        tx.executeWithoutResult(s -> middleware.next(NODE));
+        tx.executeWithoutResult(s -> middleware.finish(NODE, created.operationId(), "succeeded", evidence, "ok"));
+        return created.operationId();
     }
 
     private void login(long id) {
