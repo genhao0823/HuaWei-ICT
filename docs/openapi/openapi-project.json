@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "企业工程项目授权 API",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "description": "创建项目同时登记 dev/test/prod 三个环境。非成员请求私有项目返回 404。节点仅由平台管理员分配，开发测试作业要求实际绑定了 dev 或 test 环境。"
   },
   "security": [
@@ -1080,6 +1080,106 @@
           }
         }
       }
+    },
+    "/api/projects/{projectId}/deployment-manifest": {
+      "parameters": [
+        {
+          "name": "projectId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getLatestDeploymentManifest",
+        "summary": "读取项目最近一次确认的 cloide.dev/v1alpha1 部署清单版本",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/DeploymentManifestVersion" }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "需要企业用户身份" },
+          "404": {
+            "description": "项目不可见、不存在或尚未确认过清单",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "confirmDeploymentManifest",
+        "summary": "确认项目部署清单并生成项目内递增版本；按项目、确认人和 requestId 幂等，expectedVersion 防止覆盖新版本",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/DeploymentManifestConfirm" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/DeploymentManifestVersion" }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求参数或清单结构不符合 cloide.dev/v1alpha1",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          },
+          "401": { "description": "需要企业用户身份" },
+          "403": { "description": "当前用户不是项目开发者或以上角色" },
+          "404": {
+            "description": "项目或目标资源不可见或不存在",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          },
+          "409": {
+            "description": "expectedVersion 不匹配、请求号重放但清单不同或版本冲突",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1218,6 +1318,30 @@
           "toRole": { "type": "string", "nullable": true },
           "detail": { "type": "string", "nullable": true },
           "createdAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "DeploymentManifestConfirm": {
+        "type": "object",
+        "required": ["requestId", "manifest"],
+        "properties": {
+          "requestId": { "type": "string", "format": "uuid" },
+          "expectedVersion": { "type": "integer", "format": "int64", "minimum": 0, "nullable": true },
+          "manifest": {
+            "type": "object",
+            "description": "cloide.dev/v1alpha1 部署清单 JSON，包含 apiVersion、project、services、release"
+          }
+        }
+      },
+      "DeploymentManifestVersion": {
+        "type": "object",
+        "required": ["projectId", "version", "sha256", "manifest", "confirmedBy", "confirmedAt"],
+        "properties": {
+          "projectId": { "type": "integer", "format": "int64" },
+          "version": { "type": "integer", "minimum": 1 },
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "manifest": { "type": "object" },
+          "confirmedBy": { "type": "integer", "format": "int64" },
+          "confirmedAt": { "type": "string", "format": "date-time" }
         }
       },
       "Error": {

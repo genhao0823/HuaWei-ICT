@@ -24,6 +24,7 @@ import cloide.server.module.job.RunLogRetentionService;
 import cloide.server.module.job.RunRequest;
 import cloide.server.module.job.ProjectRunTestSupport;
 import cloide.server.module.gateway.ModelUsageLedger;
+import cloide.server.module.project.service.DeploymentManifestService;
 import cloide.server.module.project.service.MemberAuditService;
 import cloide.server.module.project.service.ProjectAccess;
 import cloide.server.module.release.ArtifactFiles;
@@ -70,6 +71,7 @@ class ProjectPermissionMatrixTests {
     private ArtifactRetentionService retentions;
     private MemberAuditService memberAudits;
     private RunLogRetentionService runLogRetentions;
+    private DeploymentManifestService manifests;
     private ReleaseService releases;
     private ReleaseProvenanceService provenance;
     private WorkspaceService workspaces;
@@ -93,6 +95,7 @@ class ProjectPermissionMatrixTests {
         retentions = new ArtifactRetentionService(fx.jdbc, access, new ArtifactFiles(storage.toString(), 100), clock);
         memberAudits = new MemberAuditService(fx.jdbc, access);
         runLogRetentions = new RunLogRetentionService(fx.jdbc, access, clock);
+        manifests = new DeploymentManifestService(fx.jdbc, access, new ObjectMapper(), clock);
         // ReleaseService 读取 applying 超时扫描时限；这里不触发扫描，用默认配置即可。
         releases = new ReleaseService(fx.jdbc, access, artifacts, clock, new AppProperties());
         var factory = new DefaultListableBeanFactory();
@@ -151,6 +154,44 @@ class ProjectPermissionMatrixTests {
         }
         login(VIEWER);
         assertEquals("订单取消", acceptance.read(A, recordId).requirementTitle());
+    }
+
+    /** 部署清单读取为项目成员，确认写入要求开发者和以上；跨项目不可见。 */
+    @Test
+    void deploymentManifestMatrixChecksReadAndDeveloperWrite() {
+        try {
+            var manifest = new ObjectMapper().readTree("""
+                    {"apiVersion":"cloide.dev/v1alpha1","project":"orders","services":{"api":{
+                      "kind":"static-tar","source":"web","build":["npm","run","build"],
+                      "artifact":"dist","health":"/index.html"
+                    }},"release":{"order":["api"],"migration":"manual-review","retainVersions":2}}
+                    """);
+            login(OWNER);
+            manifests.confirm(A, UUID.randomUUID(), null, manifest);
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        }
+        Call read = p -> manifests.latest(p);
+        for (long actor : List.of(VIEWER, DEVELOPER, OWNER, ADMIN)) {
+            expect("manifest.read", actor, Outcome.OK, A, read);
+        }
+        expect("manifest.read", B_USER, Outcome.NOT_FOUND, A, read);
+        expect("manifest.read", PENDING, Outcome.FORBIDDEN, A, read);
+        try {
+            var changed = new ObjectMapper().readTree("""
+                    {"apiVersion":"cloide.dev/v1alpha1","project":"orders","services":{"api":{
+                      "kind":"static-tar","source":"web","build":["npm","run","build"],
+                      "artifact":"dist","health":"/index.html"
+                    }},"release":{"order":["api"],"migration":"manual-review","retainVersions":3}}
+                    """);
+            Call write = p -> manifests.confirm(p, UUID.randomUUID(), 1, changed);
+            expect("manifest.confirm.viewer", VIEWER, Outcome.FORBIDDEN, A, write);
+            expect("manifest.confirm.other", B_USER, Outcome.NOT_FOUND, A, write);
+            expect("manifest.confirm.pending", PENDING, Outcome.FORBIDDEN, A, write);
+            expect("manifest.confirm.developer", DEVELOPER, Outcome.OK, A, write);
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        }
     }
 
     /** 成员变更审计只给项目负责人和平台管理员读取；普通成员被拒，跨项目 404。 */
@@ -325,7 +366,7 @@ class ProjectPermissionMatrixTests {
     private Map<String, Integer> counts() {
         Map<String, Integer> counts = new LinkedHashMap<>();
         for (String table : List.of("project_releases", "project_runs", "project_acceptance_records", "workspaces",
-                "project_artifact_retentions", "project_run_log_retentions")) {
+                "project_artifact_retentions", "project_run_log_retentions", "project_deployment_manifests")) {
             counts.put(table, fx.count(table));
         }
         return counts;
