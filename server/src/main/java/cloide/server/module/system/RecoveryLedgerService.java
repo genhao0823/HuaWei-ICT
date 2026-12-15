@@ -11,7 +11,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 /**
- * 恢复模式放开派发前，给平台管理员看这份库里尚未收敛的作业、已撤销的节点令牌、
+ * 恢复模式放开派发前，给平台管理员看这份库里尚未收敛的作业、连接检查、应用账号认证检查、已撤销的节点令牌、
  * 记录在库里的当前健康版本、仍会恢复的工作区访问，以及库内的模式版本、行数、
  * 节点分配和认领状态。只读当前数据库。停机时间、备份字节数、Redis 会话、
  * 源库在快照之后的变更、节点此刻是否在线，都不在这里。
@@ -92,8 +92,8 @@ public class RecoveryLedgerService {
 
     public record Ledger(boolean recoveryMode, String coverage, TokenRevocations revokedAgentTokens,
             Bucket runs, Bucket releases, Bucket syncs, Bucket middlewareOperations, Bucket mergeRuns,
-            Bucket codingTasks, Bucket connectionChecks, NodeDrains nodeDrains, Deployments deployments,
-            WorkspaceHolds workspaceHolds, Footprint footprint) {}
+            Bucket codingTasks, Bucket connectionChecks, Bucket authChecks, NodeDrains nodeDrains,
+            Deployments deployments, WorkspaceHolds workspaceHolds, Footprint footprint) {}
 
     public Ledger read() {
         access.requireAdmin();
@@ -111,7 +111,7 @@ public class RecoveryLedgerService {
                         "status IN ('awaiting_confirmation','syncing','queued','dispatched','paused')"),
                 open("project_coding_tasks", "task_id", "repository",
                         "status IN ('queued','running','awaiting_approval','cancelling','uncertain')"),
-                connectionChecks(), nodeDrains(), deployments(), workspaceHolds(), footprint());
+                connectionChecks(), authChecks(), nodeDrains(), deployments(), workspaceHolds(), footprint());
     }
 
     private Bucket connectionChecks() {
@@ -119,6 +119,22 @@ public class RecoveryLedgerService {
         long total = jdbc.queryForObject("SELECT COUNT(*)" + from, Long.class);
         List<Item> rows = jdbc.query("""
                 SELECT check_id AS item_id, project_id, app_server_id AS server_id, status,
+                       CONCAT('dependency ', dependency_id) AS detail
+                """ + from + " ORDER BY created_at, check_id LIMIT " + (PAGE + 1),
+                (rs, row) -> new Item(rs.getString("item_id"), rs.getLong("project_id"),
+                        rs.getLong("server_id"), rs.getString("status"), rs.getString("detail")));
+        boolean truncated = rows.size() > PAGE;
+        if (truncated) {
+            rows = List.copyOf(rows.subList(0, PAGE));
+        }
+        return new Bucket(total, truncated, rows);
+    }
+
+    private Bucket authChecks() {
+        String from = " FROM project_connection_auth_checks WHERE status IN ('queued','accepted','uncertain')";
+        long total = jdbc.queryForObject("SELECT COUNT(*)" + from, Long.class);
+        List<Item> rows = jdbc.query("""
+                SELECT check_id AS item_id, project_id, middleware_server_id AS server_id, status,
                        CONCAT('dependency ', dependency_id) AS detail
                 """ + from + " ORDER BY created_at, check_id LIMIT " + (PAGE + 1),
                 (rs, row) -> new Item(rs.getString("item_id"), rs.getLong("project_id"),
