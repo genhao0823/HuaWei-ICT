@@ -23,6 +23,7 @@ public class MiddlewareChannel {
     @Value("${cloide.engineering.recovery:false}")
     private boolean recovering;
     private final MiddlewareService middleware;
+    private final cloide.server.module.operations.ConnectionAuthCheckService authChecks;
     private final AgentConnectionRegistry connections;
     private final ObjectMapper json;
     private final Clock clock;
@@ -46,11 +47,25 @@ public class MiddlewareChannel {
         if (!session.supportsMiddlewareOps()) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
         }
+        long serverId = session.serverId();
+        if ("middleware.auth_accepted".equals(message.type())) {
+            authChecks.accepted(serverId, authCheckId(payload));
+            return;
+        }
+        if ("middleware.auth_result".equals(message.type())) {
+            String checkId = authCheckId(payload);
+            JsonNode authenticated = payload.path("authenticated");
+            if (!authenticated.isBoolean()) {
+                throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+            }
+            authChecks.finish(serverId, checkId, authenticated.booleanValue(), optionalText(payload, "detail"));
+            send(session, "middleware.auth_result.ack", Map.of("check_id", checkId));
+            return;
+        }
         String operationId = text(payload, "operation_id");
         if (!MiddlewareService.checkedId(operationId).equals(operationId)) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
         }
-        long serverId = session.serverId();
         switch (message.type()) {
             case "middleware.accepted" -> middleware.accepted(serverId, operationId);
             case "middleware.result" -> {
@@ -69,14 +84,33 @@ public class MiddlewareChannel {
         }
     }
 
+    public void wakeAuth(long serverId) throws IOException {
+        wake(serverId);
+    }
+
     private void dispatch(AgentWebSocketSession session) throws IOException {
         if (recovering) {
             return;
         }
-        var next = middleware.next(session.serverId());
-        if (next.isPresent() && connections.isCurrent(session)) {
-            send(session, next.get().type(), next.get().payload());
+        long serverId = session.serverId();
+        var next = middleware.next(serverId);
+        if (connections.isCurrent(session)) {
+            if (next.isPresent()) {
+                send(session, next.get().type(), next.get().payload());
+            }
+            var auth = authChecks.next(serverId);
+            if (auth.isPresent()) {
+                send(session, auth.get().type(), auth.get().payload());
+            }
         }
+    }
+
+    private static String authCheckId(JsonNode payload) {
+        String checkId = text(payload, "check_id");
+        if (!cloide.server.module.operations.ConnectionAuthCheckService.checkedId(checkId).equals(checkId)) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+        }
+        return checkId;
     }
 
     private void send(AgentWebSocketSession session, String type, Map<String, Object> payload) throws IOException {

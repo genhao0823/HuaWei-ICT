@@ -57,7 +57,7 @@ import org.springframework.transaction.annotation.*;
 class OperationsTests {
     @Configuration
     @EnableTransactionManagement
-    @Import({OperationsService.class,OperationsController.class,ConnectionCheckService.class,AlertDiagnosisService.class,ReleaseService.class,CodingService.class,ProjectAccess.class,SourceBaselineService.class,SourceSyncStore.class})
+    @Import({OperationsService.class,OperationsController.class,ConnectionCheckService.class,ConnectionAuthCheckService.class,AlertDiagnosisService.class,ReleaseService.class,CodingService.class,ProjectAccess.class,SourceBaselineService.class,SourceSyncStore.class})
     static class Config {
         @Bean(destroyMethod="shutdown") EmbeddedDatabase source() {
             var db = new EmbeddedDatabaseBuilder().setType(EmbeddedDatabaseType.H2).generateUniqueName(true).build();
@@ -76,7 +76,7 @@ class OperationsTests {
                     "V87__server_drains.sql",
                     "V80__project_alert_diagnoses.sql","V81__alert_diagnosis_log_excerpt.sql",
                     "V82__alert_diagnosis_metric_excerpt.sql","V83__alert_diagnosis_recovery_excerpt.sql",
-                    "V101__project_runtime_observations.sql")) {
+                    "V101__project_runtime_observations.sql","V104__project_connection_auth_checks.sql")) {
                 migrations.addScript(new ClassPathResource("db/migration/"+file));
             }
             migrations.execute(db);
@@ -133,6 +133,7 @@ class OperationsTests {
     @Autowired OperationsController controller;
     @Autowired OperationsService operations;
     @Autowired ConnectionCheckService checks;
+    @Autowired ConnectionAuthCheckService authChecks;
     @Autowired MetricsService metrics;
     @Autowired ApplicationEventPublisher publisher;
     MockMvc mvc;
@@ -558,6 +559,159 @@ class OperationsTests {
                 .contentType("application/json").content("{\"requestId\":\"" + UUID.randomUUID() + "\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.appServerId").value(14));
+    }
+
+    @Test void middlewareNodeAuthenticatesApplicationAccountWithoutAcceptingCallerResult() throws Exception {
+        jdbc.update("INSERT INTO users VALUES(5,'user','approved')");
+        jdbc.update("INSERT INTO project_members VALUES(10,5,'viewer')");
+        jdbc.update("""
+                INSERT INTO project_middleware_instances
+                  (project_id,server_id,name,kind,instance_path,created_by,created_at)
+                VALUES (10,11,'orders-pg','postgres','/srv/cloide/orders-pg',2,CURRENT_TIMESTAMP(6))
+                """);
+        long postgres = jdbc.queryForObject(
+                "SELECT id FROM project_middleware_instances WHERE name='orders-pg'", Long.class);
+        login(3);
+        long edge = dependencyId(mvc.perform(post(OPS + "/dependencies").contentType("application/json")
+                .content(dependency(postgres, "test", "api"))).andExpect(status().isOk()));
+        String request = UUID.randomUUID().toString();
+        var created = mvc.perform(post(OPS + "/dependencies/" + edge + "/auth-checks")
+                .contentType("application/json").content("{\"requestId\":\"" + request + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.dependencyId").value(edge))
+                .andExpect(jsonPath("$.data.middlewareServerId").value(11))
+                .andExpect(jsonPath("$.data.instanceId").value(postgres))
+                .andExpect(jsonPath("$.data.kind").value("postgres"))
+                .andExpect(jsonPath("$.data.status").value("queued"))
+                .andExpect(jsonPath("$.data.authenticated").value(nullValue()));
+        String checkId = com.jayway.jsonpath.JsonPath.read(created.andReturn().getResponse().getContentAsString(),
+                "$.data.checkId");
+        mvc.perform(post(OPS + "/dependencies/" + edge + "/auth-checks")
+                .contentType("application/json").content("{\"requestId\":\"" + request + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.checkId").value(checkId));
+
+        var dispatched = authChecks.next(11L).orElseThrow();
+        assertThat(dispatched.type()).isEqualTo("middleware.auth_check");
+        assertThat(dispatched.payload().get("check_id")).isEqualTo(checkId);
+        assertThat(dispatched.payload().get("project_id")).isEqualTo(10L);
+        assertThat(dispatched.payload().get("kind")).isEqualTo("postgres");
+        assertThat(dispatched.payload().get("instance_path")).isEqualTo("/srv/cloide/orders-pg");
+        assertThat((String) dispatched.payload().get("deadline")).endsWith("Z");
+        assertThat(authChecks.next(12L)).isEmpty();
+
+        authChecks.accepted(11L, checkId);
+        assertThatThrownBy(() -> authChecks.finish(12L, checkId, true, null))
+                .isInstanceOf(BusinessException.class)
+                .extracting(error -> ((BusinessException) error).getErrorCode())
+                .isEqualTo(ErrorCode.RESOURCE_NOT_FOUND);
+        authChecks.finish(11L, checkId, false, "password authentication failed");
+        authChecks.finish(11L, checkId, false, "password authentication failed");
+        assertThatThrownBy(() -> authChecks.finish(11L, checkId, true, null))
+                .isInstanceOf(BusinessException.class)
+                .extracting(error -> ((BusinessException) error).getErrorCode())
+                .isEqualTo(ErrorCode.RESOURCE_CONFLICT);
+        mvc.perform(get(OPS + "/dependencies/" + edge + "/auth-checks"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].status").value("failed"))
+                .andExpect(jsonPath("$.data[0].authenticated").value(false))
+                .andExpect(jsonPath("$.data[0].detail").value("password authentication failed"));
+
+        String successRequest = UUID.randomUUID().toString();
+        var second = mvc.perform(post(OPS + "/dependencies/" + edge + "/auth-checks")
+                .contentType("application/json").content("{\"requestId\":\"" + successRequest + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("queued"));
+        String secondId = com.jayway.jsonpath.JsonPath.read(second.andReturn().getResponse().getContentAsString(),
+                "$.data.checkId");
+        authChecks.next(11L).orElseThrow();
+        authChecks.accepted(11L, secondId);
+        authChecks.finish(11L, secondId, true, "caller supplied detail is cleared");
+        mvc.perform(get(OPS + "/dependencies/" + edge + "/auth-checks"))
+                .andExpect(jsonPath("$.data[0].status").value("succeeded"))
+                .andExpect(jsonPath("$.data[0].authenticated").value(true))
+                .andExpect(jsonPath("$.data[0].detail").value(nullValue()));
+
+        String latestRequest = UUID.randomUUID().toString();
+        var latest = mvc.perform(post(OPS + "/dependencies/" + edge + "/auth-checks")
+                .contentType("application/json").content("{\"requestId\":\"" + latestRequest + "\"}"))
+                .andExpect(status().isOk());
+        String latestId = com.jayway.jsonpath.JsonPath.read(latest.andReturn().getResponse().getContentAsString(),
+                "$.data.checkId");
+        jdbc.update("INSERT INTO server_drains(server_id,requested_by,requested_at) VALUES (11,5,CURRENT_TIMESTAMP(6))");
+        assertThat(authChecks.next(11L)).isEmpty();
+        assertThat(jdbc.queryForObject(
+                "SELECT status FROM project_connection_auth_checks WHERE check_id=?", String.class, latestId))
+                .isEqualTo("cancelled");
+        assertThat(jdbc.queryForObject(
+                "SELECT detail FROM project_connection_auth_checks WHERE check_id=?", String.class, latestId))
+                .isEqualTo("node_draining");
+        jdbc.update("DELETE FROM server_drains WHERE server_id=11");
+
+        login(5);
+        mvc.perform(post(OPS + "/dependencies/" + edge + "/auth-checks")
+                .contentType("application/json").content("{\"requestId\":\"" + UUID.randomUUID() + "\"}"))
+                .andExpect(status().isForbidden());
+        mvc.perform(get(OPS + "/dependencies/" + edge + "/auth-checks"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(3));
+        login(4);
+        mvc.perform(get(OPS + "/dependencies/" + edge + "/auth-checks")).andExpect(status().isNotFound());
+        mvc.perform(post(OPS + "/dependencies/" + edge + "/auth-checks")
+                .contentType("application/json").content("{\"requestId\":\"" + UUID.randomUUID() + "\"}"))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test void missingInstanceAndDeadlineExpiryAreRecordedWithoutInventingACredentialResult() throws Exception {
+        jdbc.update("INSERT INTO release_targets VALUES(10,'test','worker',3)");
+        jdbc.update("""
+                INSERT INTO project_middleware_instances
+                  (project_id,server_id,name,kind,instance_path,created_by,created_at)
+                VALUES (10,11,'orders-redis','redis-cache','/srv/cloide/orders-redis',2,CURRENT_TIMESTAMP(6)),
+                       (10,11,'orders-mq','rabbitmq','/srv/cloide/orders-mq',2,CURRENT_TIMESTAMP(6))
+                """);
+        long redis = jdbc.queryForObject(
+                "SELECT id FROM project_middleware_instances WHERE name='orders-redis'", Long.class);
+        long mq = jdbc.queryForObject(
+                "SELECT id FROM project_middleware_instances WHERE name='orders-mq'", Long.class);
+        login(3);
+        long missingEdge = dependencyId(mvc.perform(post(OPS + "/dependencies").contentType("application/json")
+                .content(dependency(redis, "test", "api"))).andExpect(status().isOk()));
+        long staleEdge = dependencyId(mvc.perform(post(OPS + "/dependencies").contentType("application/json")
+                .content(dependency(mq, "test", "worker"))).andExpect(status().isOk()));
+        var missing = mvc.perform(post(OPS + "/dependencies/" + missingEdge + "/auth-checks")
+                .contentType("application/json").content("{\"requestId\":\"" + UUID.randomUUID() + "\"}"))
+                .andExpect(status().isOk());
+        String missingId = com.jayway.jsonpath.JsonPath.read(missing.andReturn().getResponse().getContentAsString(),
+                "$.data.checkId");
+        mvc.perform(post(OPS + "/dependencies/" + staleEdge + "/auth-checks")
+                .contentType("application/json").content("{\"requestId\":\"" + UUID.randomUUID() + "\"}"))
+                .andExpect(status().isOk());
+        // 登记之后实例被移除：节点派发阶段只能明确失败，不能把未执行的检查当作成功。
+        jdbc.update("DELETE FROM project_middleware_instances WHERE id=?", redis);
+        assertThat(authChecks.next(11L).orElseThrow().payload().get("check_id")).isNotEqualTo(missingId);
+        assertThat(jdbc.queryForObject(
+                "SELECT status FROM project_connection_auth_checks WHERE check_id=?", String.class, missingId))
+                .isEqualTo("failed");
+        assertThat(jdbc.queryForObject(
+                "SELECT detail FROM project_connection_auth_checks WHERE check_id=?", String.class, missingId))
+                .isEqualTo("instance_not_found");
+        assertThat(jdbc.queryForObject(
+                "SELECT authenticated FROM project_connection_auth_checks WHERE check_id=?", Integer.class,
+                missingId)).isZero();
+        // 实例登记被移除后项目拓扑也不再认可这条依赖，因此列表返回不存在。
+        mvc.perform(get(OPS + "/dependencies/" + missingEdge + "/auth-checks"))
+                .andExpect(status().isNotFound());
+        jdbc.update("""
+                UPDATE project_connection_auth_checks SET deadline=?
+                WHERE dependency_id=? AND status='queued'
+                """, java.time.LocalDateTime.now(java.time.ZoneOffset.UTC).minusMinutes(10), staleEdge);
+        authChecks.expireStale();
+        mvc.perform(get(OPS + "/dependencies/" + staleEdge + "/auth-checks"))
+                .andExpect(jsonPath("$.data[0].status").value("uncertain"))
+                .andExpect(jsonPath("$.data[0].authenticated").value(nullValue()))
+                .andExpect(jsonPath("$.data[0].detail").value("deadline_exceeded"));
     }
 
     private long dependencyId(ResultActions result) throws Exception {

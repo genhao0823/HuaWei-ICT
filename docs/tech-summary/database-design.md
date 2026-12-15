@@ -99,6 +99,7 @@
 | V101 | project_runtime_observations、project_alert_diagnoses.runtime_excerpt | 节点令牌上报的应用错误率、消息积压与脱敏节点日志；诊断草案冻结同一节点告警前 30 分钟内的摘录 |
 | V102 | database_credential_rotations | 平台数据库凭据从密码文件热重载的只追加记录。只保存重载号、发起人、密码是否变化和时间，不保存密码、摘要或文件路径 |
 | V103 | artifact_digest_locks | 制品摘要跨进程上传/清理租约。按 SHA-256 主键保存持有者和 UTC 到期时间，释放后删除，过期可接管 |
+| V104 | project_connection_auth_checks | 中间件节点验证依赖实例应用账号的检查记录。按 `(project_id, actor_id, request_id)` 幂等，保存检查节点/实例/类型、排队到终态、可空认证结果与有界失败说明；不保存凭据 |
 
 ## 3. 关键约束与幂等
 

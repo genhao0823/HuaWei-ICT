@@ -200,6 +200,31 @@ def management_request(location, password, path, method="GET", body=None):
         return json.loads(raw) if raw else None
 
 
+def auth_check(root):
+    kind = read_json(root / "instance.json")["service"]
+    password = (root / "app").read_text(encoding="ascii")
+    if not re.fullmatch(r"[a-f0-9]{64}", password):
+        raise ValueError("应用凭据格式错误")
+    payload = (password + "
+").encode()
+    try:
+        if kind == "postgres":
+            command = 'IFS= read -r PGPASSWORD; export PGPASSWORD; exec psql -XAt -h 127.0.0.1 -U orders_app -d orders -c "SELECT 1"'
+            result = execute(root, "sh", "-ec", command, input=payload, capture_output=True)
+            if result.stdout.strip() != b"1":
+                raise ValueError("PostgreSQL 应用账号认证失败")
+        elif kind.startswith("redis-"):
+            command = 'IFS= read -r REDISCLI_AUTH; export REDISCLI_AUTH; exec redis-cli -e --user orders_app --raw PING'
+            result = execute(root, "sh", "-ec", command, input=payload, capture_output=True)
+            if result.stdout.strip() != b"PONG":
+                raise ValueError("Redis 应用账号认证失败")
+        else:
+            command = 'IFS= read -r password; exec rabbitmqctl authenticate_user orders_app "$password" >/dev/null'
+            execute(root, "sh", "-ec", command, input=payload, capture_output=True)
+    except subprocess.CalledProcessError:
+        raise ValueError("应用账号认证失败") from None
+
+
 def check(root):
     kind = read_json(root / "instance.json")["service"]
     if kind == "postgres":
@@ -305,7 +330,7 @@ def restore_new(archive, root, image, address, port):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="cmd", required=True)
-    for command in ("init", "up", "check", "backup", "restore-new", "stop"):
+    for command in ("init", "up", "check", "auth-check", "backup", "restore-new", "stop"):
         sub = commands.add_parser(command)
         sub.add_argument("directory", type=Path)
         if command == "init": sub.add_argument("service", choices=IMAGES)
@@ -319,6 +344,7 @@ def main():
     if args.cmd == "init": initialize(root, args.service, args.image, args.address, args.port)
     elif args.cmd == "up": up(root)
     elif args.cmd == "check": check(root)
+    elif args.cmd == "auth-check": auth_check(root)
     elif args.cmd == "backup": backup(root, args.archive.resolve())
     elif args.cmd == "restore-new": restore_new(args.archive.resolve(), root, args.image, args.address, args.port)
     elif args.cmd == "stop": compose(root, "stop", "service")

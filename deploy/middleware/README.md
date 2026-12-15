@@ -8,12 +8,13 @@
 python3 instance.py init /srv/cloide/orders-pg postgres --address 10.0.1.10 --port 5432
 python3 instance.py up /srv/cloide/orders-pg
 python3 instance.py check /srv/cloide/orders-pg
+python3 instance.py auth-check /srv/cloide/orders-pg
 python3 instance.py backup /srv/cloide/orders-pg /mnt/backup/orders-pg-001
 python3 instance.py restore-new /srv/cloide/orders-pg-verify /mnt/backup/orders-pg-001
 python3 instance.py stop /srv/cloide/orders-pg-verify
 ```
 
-实例和备份的父目录需要预先存在。初始化、备份和恢复的目标各自采用新的空路径。重复 `up` 核对并启动同一项目，`check` 执行应用协议检查，`stop` 保留卷。安装前可以先检查生成的 `compose.json`、监听端口和依赖版本。未指定业务监听地址时，业务端口仅出现在此实例的 Docker 私网中。RabbitMQ 管理 API 始终在宿主机回环使用动态端口。跨机应使用仅面向应用节点的私网、访问控制和加密连接；在应用节点实测 DNS、业务身份与读写。示例未配置原生数据库 TLS。
+实例和备份的父目录需要预先存在。初始化、备份和恢复的目标各自采用新的空路径。重复 `up` 核对并启动同一项目，`check` 执行应用协议检查，`auth-check` 用实例目录里的 `app` 凭据验证业务角色能否真实登录（PostgreSQL 执行 `SELECT 1`、Redis 发送 `PING`、RabbitMQ 调用 `rabbitmqctl authenticate_user`，密码经标准输入传入，不打印），`stop` 保留卷。安装前可以先检查生成的 `compose.json`、监听端口和依赖版本。未指定业务监听地址时，业务端口仅出现在此实例的 Docker 私网中。RabbitMQ 管理 API 始终在宿主机回环使用动态端口。跨机应使用仅面向应用节点的私网、访问控制和加密连接；在应用节点实测 DNS、业务身份与读写。示例未配置原生数据库 TLS。
 
 实例目录必须由专属运维账户保管。工具首次创建 `admin` 和 `app` 两个权限 0600 的凭据文件，数据库连接使用角色 `orders_app`，业务库和 RabbitMQ vhost 均为 `orders`。由企业密钥系统向应用分配业务凭据。恢复生成新密码，切换前同步应用的密钥引用。每一份备份目录单独设置访问控制、加密副本、保留期及访问审计。
 
@@ -55,5 +56,7 @@ python3 postgres_pitr.py restore-new /srv/cloide/orders-review /mnt/backup/order
 `base` 用 `pg_basebackup` 生成包含 WAL 和 SHA-256 备份清单的完整物理副本，运行 `pg_verifybackup` 后输出基础备份 ID。`point` 会返回带唯一后缀的完整名称和 LSN，并等待该段 WAL 成功归档。选择同一集群、同一时间线、基础备份完成之后的命名点。恢复时传入实际 ID 及完整名称，保留已有源实例和目标路径。该版本支持模板默认单表空间布局、同版本同架构镜像及命名点恢复。留意 `pg_stat_archiver.failed_count`、最后成功归档时间、源 `pg_wal` 与备份盘的剩余容量。归档失败会使源端 WAL 积压，保留期需涵盖所需基础备份至目标点的完整 WAL 链。 [PostgreSQL 连续归档与恢复](https://www.postgresql.org/docs/18/continuous-archiving.html) · [基础备份](https://www.postgresql.org/docs/18/app-pgbasebackup.html)
 
 恢复工具在新实例校验基础备份清单和目标 WAL 摘要，通过只读挂载回放，核对系统标识与实际重放 LSN。模板管理员及业务角色更换为目标实例的新密码，源集群的其他角色、授权和数据仍保留其恢复点状态，企业需单独核对和轮换。目标不发布宿主机端口；完成业务核查后再绑定网络和凭据。保留失败目录查证原因，以另一新目录重试。可运行 `python3 pitr_smoke.py --image postgres@sha256:...` 验证真实恢复点前后的订单及目标的独立写入。[PostgreSQL 恢复目标](https://www.postgresql.org/docs/18/recovery-target-settings.html)
+
+`auth-check` 退出码 0 表示应用账号认证通过；失败只输出有界、不含凭据的说明。它只验证认证，不修改账号、拓扑或业务数据。
 
 本工具目前由节点管理员运行。自动调度、跨机 S3 归档、审计索引、容量告警与多副本故障切换属于后续工作。[独立实例验收记录](verification.md)

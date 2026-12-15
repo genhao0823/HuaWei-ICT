@@ -589,6 +589,86 @@
           "409": { "description": "最近一次成功备份没有可用的监听地址" }
         }
       }
+    },
+    "/api/projects/{projectId}/operations/dependencies/{dependencyId}/auth-checks": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "projectId",
+          "required": true,
+          "schema": { "type": "integer", "format": "int64" }
+        },
+        {
+          "in": "path",
+          "name": "dependencyId",
+          "required": true,
+          "schema": { "type": "integer", "format": "int64" }
+        }
+      ],
+      "get": {
+        "operationId": "listDependencyAuthChecks",
+        "summary": "列出这条依赖最近的应用账号认证检查",
+        "description": "只读。authenticated 只在中间件节点回报后有值；失败说明有界且不含凭据。没有回报时为空。",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/ConnectionAuthCheck" }
+                    }
+                  },
+                  "required": ["code", "message", "data"]
+                }
+              }
+            }
+          },
+          "401": { "description": "身份无效" },
+          "403": { "description": "权限不足" },
+          "404": { "description": "这条依赖或其实例不在本项目" }
+        }
+      },
+      "post": {
+        "operationId": "recordDependencyAuthCheck",
+        "summary": "请中间件节点验证依赖实例的应用账号",
+        "description": "请求只带幂等标识。中控只记录检查并派给持有该实例目录的中间件节点；节点读取实例目录里的应用凭据执行 PostgreSQL、Redis 或 RabbitMQ 应用账号认证，中控不接收凭据、不保存凭据，也不接收调用方提交的认证结果。节点正在排空时尚未下发的检查记为 cancelled/node_draining；实例目录已不在时记为 failed/instance_not_found；截止时间后仍无回执记为 uncertain/deadline_exceeded。独立于发布节点的 TCP 连通检查。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ConnectionAuthCheckRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已记下或返回同一次请求",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/ConnectionAuthCheck" }
+                  },
+                  "required": ["code", "message", "data"]
+                }
+              }
+            }
+          },
+          "401": { "description": "身份无效" },
+          "403": { "description": "权限不足" },
+          "404": { "description": "这条依赖或其实例不在本项目" },
+          "409": { "description": "同一幂等标识已绑定到另一条依赖" }
+        }
+      }
     }
   },
   "components": {
@@ -989,6 +1069,28 @@
           "status": { "type": "string" },
           "reachable": { "type": "boolean", "nullable": true },
           "detail": { "type": "string", "nullable": true },
+          "createdAt": { "type": "string", "format": "date-time", "description": "UTC" }
+        }
+      },
+      "ConnectionAuthCheckRequest": {
+        "type": "object",
+        "required": ["requestId"],
+        "properties": {
+          "requestId": { "type": "string", "format": "uuid" }
+        }
+      },
+      "ConnectionAuthCheck": {
+        "type": "object",
+        "required": ["checkId", "dependencyId", "middlewareServerId", "instanceId", "kind", "status", "authenticated", "detail", "createdAt"],
+        "properties": {
+          "checkId": { "type": "string", "format": "uuid" },
+          "dependencyId": { "type": "integer", "format": "int64" },
+          "middlewareServerId": { "type": "integer", "format": "int64", "description": "执行认证检查的中间件节点" },
+          "instanceId": { "type": "integer", "format": "int64" },
+          "kind": { "type": "string", "description": "postgres、redis-cache、redis-persistent 或 rabbitmq" },
+          "status": { "type": "string", "enum": ["queued", "accepted", "succeeded", "failed", "cancelled", "uncertain"] },
+          "authenticated": { "type": "boolean", "nullable": true, "description": "仅在节点回报后才有值；成功为 true，失败为 false" },
+          "detail": { "type": "string", "nullable": true, "description": "失败或超时的有界说明；成功时为空" },
           "createdAt": { "type": "string", "format": "date-time", "description": "UTC" }
         }
       },

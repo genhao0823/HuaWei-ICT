@@ -82,12 +82,52 @@ func (e *Executor) allow(req Request) (Instance, error) {
 	if err := validateRequest(req); err != nil {
 		return Instance{}, err
 	}
+	return e.registered(req.InstancePath, req.Kind)
+}
+
+func (e *Executor) registered(path, kind string) (Instance, error) {
 	for _, inst := range e.instances {
-		if inst.InstancePath == req.InstancePath && inst.Kind == req.Kind {
+		if inst.InstancePath == path && inst.Kind == kind {
 			return inst, nil
 		}
 	}
 	return Instance{}, errors.New("instance is not registered on this node")
+}
+
+func (e *Executor) AuthCheck(ctx context.Context, req AuthRequest) AuthResult {
+	if err := validateAuthRequest(req); err != nil {
+		return AuthResult{CheckID: req.ID, Authenticated: false, Detail: err.Error()}
+	}
+	inst, err := e.registered(req.InstancePath, req.Kind)
+	if err != nil {
+		return AuthResult{CheckID: req.ID, Authenticated: false, Detail: err.Error()}
+	}
+	if err := ctx.Err(); err != nil {
+		return AuthResult{CheckID: req.ID, Authenticated: false, Detail: "authentication check cancelled"}
+	}
+	instancePy, _, err := e.scripts()
+	if err != nil {
+		return AuthResult{CheckID: req.ID, Authenticated: false, Detail: err.Error()}
+	}
+	cmd := exec.CommandContext(ctx, "python3", instancePy, "auth-check", req.InstancePath)
+	if inst.VaultPath != "" {
+		cmd.Env = append(os.Environ(), "CLOIDE_MIDDLEWARE_VAULT="+inst.VaultPath)
+	}
+	out, err := cmd.CombinedOutput()
+	note := strings.TrimSpace(string(out))
+	if err != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return AuthResult{CheckID: req.ID, Authenticated: false, Detail: "authentication check cancelled"}
+		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return AuthResult{CheckID: req.ID, Authenticated: false, Detail: "authentication check timed out"}
+		}
+		if note == "" {
+			note = err.Error()
+		}
+		return AuthResult{CheckID: req.ID, Authenticated: false, Detail: boundedAuthDetail(note)}
+	}
+	return AuthResult{CheckID: req.ID, Authenticated: true}
 }
 
 func (e *Executor) scripts() (string, string, error) {
