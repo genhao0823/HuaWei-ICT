@@ -27,6 +27,7 @@ class Controller:
         self.downloads = 0
         self.receipts = []
         self.lose = False
+        self.config = None
 
     def open(self, route):
         self.downloads += 1
@@ -35,6 +36,8 @@ class Controller:
     def json(self, route, query=None, body=None):
         if route == "next":
             return self.task
+        if str(route).endswith("/config"):
+            return self.config
         self.receipts.append(body.copy())
         if self.lose:
             self.lose = False
@@ -71,14 +74,17 @@ class ReleaseTests(unittest.TestCase):
         node.run("openssl", "genrsa", "-out", str(self.key), "2048")
         node.run("openssl", "rsa", "-in", str(self.key), "-pubout", "-out", self.config["public_key"])
 
-    def enqueue(self, payload):
+    def enqueue(self, payload, kind="static-tar", config=None, environment="test"):
         self.central.payload = payload
         sha = hashlib.sha256(payload).hexdigest()
         subprocess.run(["openssl", "dgst", "-sha256", "-sign", str(self.key), "-out", str(self.root / (sha + ".sig"))],
                        input=payload, check=True)
         self.generation += 1
-        self.central.task = {"id": str(uuid.uuid4()), "projectId": 1, "serverId": 2, "environment": "test",
-                             "service": "orders", "sha256": sha, "kind": "static-tar", "generation": self.generation}
+        self.central.task = {"id": str(uuid.uuid4()), "projectId": 1, "serverId": 2, "environment": environment,
+                             "service": "orders", "sha256": sha, "kind": kind, "generation": self.generation}
+        self.central.config = config
+        if config is not None:
+            self.central.task["configVersionId"] = config["id"]
 
     def run_node(self):
         node.execute(self.config, self.central, self.root)
@@ -113,6 +119,122 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.run_node()
         self.assertEqual(self.central.downloads, 2)
+
+    def test_same_artifact_keeps_each_environment_config(self):
+        payload = archive("index.html", b"orders-ready")
+        test_config = self.frozen("test", "jdbc://127.0.0.1/orders-test")
+        self.enqueue(payload, config=test_config)
+        first = dict(self.central.task)
+        self.run_node()
+        self.assertEqual("healthy", self.central.receipts[-1]["status"])
+        self.assertEqual("jdbc://127.0.0.1/orders-test", self.entry("orders-db-url"))
+        self.assertFalse((self.root / "active" / "runtime-config.json").exists())
+
+        prod = tempfile.TemporaryDirectory()
+        self.addCleanup(prod.cleanup)
+        prod_root = Path(prod.name)
+        port = self.listen(prod_root / "active")
+        prod_config = dict(self.config)
+        prod_config["environment"] = "prod"
+        prod_config["active_probe"] = "http://127.0.0.1:" + str(port) + "/index.html"
+        other = Controller()
+        other.payload = payload
+        other.task = dict(first)
+        other.task["id"] = str(uuid.uuid4())
+        other.task["environment"] = "prod"
+        frozen = self.frozen("prod", "jdbc://127.0.0.1/orders-prod")
+        other.task["configVersionId"] = frozen["id"]
+        other.config = frozen
+        node.execute(prod_config, other, prod_root)
+        self.assertEqual("healthy", other.receipts[-1]["status"])
+        self.assertEqual("jdbc://127.0.0.1/orders-prod", self.entry("orders-db-url", prod_root))
+        self.assertNotIn("orders-test", (prod_root / "runtime.env").read_text())
+        self.assertNotIn("orders-prod", (self.root / "runtime.env").read_text())
+
+    def test_java_process_gets_names_and_restores_the_previous_config(self):
+        calls = self.patch_systemctl()
+        probes = {"n": 0}
+
+        def fake_probe(url, marker):
+            probes["n"] += 1
+            if probes["n"] == 4:
+                raise RuntimeError("候选未就绪")
+
+        node.probe = fake_probe
+        self.config.update(kind="java-jar", candidate_unit="orders-candidate.service",
+                           active_unit="orders.service", candidate_probe=self.config["active_probe"])
+        payload = b"jar-bytes"
+        first = self.frozen("test", "jdbc://127.0.0.1/orders")
+        self.enqueue(payload, kind="java-jar", config=first)
+        self.run_node()
+        self.assertEqual("healthy", self.central.receipts[-1]["status"])
+        self.assertIn("ORDERS_DB_URL=\"jdbc://127.0.0.1/orders\"", (self.root / "runtime.env").read_text())
+        self.assertIn("CLOIDE_SECRET_REF_ORDERS_DB=\"orders-db\"", (self.root / "runtime.env").read_text())
+        second = self.frozen("test", "jdbc://127.0.0.1/orders-next")
+        self.enqueue(payload, kind="java-jar", config=second)
+        self.run_node()
+        self.assertEqual("failed", self.central.receipts[-1]["status"])
+        self.assertIn("jdbc://127.0.0.1/orders\"", (self.root / "runtime.env").read_text())
+        self.assertNotIn("orders-next", (self.root / "runtime.env").read_text())
+        assigned = [argv for argv in calls if "set-environment" in argv]
+        self.assertIn("ORDERS_DB_URL=jdbc://127.0.0.1/orders", assigned[-1])
+        self.assertNotIn("ORDERS_DB_URL=jdbc://127.0.0.1/orders-next", assigned[-1])
+        self.enqueue(payload, kind="java-jar")
+        self.run_node()
+        self.assertEqual("healthy", self.central.receipts[-1]["status"])
+        self.assertEqual("", (self.root / "runtime.env").read_text())
+        cleared = [argv for argv in calls if "unset-environment" in argv]
+        self.assertIn("ORDERS_DB_URL", cleared[-1])
+        self.assertIn("CLOIDE_SECRET_REF_ORDERS_DB", cleared[-1])
+
+    def test_secret_like_config_is_not_written(self):
+        calls = self.patch_systemctl()
+        self.config.update(kind="java-jar", candidate_unit="orders-candidate.service",
+                           active_unit="orders.service", candidate_probe=self.config["active_probe"])
+        node.probe = lambda url, marker: None
+        leaked = "db-password-value"
+        bad = self.frozen("test", leaked)
+        self.enqueue(b"jar-bytes", kind="java-jar", config=bad)
+        self.run_node()
+        self.assertEqual("failed", self.central.receipts[-1]["status"])
+        self.assertNotIn(leaked, self.central.receipts[-1]["evidence"])
+        for path in self.root.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(leaked.encode(), path.read_bytes())
+        self.assertFalse(any("set-environment" in argv for argv in calls))
+
+    def frozen(self, environment, url):
+        return {"id": str(uuid.uuid4()), "environment": environment, "service": "orders",
+                "entries": [{"key": "orders-db-url", "value": url}], "secretRefs": ["orders-db"]}
+
+    def entry(self, key, root=None):
+        document = json.loads((root or self.root).joinpath("runtime-config.json").read_text())
+        return next(item["value"] for item in document["entries"] if item["key"] == key)
+
+    def listen(self, directory):
+        directory.parent.mkdir(parents=True, exist_ok=True)
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(directory)))
+        thread = threading.Thread(target=httpd.serve_forever)
+        thread.start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(httpd.shutdown)
+        return httpd.server_port
+
+    def patch_systemctl(self):
+        calls = []
+        real_run, real_probe = node.run, node.probe
+
+        def wrapped(*argv):
+            if argv and argv[0] == "systemctl":
+                calls.append(argv)
+                return
+            real_run(*argv)
+
+        node.run = wrapped
+        self.addCleanup(lambda: setattr(node, "run", real_run))
+        self.addCleanup(lambda: setattr(node, "probe", real_probe))
+        return calls
 
     def test_interrupted_effect_requires_reconciliation(self):
         self.enqueue(archive("index.html", b"orders-ready"))
