@@ -5,6 +5,9 @@ import cloide.server.common.ErrorCode;
 import cloide.server.module.alert.service.AlertTriggeredEvent;
 import cloide.server.module.coding.CodingController;
 import cloide.server.module.coding.CodingService;
+import cloide.server.module.metrics.service.MetricsService;
+import cloide.server.module.metrics.vo.DiskSampleVo;
+import cloide.server.module.metrics.vo.ServerResourcesSnapshotVo;
 import cloide.server.module.project.service.ProjectAccess;
 import cloide.server.module.release.ReleaseService;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -15,7 +18,9 @@ import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Optional;
 import java.util.Objects;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -33,9 +38,10 @@ import org.springframework.transaction.annotation.Transactional;
 public class OperationsService {
     public record ServiceNode(String environment, long serverId, String nodeName, String agentStatus, String service,
             String desiredRelease, String desiredSha, String desiredStatus, String healthyRelease, String healthySha,
-            LocalDateTime lastHealthyAt, String role, Long instanceId, String instancePath, String productImage) {}
+            LocalDateTime lastHealthyAt, String role, Long instanceId, String instancePath, String productImage,
+            Long directoryFreeBytes, LocalDateTime directorySampledAt) {}
     public record MiddlewarePlacement(long instanceId, String name, String kind, String instancePath,
-            String productImage) {}
+            String productImage, Long directoryFreeBytes, LocalDateTime directorySampledAt) {}
     public record Alert(long id, long serverId, String environment, String metric, String level, String status,
             BigDecimal currentValue, BigDecimal thresholdValue, LocalDateTime triggeredAt, LocalDateTime resolvedAt) {}
     public record Change(String id, String service, String status, String sha256, String repository, String commitSha,
@@ -55,6 +61,7 @@ public class OperationsService {
     private final CodingService coding;
     private final ReleaseService releases;
     private final Clock clock;
+    private final MetricsService metrics;
 
     private static final String ALERT = """
             SELECT s.alert_id AS id,s.server_id,s.environment,s.metric,s.level,COALESCE(a.status,'archived') AS status,
@@ -113,7 +120,8 @@ public class OperationsService {
                 SELECT n.environment,n.server_id,s.name AS node_name,s.agent_status,d.service,d.id AS desired_release,
                        da.sha256 AS desired_sha,d.status AS desired_status,h.id AS healthy_release,
                        ha.sha256 AS healthy_sha,h.reported_at AS last_healthy_at,
-                       'release' AS role,NULL AS instance_id,NULL AS instance_path,NULL AS product_image
+                       'release' AS role,NULL AS instance_id,NULL AS instance_path,NULL AS product_image,
+                       NULL AS directory_free_bytes,NULL AS directory_sampled_at
                 FROM project_nodes n JOIN servers s ON s.id=n.server_id AND s.deleted=0
                 LEFT JOIN project_releases d ON d.project_id=n.project_id AND d.server_id=n.server_id AND d.environment=n.environment
                   AND NOT EXISTS (SELECT 1 FROM project_releases later WHERE later.project_id=d.project_id
@@ -127,6 +135,7 @@ public class OperationsService {
                 LEFT JOIN project_artifacts ha ON ha.id=h.artifact_id AND ha.project_id=n.project_id
                 WHERE n.project_id=? ORDER BY n.environment,n.server_id,d.service
                 """,new DataClassRowMapper<>(ServiceNode.class),project);
+        var samples = new HashMap<Long, Optional<ServerResourcesSnapshotVo>>();
         var middleware = jdbc.query("""
                 SELECT n.environment,n.server_id,s.name AS node_name,s.agent_status,i.kind AS service,
                        i.name AS desired_release,i.id AS instance_id,i.instance_path,b.evidence_json
@@ -137,11 +146,15 @@ public class OperationsService {
                     SELECT MAX(o.id) FROM project_middleware_operations o
                     WHERE o.project_id=i.project_id AND o.instance_id=i.id AND o.action='backup' AND o.status='succeeded')
                 WHERE i.project_id=? ORDER BY n.environment,n.server_id,i.kind,i.name
-                """, (rs, row) -> new ServiceNode(rs.getString("environment"), rs.getLong("server_id"),
-                rs.getString("node_name"), rs.getString("agent_status"), rs.getString("service"),
-                rs.getString("desired_release"), null, "registered", null, null, null, "middleware",
-                rs.getLong("instance_id"), rs.getString("instance_path"), productImage(rs.getString("evidence_json"))),
-                project);
+                """, (rs, row) -> {
+                    String path = rs.getString("instance_path");
+                    DirectorySpace space = directorySpace(rs.getLong("server_id"), path, samples);
+                    return new ServiceNode(rs.getString("environment"), rs.getLong("server_id"),
+                            rs.getString("node_name"), rs.getString("agent_status"), rs.getString("service"),
+                            rs.getString("desired_release"), null, "registered", null, null, null, "middleware",
+                            rs.getLong("instance_id"), path, productImage(rs.getString("evidence_json")),
+                            space.freeBytes(), space.sampledAt());
+                }, project);
         var all = new ArrayList<ServiceNode>(releases.size() + middleware.size());
         all.addAll(releases);
         all.addAll(middleware);
@@ -189,6 +202,7 @@ public class OperationsService {
     }
 
     private List<MiddlewarePlacement> placements(long project, long serverId) {
+        var samples = new HashMap<Long, Optional<ServerResourcesSnapshotVo>>();
         return jdbc.query("""
                 SELECT i.id,i.name,i.kind,i.instance_path,b.evidence_json
                 FROM project_middleware_instances i
@@ -196,8 +210,70 @@ public class OperationsService {
                     SELECT MAX(o.id) FROM project_middleware_operations o
                     WHERE o.project_id=i.project_id AND o.instance_id=i.id AND o.action='backup' AND o.status='succeeded')
                 WHERE i.project_id=? AND i.server_id=? ORDER BY i.kind,i.name
-                """, (rs, row) -> new MiddlewarePlacement(rs.getLong("id"), rs.getString("name"), rs.getString("kind"),
-                rs.getString("instance_path"), productImage(rs.getString("evidence_json"))), project, serverId);
+                """, (rs, row) -> {
+                    String path = rs.getString("instance_path");
+                    DirectorySpace space = directorySpace(serverId, path, samples);
+                    return new MiddlewarePlacement(rs.getLong("id"), rs.getString("name"), rs.getString("kind"),
+                            path, productImage(rs.getString("evidence_json")), space.freeBytes(), space.sampledAt());
+                }, project, serverId);
+    }
+
+    private DirectorySpace directorySpace(long serverId, String instancePath,
+            HashMap<Long, Optional<ServerResourcesSnapshotVo>> samples) {
+        Optional<ServerResourcesSnapshotVo> snap = samples.computeIfAbsent(serverId, id -> {
+            Optional<ServerResourcesSnapshotVo> found = metrics.latestResources(id);
+            return found == null ? Optional.empty() : found;
+        });
+        if (snap.isEmpty() || snap.get().disks() == null) {
+            return DirectorySpace.NONE;
+        }
+        String path = trimMount(instancePath);
+        DiskSampleVo best = null;
+        String bestMount = null;
+        for (DiskSampleVo disk : snap.get().disks()) {
+            if (disk == null || disk.free() == null || disk.free() < 0 || disk.mountPoint() == null) {
+                continue;
+            }
+            String mount = trimMount(disk.mountPoint());
+            if (!covers(mount, path) || (bestMount != null && mount.length() <= bestMount.length())) {
+                continue;
+            }
+            best = disk;
+            bestMount = mount;
+        }
+        if (best == null) {
+            return DirectorySpace.NONE;
+        }
+        LocalDateTime sampled = snap.get().collectedAt() == null ? null
+                : LocalDateTime.ofInstant(snap.get().collectedAt().toInstant(), ZoneOffset.UTC);
+        return new DirectorySpace(best.free(), sampled);
+    }
+
+    /** 挂载点必须是目录本身或它的上级，/srv 不能算进 /srv2。 */
+    private static boolean covers(String mount, String path) {
+        if (mount == null || path == null || mount.isEmpty() || path.isEmpty()) {
+            return false;
+        }
+        if (mount.equals(path)) {
+            return true;
+        }
+        String prefix = "/".equals(mount) ? "/" : mount + "/";
+        return path.startsWith(prefix);
+    }
+
+    private static String trimMount(String path) {
+        if (path == null) {
+            return null;
+        }
+        String trimmed = path.strip();
+        while (trimmed.length() > 1 && trimmed.endsWith("/")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        }
+        return trimmed;
+    }
+
+    private record DirectorySpace(Long freeBytes, LocalDateTime sampledAt) {
+        private static final DirectorySpace NONE = new DirectorySpace(null, null);
     }
 
     private static String productImage(String evidence) {

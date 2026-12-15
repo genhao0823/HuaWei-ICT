@@ -26,7 +26,7 @@
       "get": {
         "operationId": "listProjectServiceTopology",
         "summary": "列出已分配节点上的发布，以及已登记的中间件实例",
-        "description": "发布行的 role 是 release。中间件行的 role 是 middleware，service 是实例类型，productImage 来自该实例最近一次成功备份；没有镜像时为空。不表示升级已经开始。",
+        "description": "发布行的 role 是 release。中间件行的 role 是 middleware，service 是实例类型，productImage 来自该实例最近一次成功备份；没有镜像时为空。directoryFreeBytes 是节点最近一次上报里，盖住实例目录的最长挂载点的剩余字节；没有新鲜上报时为空。不表示升级已经开始，也不表示端口已经连通。",
         "responses": {
           "200": {
             "description": "成功",
@@ -477,6 +477,19 @@
             "type": "string",
             "nullable": true,
             "description": "最近一次成功备份清单里的镜像。发布行为空"
+          },
+          "directoryFreeBytes": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true,
+            "minimum": 0,
+            "description": "盖住实例目录的最长挂载点剩余字节。发布行和没有新鲜上报时为空"
+          },
+          "directorySampledAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "这份剩余字节的采集时间，UTC。没有字节数时为空"
           }
         },
         "required": [
@@ -494,7 +507,9 @@
           "role",
           "instanceId",
           "instancePath",
-          "productImage"
+          "productImage",
+          "directoryFreeBytes",
+          "directorySampledAt"
         ]
       },
       "Alert": {
@@ -729,13 +744,15 @@
       },
       "MiddlewarePlacement": {
         "type": "object",
-        "required": ["instanceId", "name", "kind", "instancePath", "productImage"],
+        "required": ["instanceId", "name", "kind", "instancePath", "productImage", "directoryFreeBytes", "directorySampledAt"],
         "properties": {
           "instanceId": { "type": "integer", "format": "int64" },
           "name": { "type": "string" },
           "kind": { "type": "string", "description": "postgres、redis-cache、redis-persistent 或 rabbitmq" },
           "instancePath": { "type": "string" },
-          "productImage": { "type": "string", "nullable": true }
+          "productImage": { "type": "string", "nullable": true },
+          "directoryFreeBytes": { "type": "integer", "format": "int64", "nullable": true, "minimum": 0 },
+          "directorySampledAt": { "type": "string", "format": "date-time", "nullable": true, "description": "UTC" }
         }
       },
       "AlertRecovery": {
@@ -785,7 +802,7 @@
           },
           "middleware": {
             "type": "array",
-            "description": "仅磁盘告警列出同一项目、同一节点上已登记的中间件。其他指标为空数组。",
+            "description": "仅磁盘告警列出同一项目、同一节点上已登记的中间件，并带上该节点最近一次挂载点上报里盖住实例目录的剩余字节。其他指标为空数组。",
             "items": {
               "$ref": "#/components/schemas/MiddlewarePlacement"
             }
