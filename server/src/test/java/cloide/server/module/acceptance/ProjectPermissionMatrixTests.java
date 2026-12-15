@@ -20,6 +20,7 @@ import cloide.server.common.BusinessException;
 import cloide.server.config.AppProperties;
 import cloide.server.module.coding.CodingService;
 import cloide.server.module.job.ProjectRunService;
+import cloide.server.module.job.RunLogRetentionService;
 import cloide.server.module.job.RunRequest;
 import cloide.server.module.job.ProjectRunTestSupport;
 import cloide.server.module.gateway.ModelUsageLedger;
@@ -68,6 +69,7 @@ class ProjectPermissionMatrixTests {
     private ArtifactService artifacts;
     private ArtifactRetentionService retentions;
     private MemberAuditService memberAudits;
+    private RunLogRetentionService runLogRetentions;
     private ReleaseService releases;
     private ReleaseProvenanceService provenance;
     private WorkspaceService workspaces;
@@ -90,6 +92,7 @@ class ProjectPermissionMatrixTests {
         artifacts = new ArtifactService(fx.jdbc, access, runs, new ArtifactFiles(storage.toString(), 100), clock);
         retentions = new ArtifactRetentionService(fx.jdbc, access, new ArtifactFiles(storage.toString(), 100), clock);
         memberAudits = new MemberAuditService(fx.jdbc, access);
+        runLogRetentions = new RunLogRetentionService(fx.jdbc, access, clock);
         // ReleaseService 读取 applying 超时扫描时限；这里不触发扫描，用默认配置即可。
         releases = new ReleaseService(fx.jdbc, access, artifacts, clock, new AppProperties());
         var factory = new DefaultListableBeanFactory();
@@ -126,6 +129,7 @@ class ProjectPermissionMatrixTests {
         reads.put("job.quota", p -> runs.quota(p, "test"));
         reads.put("artifact.list", p -> artifacts.list(p));
         reads.put("artifactRetention.read", p -> retentions.get(p));
+        reads.put("runLogRetention.read", p -> runLogRetentions.get(p));
         reads.put("release.list", p -> releases.list(p, "prod"));
         reads.put("release.nodeVersions", p -> releases.nodeVersions(p, "prod", "orders"));
         reads.put("release.hold", p -> releases.hold(p, "prod", "orders"));
@@ -207,6 +211,14 @@ class ProjectPermissionMatrixTests {
         expect("artifactRetention.set", PENDING, Outcome.FORBIDDEN, A, p -> retentions.set(p, 30));
         expect("artifactRetention.clear", B_USER, Outcome.NOT_FOUND, A, p -> retentions.clear(p));
         expect("artifactRetention.clear", PENDING, Outcome.FORBIDDEN, A, p -> retentions.clear(p));
+        for (long actor : List.of(VIEWER, DEVELOPER)) {
+            expect("runLogRetention.set", actor, Outcome.FORBIDDEN, A, p -> runLogRetentions.set(p, 30));
+            expect("runLogRetention.clear", actor, Outcome.FORBIDDEN, A, p -> runLogRetentions.clear(p));
+        }
+        expect("runLogRetention.set", B_USER, Outcome.NOT_FOUND, A, p -> runLogRetentions.set(p, 30));
+        expect("runLogRetention.set", PENDING, Outcome.FORBIDDEN, A, p -> runLogRetentions.set(p, 30));
+        expect("runLogRetention.clear", B_USER, Outcome.NOT_FOUND, A, p -> runLogRetentions.clear(p));
+        expect("runLogRetention.clear", PENDING, Outcome.FORBIDDEN, A, p -> runLogRetentions.clear(p));
         expect("config.publish", VIEWER, Outcome.FORBIDDEN, A, p -> releases.publishConfig(p, "test",
                 new ReleaseService.ConfigPublish(UUID.randomUUID(), "orders",
                         java.util.List.of(new ReleaseService.ConfigEntry("port", "8080")), java.util.List.of())));
@@ -313,7 +325,7 @@ class ProjectPermissionMatrixTests {
     private Map<String, Integer> counts() {
         Map<String, Integer> counts = new LinkedHashMap<>();
         for (String table : List.of("project_releases", "project_runs", "project_acceptance_records", "workspaces",
-                "project_artifact_retentions")) {
+                "project_artifact_retentions", "project_run_log_retentions")) {
             counts.put(table, fx.count(table));
         }
         return counts;

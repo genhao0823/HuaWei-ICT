@@ -87,6 +87,7 @@
 | V89 | project_artifact_retentions、project_artifacts.sha256 索引 | 项目制品保留策略。只清理超过天数且未被发布、生产授权或签收证据引用的制品；没有策略行不清理 |
 | V90 | oidc_group_role_mappings、oidc_granted_memberships | 企业 OIDC 目录组到项目 viewer/developer 的映射，以及由组映射写入的项目成员关系。组名和发行方按字节精确匹配 |
 | V91 | project_member_audit | 项目成员授权变更审计。人工设置/撤销与 OIDC 组同步都只追加，记录发起人、来源、前后角色和组名；负责人/管理员按项目和成员游标读取 |
+| V92 | project_run_log_retentions | 项目作业日志保留策略。只清理过期终态作业的分段日志，签收账本锚定的合并运行日志永久保护；没有策略不清理 |
 
 ## 3. 关键约束与幂等
 
