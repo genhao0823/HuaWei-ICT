@@ -34,6 +34,7 @@ class WorkingTreeTests(unittest.TestCase):
         report = node.working_tree(self.repo, 3)
         self.assertEqual(report, {
             "generation": 3, "headSha": expected, "clean": True, "untrackedCount": 0, "dirtyPaths": [],
+            "trackedDiff": "", "diffTruncated": False,
         })
 
     def test_edits_and_untracked_files_are_listed(self):
@@ -58,6 +59,45 @@ class WorkingTreeTests(unittest.TestCase):
         subprocess.run(["git", "init", "-q", str(empty)], check=True)
         self.assertIsNone(node.working_tree(empty, 1))
         self.assertIsNone(node.working_tree(self.repo, 0))
+
+    def test_tracked_diff_keeps_edits_and_omits_untracked_bytes(self):
+        (self.repo / "a.txt").write_text("changed\n")
+        (self.repo / "extra.txt").write_text("secret-untracked\n")
+        report = node.working_tree(self.repo, 1)
+        self.assertIn("changed", report["trackedDiff"])
+        self.assertNotIn("secret-untracked", report["trackedDiff"])
+        self.assertFalse(report["diffTruncated"])
+        self.assertEqual(report["untrackedCount"], 1)
+
+    def test_large_tracked_diff_is_truncated(self):
+        (self.repo / "a.txt").write_text("x" * 80000)
+        report = node.working_tree(self.repo, 1)
+        self.assertTrue(report["diffTruncated"])
+        self.assertLessEqual(len(report["trackedDiff"].encode()), 65536)
+        self.assertNotIn("x" * 80000, report["trackedDiff"])
+
+    def test_repo_diff_driver_does_not_run(self):
+        marker = Path(self.tmp.name) / "diff-ran"
+        hook = Path(self.tmp.name) / "diff.sh"
+        hook.write_text("#!/bin/sh\ntouch '%s'\n" % marker)
+        hook.chmod(hook.stat().st_mode | stat.S_IEXEC)
+        subprocess.run(["git", "-C", str(self.repo), "config", "diff.ext.command", str(hook)], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "config", "diff.ext.textconv", str(hook)], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "config", "diff.external", str(hook)], check=True)
+        (self.repo / ".gitattributes").write_text("*.txt diff=ext\n")
+        (self.repo / "a.txt").write_text("changed\n")
+        previous = os.environ.get("GIT_EXTERNAL_DIFF")
+        os.environ["GIT_EXTERNAL_DIFF"] = str(hook)
+        try:
+            report = node.working_tree(self.repo, 1)
+        finally:
+            if previous is None:
+                os.environ.pop("GIT_EXTERNAL_DIFF", None)
+            else:
+                os.environ["GIT_EXTERNAL_DIFF"] = previous
+        self.assertFalse(marker.exists())
+        self.assertIn("changed", report["trackedDiff"])
+        self.assertFalse(report["diffTruncated"])
 
     def test_user_and_repo_fsmonitor_do_not_run(self):
         home = Path(self.tmp.name) / "home"

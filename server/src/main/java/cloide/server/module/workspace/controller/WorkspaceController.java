@@ -64,6 +64,11 @@ public class WorkspaceController {
         return ApiResponse.success(workspaces.desired(projectId,id,"running"));
     }
 
+    @GetMapping("/{id}/working-tree")
+    public ApiResponse<WorkspaceService.WorkingTree> workingTree(@PathVariable long projectId, @PathVariable String id) {
+        return ApiResponse.success(workspaces.readWorkingTree(projectId, id));
+    }
+
     @PostMapping("/{id}/baseline")
     public ApiResponse<Workspace> retarget(@PathVariable long projectId, @PathVariable String id,
             @Valid @RequestBody BaselineRequest body) {

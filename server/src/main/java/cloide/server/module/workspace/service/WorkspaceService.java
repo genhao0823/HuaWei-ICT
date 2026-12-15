@@ -41,6 +41,9 @@ public class WorkspaceService {
     public record Runtime(String id, String hostname, long serverId, long projectId, String desired, long generation,
                           String commitSha) {}
     public record Ticket(String ticket, String origin, long expiresAt) {}
+    /** 所有者可读的最近一次工作树。trackedDiff 只含相对 HEAD 的已跟踪差异；未跟踪文件只有路径。 */
+    public record WorkingTree(Long generation, String headSha, Boolean clean, Integer untrackedCount,
+                              String summary, String trackedDiff, Boolean diffTruncated, String recordedCommitSha) {}
 
     public static final long SESSION_TTL_SECONDS = 1800;
     private static final String LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
@@ -319,7 +322,7 @@ public class WorkspaceService {
                 UPDATE workspaces SET snapshot_id=?, repository_id=?, commit_sha=?, binding_generation=?,
                     runtime_generation=?, working_tree_generation=NULL, working_tree_head=NULL,
                     working_tree_clean=NULL, working_tree_untracked=NULL, working_tree_summary=NULL,
-                    working_tree_at=NULL
+                    working_tree_diff=NULL, working_tree_diff_truncated=NULL, working_tree_at=NULL
                 WHERE id=?
                 """, baseline.snapshotId(), baseline.repositoryId(), baseline.commitSha(), baseline.generation(),
                 nextGeneration, id);
@@ -369,8 +372,9 @@ public class WorkspaceService {
 
     @Transactional
     public void reportWorkingTree(long server, String id, long generation, String headSha, boolean clean,
-            int untrackedCount, List<String> dirtyPaths) {
-        if (headSha == null || !headSha.matches("[0-9a-f]{40}") || untrackedCount < 0) {
+            int untrackedCount, List<String> dirtyPaths, String trackedDiff, boolean diffTruncated) {
+        if (headSha == null || !headSha.matches("[0-9a-f]{40}") || untrackedCount < 0
+                || (trackedDiff != null && trackedDiff.length() > 65536)) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
         }
         var runtime = runtime(server, id);
@@ -379,12 +383,34 @@ public class WorkspaceService {
         }
         boolean actuallyClean = clean && untrackedCount == 0;
         String summary = summarize(dirtyPaths);
+        // 没带差异且未标明截断，是旧管理器：留空，避免把“没采到”写成“已跟踪差异为空”。
+        String storedDiff = trackedDiff == null && !diffTruncated ? null : trackedDiff;
+        Integer truncatedFlag = trackedDiff == null && !diffTruncated ? null : (diffTruncated ? 1 : 0);
         jdbc.update("""
                 UPDATE workspaces SET working_tree_generation=?, working_tree_head=?, working_tree_clean=?,
-                    working_tree_untracked=?, working_tree_summary=?, working_tree_at=?
+                    working_tree_untracked=?, working_tree_summary=?, working_tree_diff=?,
+                    working_tree_diff_truncated=?, working_tree_at=?
                 WHERE id=? AND server_id=?
-                """, generation, headSha, actuallyClean ? 1 : 0, untrackedCount, summary,
+                """, generation, headSha, actuallyClean ? 1 : 0, untrackedCount, summary, storedDiff, truncatedFlag,
                 LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC), id, server);
+    }
+
+    public WorkingTree readWorkingTree(long projectId, String id) {
+        Workspace row = visible(projectId, id);
+        TreeState tree = workingTree(id);
+        return new WorkingTree(tree.generation(), tree.head(), tree.clean(), tree.untracked(), tree.summary(),
+                tree.diff(), tree.diffTruncated(), row.commitSha());
+    }
+
+    private Workspace visible(long projectId, String id) {
+        access.requireRead(projectId);
+        Workspace row = jdbc.query("SELECT " + FIELDS + " FROM workspaces w WHERE w.id=? AND w.project_id=?"
+                        + " AND w.active=TRUE", ROW, id, projectId)
+                .stream().findFirst().orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+        if (row.ownerId != access.principal().id()) {
+            access.requireOwner(projectId);
+        }
+        return row;
     }
 
     private Workspace lockActive(long projectId, String id) {
@@ -402,20 +428,26 @@ public class WorkspaceService {
                 || "running".equals(row.observed) || "failed".equals(row.observed);
     }
 
-    private record TreeState(Long generation, Boolean clean, Integer untracked, String summary, String head) { }
+    private record TreeState(Long generation, Boolean clean, Integer untracked, String summary, String head,
+                             String diff, Boolean diffTruncated) { }
 
     private TreeState workingTree(String id) {
         return jdbc.query("""
                 SELECT working_tree_generation, working_tree_clean, working_tree_untracked,
-                       working_tree_summary, working_tree_head
+                       working_tree_summary, working_tree_head, working_tree_diff, working_tree_diff_truncated
                 FROM workspaces WHERE id=?
-                """, (rs, n) -> new TreeState(
+                """, (rs, n) -> {
+                    Integer truncated = rs.getObject("working_tree_diff_truncated", Integer.class);
+                    return new TreeState(
                         rs.getObject("working_tree_generation", Long.class),
                         rs.getObject("working_tree_clean", Integer.class) == null ? null
                                 : rs.getInt("working_tree_clean") == 1,
                         rs.getObject("working_tree_untracked", Integer.class),
                         rs.getString("working_tree_summary"),
-                        rs.getString("working_tree_head")), id).getFirst();
+                        rs.getString("working_tree_head"),
+                        rs.getString("working_tree_diff"),
+                        truncated == null ? null : truncated == 1);
+                }, id).getFirst();
     }
 
     private static BusinessException blocked(String reason, Workspace row, TreeState tree) {
@@ -429,6 +461,10 @@ public class WorkspaceService {
             data.put("untrackedCount", tree.untracked());
             data.put("summary", tree.summary());
             data.put("headSha", tree.head());
+            if ("working_tree_dirty".equals(reason) && tree.diffTruncated() != null) {
+                data.put("trackedDiff", tree.diff());
+                data.put("diffTruncated", tree.diffTruncated());
+            }
         }
         return new BusinessException(ErrorCode.WORKSPACE_BASELINE_BLOCKED, data);
     }

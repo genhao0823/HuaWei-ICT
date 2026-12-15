@@ -55,7 +55,8 @@ class WorkspaceBaselineTests {
                 new ClassPathResource("db/migration/V44__project_github_repositories.sql"),
                 new ClassPathResource("db/migration/V51__repository_source_identity.sql"),
                 new ClassPathResource("db/migration/V53__source_syncs.sql"),
-                new ClassPathResource("db/migration/V56__workspace_snapshot_baselines.sql")).execute(db);
+                new ClassPathResource("db/migration/V56__workspace_snapshot_baselines.sql"),
+                new ClassPathResource("db/migration/V65__workspace_tracked_diff.sql")).execute(db);
         jdbc.update("INSERT INTO users VALUES (1,'admin','approved'),(2,'user','approved'),(3,'user','approved'),(4,'user','approved')");
         jdbc.update("INSERT INTO servers VALUES (13,0)");
         jdbc.update("INSERT INTO projects(id,name) VALUES (50,'orders')");
@@ -116,12 +117,12 @@ class WorkspaceBaselineTests {
         assertEquals(ErrorCode.WORKSPACE_BASELINE_BLOCKED, missing.getErrorCode());
         assertEquals("git_status_required", ((Map<?, ?>) missing.getData()).get("reason"));
 
-        workspaces.reportWorkingTree(NODE, row.id(), 1, COMMIT, false, 2, List.of("orders.txt"));
+        workspaces.reportWorkingTree(NODE, row.id(), 1, COMMIT, false, 2, List.of("orders.txt"), null, false);
         var dirty = assertThrows(BusinessException.class,
                 () -> tx.execute(s -> workspaces.retarget(PROJECT, row.id(), UUID.randomUUID(), 1, SNAPSHOT_B)));
         assertEquals("working_tree_dirty", ((Map<?, ?>) dirty.getData()).get("reason"));
 
-        workspaces.reportWorkingTree(NODE, row.id(), 1, COMMIT, true, 0, List.of());
+        workspaces.reportWorkingTree(NODE, row.id(), 1, COMMIT, true, 0, List.of(), null, false);
         var mismatch = assertThrows(BusinessException.class,
                 () -> tx.execute(s -> workspaces.retarget(PROJECT, row.id(), UUID.randomUUID(), 2, SNAPSHOT_B)));
         assertEquals("generation_mismatch", ((Map<?, ?>) mismatch.getData()).get("reason"));
@@ -136,7 +137,7 @@ class WorkspaceBaselineTests {
         assertEquals(2L, replay.generation());
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM workspace_baseline_requests", Integer.class));
 
-        workspaces.reportWorkingTree(NODE, row.id(), 2, "c".repeat(40), true, 0, List.of());
+        workspaces.reportWorkingTree(NODE, row.id(), 2, "c".repeat(40), true, 0, List.of(), null, false);
         UUID later = UUID.randomUUID();
         var second = tx.execute(s -> workspaces.retarget(PROJECT, row.id(), later, 2, SNAPSHOT));
         assertEquals(SNAPSHOT, second.snapshotId());
@@ -153,7 +154,7 @@ class WorkspaceBaselineTests {
         login(2);
         workspaces.observe(NODE, row.id(), 1, "running");
         String drifted = "d".repeat(40);
-        workspaces.reportWorkingTree(NODE, row.id(), 1, drifted, true, 0, List.of());
+        workspaces.reportWorkingTree(NODE, row.id(), 1, drifted, true, 0, List.of(), null, false);
         var error = assertThrows(BusinessException.class,
                 () -> tx.execute(s -> workspaces.retarget(PROJECT, row.id(), UUID.randomUUID(), 1, SNAPSHOT_B)));
         assertEquals(ErrorCode.WORKSPACE_BASELINE_BLOCKED, error.getErrorCode());
@@ -164,6 +165,39 @@ class WorkspaceBaselineTests {
         assertEquals("c".repeat(40), data.get("targetCommitSha"));
         assertEquals(SNAPSHOT, jdbc.queryForObject("SELECT snapshot_id FROM workspaces WHERE id=?", String.class, row.id()));
         assertEquals(1L, jdbc.queryForObject("SELECT runtime_generation FROM workspaces WHERE id=?", Long.class, row.id()));
+    }
+
+    @Test
+    void ownerCanReadTrackedDiffAndRetargetStillRejectsIt() {
+        insertSync(SNAPSHOT, "ready");
+        insertSync(SNAPSHOT_B, "ready");
+        var row = workspaces.register(PROJECT, NODE, OWNER, "Orders", "orders", true, SNAPSHOT);
+        login(2);
+        workspaces.observe(NODE, row.id(), 1, "running");
+        String diff = "diff --git a/orders.txt b/orders.txt\n+changed\n";
+        workspaces.reportWorkingTree(NODE, row.id(), 1, COMMIT, false, 1, List.of("orders.txt", "extra.txt"), diff, false);
+        var seen = workspaces.readWorkingTree(PROJECT, row.id());
+        assertEquals(diff, seen.trackedDiff());
+        assertEquals(false, seen.diffTruncated());
+        assertEquals(1, seen.untrackedCount());
+        assertEquals(COMMIT, seen.recordedCommitSha());
+        var dirty = assertThrows(BusinessException.class,
+                () -> tx.execute(s -> workspaces.retarget(PROJECT, row.id(), UUID.randomUUID(), 1, SNAPSHOT_B)));
+        assertEquals(diff, ((Map<?, ?>) dirty.getData()).get("trackedDiff"));
+        assertEquals(false, ((Map<?, ?>) dirty.getData()).get("diffTruncated"));
+        login(4);
+        assertEquals(ErrorCode.FORBIDDEN, assertThrows(BusinessException.class,
+                () -> workspaces.readWorkingTree(PROJECT, row.id())).getErrorCode());
+        login(3);
+        assertEquals(diff, workspaces.readWorkingTree(PROJECT, row.id()).trackedDiff());
+        login(2);
+        workspaces.reportWorkingTree(NODE, row.id(), 1, COMMIT, true, 0, List.of(), "", false);
+        var updated = tx.execute(s -> workspaces.retarget(PROJECT, row.id(), UUID.randomUUID(), 1, SNAPSHOT_B));
+        assertEquals(SNAPSHOT_B, updated.snapshotId());
+        assertNull(workspaces.readWorkingTree(PROJECT, row.id()).trackedDiff());
+        assertEquals(ErrorCode.INVALID_REQUEST_PARAMETER, assertThrows(BusinessException.class,
+                () -> workspaces.reportWorkingTree(NODE, row.id(), 2, "c".repeat(40), false, 0, List.of(),
+                        "x".repeat(65537), true)).getErrorCode());
     }
 
     @Test

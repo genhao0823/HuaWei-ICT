@@ -649,8 +649,55 @@
             "description": "工作区或快照不可见"
           },
           "409": {
-            "description": "代次不匹配、工作树不干净、未上报，或上报的 HEAD 与已记录基线提交不一致（40913，data.reason 为 head_diverged 时同时给出 recordedCommitSha、headSha、targetCommitSha），快照来源或同步未就绪（40910/40911/40912），或幂等键冲突"
+            "description": "代次不匹配、工作树不干净、未上报，或上报的 HEAD 与已记录基线提交不一致（40913，data.reason 为 head_diverged 时同时给出 recordedCommitSha、headSha、targetCommitSha；为 working_tree_dirty 且已采集差异时同时给出 trackedDiff 与 diffTruncated），快照来源或同步未就绪（40910/40911/40912），或幂等键冲突"
           }
+        }
+      }
+    },
+    "/api/projects/{projectId}/workspaces/{id}/working-tree": {
+      "parameters": [
+        {
+          "name": "projectId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "readWorkspaceWorkingTree",
+        "summary": "所有者或项目管理员读取最近一次工作树，含有上限的已跟踪差异",
+        "responses": {
+          "200": {
+            "description": "成功。尚未上报时各工作树字段为空",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/WorkingTreeView" }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "身份无效" },
+          "403": { "description": "不是工作区所有者、项目管理员或平台管理员" },
+          "404": { "description": "工作区不可见" }
         }
       }
     },
@@ -942,6 +989,58 @@
               "maxLength": 256
             },
             "description": "有界的脏或未跟踪路径摘要，供冲突响应展示"
+          },
+          "trackedDiff": {
+            "type": "string",
+            "maxLength": 65536,
+            "description": "相对 HEAD 的已跟踪统一差异。未跟踪文件内容不在其中。缺省表示这次没有采集差异"
+          },
+          "diffTruncated": {
+            "type": "boolean",
+            "description": "为 true 时 trackedDiff 不是完整原文。缺省视为 false"
+          }
+        }
+      },
+      "WorkingTreeView": {
+        "type": "object",
+        "description": "最近一次上报的工作树。未上报的字段为 null。未跟踪文件只有路径，内容不在 trackedDiff 里。",
+        "properties": {
+          "generation": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "headSha": {
+            "type": "string",
+            "nullable": true,
+            "pattern": "^[0-9a-f]{40}$"
+          },
+          "clean": {
+            "type": "boolean",
+            "nullable": true
+          },
+          "untrackedCount": {
+            "type": "integer",
+            "nullable": true
+          },
+          "summary": {
+            "type": "string",
+            "nullable": true
+          },
+          "trackedDiff": {
+            "type": "string",
+            "nullable": true,
+            "description": "已采集的已跟踪差异。未采集或换基线清除后为 null"
+          },
+          "diffTruncated": {
+            "type": "boolean",
+            "nullable": true
+          },
+          "recordedCommitSha": {
+            "type": "string",
+            "nullable": true,
+            "pattern": "^[0-9a-f]{40}$",
+            "description": "账本上的基线提交。未绑定基线时为 null"
           }
         }
       }
