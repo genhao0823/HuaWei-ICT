@@ -94,7 +94,8 @@ sudo systemctl restart cloide-server
 
 | 变量 | 说明 |
 |---|---|
-| `DB_HOST/DB_PORT/DB_NAME/DB_USER/DB_PASSWORD` | 数据库连接 |
+| `DB_HOST/DB_PORT/DB_NAME/DB_USER/DB_PASSWORD` | 数据库连接；`DB_PASSWORD` 仍用于进程启动 |
+| `DB_PASSWORD_FILE` | 可选，平台数据库密码文件绝对路径（0600）。改密后由管理员调用热重载接口读取，无需重启 |
 | `DB_USE_SSL` | 华为云 RDS 建议 `true`；本地 MySQL 无证书时保持 `false` |
 | `DB_TIMEZONE` | 已删除（2026-12-12）。数据库时区不需要配置，连接固定按 UTC，启动时自检；旧 `server.env` 里留着也不再生效 |
 | `JWT_SECRET` / `AES_GCM_KEY` | **必须备份**（丢失 = SSH 凭据密文永久不可解密） |
@@ -110,6 +111,13 @@ sudo systemctl restart cloide-server
 | `AUTH_BOOTSTRAP_TOKEN` | 首管理员一次性初始化令牌（可选，见 §五） |
 
 > 完整环境变量清单以 `server/src/main/resources/application.yml` 为准。
+
+### 3.4 数据库凭据热轮换
+
+1. 在 `server.env` 设置 `DB_PASSWORD_FILE=/etc/cloide/db-password`（绝对路径，权限 0600，进程用户可读）并备份当前数据库密码。启动仍使用 `DB_PASSWORD`。
+2. 在数据库侧为应用账号改密（例如 MySQL `ALTER USER`），把新密码原子写入密码文件并保留旧文件副本直到确认服务已用新密码恢复。
+3. 平台管理员调用 `POST /api/admin/database-credentials/reload`（请求体带 `requestId`）。服务读取文件、更新 HikariCP 密码配置、软驱逐旧连接，并用新连接执行 `isValid(2)` 核验。文件未配置/不可读/格式无效、数据源不是 HikariCP、数据库拒绝新密码或幂等冲突返回 409；核验失败恢复旧连接池密码配置。接口不接收、不保存、不返回密码或摘要。
+4. `GET /api/admin/database-credentials/rotations` 查看最近 50 条只追加记录（重载号、发起人、密码是否变化、UTC 时间）。多实例中控共享同一数据库，但每个实例的连接池需各自调用一次重载；活动事务在旧连接上完成，新借出的连接使用新密码。真实数据库账号改密仍需部署方按企业流程执行并演练。
 
 ### 3.5 SSH 出站白名单
 

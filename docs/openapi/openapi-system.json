@@ -351,6 +351,77 @@
           }
         }
       }
+    },
+    "/api/admin/database-credentials/reload": {
+      "post": {
+        "tags": ["system"],
+        "summary": "从配置密码文件热重载平台数据库连接池凭据",
+        "description": "平台管理员在数据库账号改密并把新密码写入 cloide.database.credential-file 绝对路径后调用。服务读取文件、更新 HikariCP 密码配置并软驱逐旧连接，再用新连接执行 isValid 核验；核验失败恢复旧配置并返回 409。不接收、不保存、不返回密码值。同一 requestId 重放返回原记录。",
+        "operationId": "reloadDatabaseCredential",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/DatabaseCredentialReloadRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "重载并核验成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/DatabaseCredentialRotation" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "请求参数无效" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "409": { "description": "密码文件未配置/不可读/格式无效、数据源非 HikariCP、数据库拒绝新凭据或幂等冲突" }
+        }
+      }
+    },
+    "/api/admin/database-credentials/rotations": {
+      "get": {
+        "tags": ["system"],
+        "summary": "列出最近的平台数据库凭据重载记录",
+        "description": "平台管理员按时间倒序查看最近 50 条重载记录，只含重载号、发起人、密码是否变化和时间，不含密码、摘要或文件路径。",
+        "operationId": "listDatabaseCredentialRotations",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "重载记录",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/DatabaseCredentialRotation" }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      }
     }
   },
   "components": {
@@ -865,6 +936,26 @@
             "nullable": true,
             "description": "A short non-secret field: commit, environment service and delivery link, action, pause reason, repository alias, or dependency id. Release rows use http when delivery was not consumer."
           }
+        }
+      },
+      "DatabaseCredentialReloadRequest": {
+        "type": "object",
+        "required": ["requestId"],
+        "properties": {
+          "requestId": { "type": "string", "format": "uuid" }
+        }
+      },
+      "DatabaseCredentialRotation": {
+        "type": "object",
+        "required": ["rotationId", "actorId", "changed", "rotatedAt"],
+        "properties": {
+          "rotationId": { "type": "string", "format": "uuid" },
+          "actorId": { "type": "integer", "format": "int64" },
+          "changed": {
+            "type": "boolean",
+            "description": "连接池密码配置是否与重载前不同；不表示数据库账号已改密"
+          },
+          "rotatedAt": { "type": "string", "format": "date-time", "description": "UTC 重载并核验时间" }
         }
       }
     },

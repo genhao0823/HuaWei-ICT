@@ -107,6 +107,9 @@ jobs:
           DB_NAME: cloide_validation_ci
           DB_USER: cloide
           DB_PASSWORD: cloide-ci-app
+          # 仅用于数据库凭据热重载用例创建/改密/删除临时 MySQL 账号；测试结束即删除。
+          DB_ADMIN_USER: root
+          DB_ADMIN_PASSWORD: cloide-ci-root
           # 实例是 Asia/Shanghai，应用连接固定按 UTC；JVM 也用 Asia/Shanghai 才是真实的缺陷环境。
           TZ: Asia/Shanghai
         run: |
