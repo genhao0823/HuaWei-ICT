@@ -31,6 +31,10 @@ public record ProjectRun(String jobId, long projectId, long serverId, @JsonIgnor
     static final String CANCEL_AUTHORIZATION_REVOKED = "authorization_revoked";
     /** 服务端自动请求取消的原因：节点正在排空，这笔作业还没开始。 */
     static final String CANCEL_NODE_DRAINING = "node_draining";
+    /** 环境没有单独设置上限时允许的未终态作业数。 */
+    static final int OPEN_QUOTA = 4;
+    /** 单个环境允许设置的最高上限。 */
+    static final int MAX_QUOTA = 32;
 
     /** 已冻结的截止时间。迁移前的作业没有这一列的值，仍按创建时间加 30 分钟。 */
     OffsetDateTime deadline() {

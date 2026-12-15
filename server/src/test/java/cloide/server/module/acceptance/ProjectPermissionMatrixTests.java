@@ -117,6 +117,7 @@ class ProjectPermissionMatrixTests {
         reads.put("job.logs", p -> runs.logs(p, fx.jobId, 0));
         reads.put("job.steps", p -> runs.steps(p, fx.jobId));
         reads.put("job.events", p -> runs.events(p, fx.jobId));
+        reads.put("job.quota", p -> runs.quota(p, "test"));
         reads.put("artifact.list", p -> artifacts.list(p));
         reads.put("release.list", p -> releases.list(p, "prod"));
         reads.put("release.nodeVersions", p -> releases.nodeVersions(p, "prod", "orders"));
@@ -237,6 +238,37 @@ class ProjectPermissionMatrixTests {
         login(ADMIN);
         assertEquals("cancelled", runs.read(A, theirs).status());
         assertEquals("cancelled", runs.read(A, third).status());
+    }
+
+    /** 作业配额：项目成员可读；只有项目负责人和平台管理员可以改上限，跨项目和未审核用户被拒且不落行。 */
+    @Test
+    void quotaMatrixLetsOnlyOwnerAndAdminSetTheLimit() {
+        Call read = p -> runs.quota(p, "test");
+        Call set = p -> runs.setQuota(p, currentUser(), "test", 2);
+        expect("job.quota.read", VIEWER, Outcome.OK, A, read);
+        expect("job.quota.read", DEVELOPER, Outcome.OK, A, read);
+        expect("job.quota.read", OWNER, Outcome.OK, A, read);
+        expect("job.quota.read", ADMIN, Outcome.OK, A, read);
+        expect("job.quota.read", B_USER, Outcome.NOT_FOUND, A, read);
+        expect("job.quota.read", PENDING, Outcome.FORBIDDEN, A, read);
+        expect("job.quota.set", VIEWER, Outcome.FORBIDDEN, A, set);
+        expect("job.quota.set", DEVELOPER, Outcome.FORBIDDEN, A, set);
+        expect("job.quota.set", B_USER, Outcome.NOT_FOUND, A, set);
+        expect("job.quota.set", PENDING, Outcome.FORBIDDEN, A, set);
+        assertEquals(0, fx.count("project_job_quotas"));
+
+        expect("job.quota.set.owner", OWNER, Outcome.OK, A,
+                p -> runs.setQuota(p, currentUser(), "test", 2));
+        login(OWNER);
+        var ownerSet = runs.quota(A, "test");
+        assertEquals(2, ownerSet.maxOpen());
+        assertEquals("custom", ownerSet.source());
+        assertEquals(OWNER, ownerSet.updatedBy());
+        expect("job.quota.set.admin", ADMIN, Outcome.OK, A,
+                p -> runs.setQuota(p, currentUser(), "test", 4));
+        login(ADMIN);
+        assertEquals(4, runs.quota(A, "test").maxOpen());
+        assertEquals(1, fx.count("project_job_quotas"));
     }
 
     private String queuedRun(long createdBy) {

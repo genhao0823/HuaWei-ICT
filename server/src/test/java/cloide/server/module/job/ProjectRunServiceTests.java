@@ -55,7 +55,8 @@ class ProjectRunServiceTests {
                 new ClassPathResource("db/migration/V74__project_run_frozen_request.sql"),
                 new ClassPathResource("db/migration/V75__node_dispatch_leases.sql"),
                 new ClassPathResource("db/migration/V76__project_run_environment.sql"),
-                new ClassPathResource("db/migration/V87__server_drains.sql")).execute(db);
+                new ClassPathResource("db/migration/V87__server_drains.sql"),
+                new ClassPathResource("db/migration/V88__project_job_quotas.sql")).execute(db);
         jdbc = new JdbcTemplate(db);
         jdbc.execute("""
                 CREATE TABLE project_nodes (
@@ -453,6 +454,85 @@ class ProjectRunServiceTests {
         assertEquals(third, committed(() -> service.next(otherEnvironment)).orElseThrow().payload().get("job_id"));
         tx.executeWithoutResult(status -> service.finish(NODE, first, "succeeded", 0, "ok"));
         assertEquals(second, committed(() -> service.next(same)).orElseThrow().payload().get("job_id"));
+    }
+
+    @Test
+    void defaultQuotaCapsOpenRunsAndReplayStillReturnsTheExistingJob() {
+        JobQuota initial = service.quota(PROJECT, "test");
+        assertEquals(ProjectRun.OPEN_QUOTA, initial.maxOpen());
+        assertEquals(0, initial.open());
+        assertEquals("default", initial.source());
+        assertNull(initial.updatedBy());
+        assertNull(initial.updatedAt());
+
+        String id = enqueue();
+        for (int n = 1; n < ProjectRun.OPEN_QUOTA; n++) {
+            String queued = committed(() -> service.create(PROJECT, USER,
+                    new RunRequest(NODE, "orders", request.commitSha(), UUID.randomUUID(), null))).jobId();
+            assertNotNull(queued);
+        }
+        assertEquals(ProjectRun.OPEN_QUOTA, service.quota(PROJECT, "test").open());
+        assertEquals(ErrorCode.JOB_QUOTA_REACHED, assertThrows(BusinessException.class,
+                () -> committed(() -> service.create(PROJECT, USER,
+                        new RunRequest(NODE, "orders", request.commitSha(), UUID.randomUUID(), null))))
+                .getErrorCode());
+        assertEquals(id, committed(() -> service.create(PROJECT, USER, request)).jobId());
+        assertEquals(ProjectRun.OPEN_QUOTA, jdbc.queryForObject("SELECT COUNT(*) FROM project_runs", Integer.class));
+    }
+
+    @Test
+    void customQuotaPerEnvironmentAppliesImmediatelyAndLoweringKeepsQueuedJobs() {
+        long dev = 6L;
+        jdbc.update("INSERT INTO project_nodes VALUES (?,?, 'dev')", dev, PROJECT);
+        when(access.canRun(USER, PROJECT, dev)).thenReturn(true);
+        String first = enqueue();
+        String second = committed(() -> service.create(PROJECT, USER,
+                new RunRequest(NODE, "orders", request.commitSha(), UUID.randomUUID(), null))).jobId();
+
+        JobQuota lowered = committed(() -> service.setQuota(PROJECT, 7L, "test", 1));
+        assertEquals(1, lowered.maxOpen());
+        assertEquals(2, lowered.open());
+        assertEquals("custom", lowered.source());
+        assertEquals(7L, lowered.updatedBy());
+        assertEquals(LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC).atOffset(ZoneOffset.UTC),
+                lowered.updatedAt());
+        assertEquals("queued", service.read(PROJECT, first).status());
+        assertEquals("queued", service.read(PROJECT, second).status());
+        assertEquals(ErrorCode.JOB_QUOTA_REACHED, assertThrows(BusinessException.class,
+                () -> committed(() -> service.create(PROJECT, USER,
+                        new RunRequest(NODE, "orders", request.commitSha(), UUID.randomUUID(), null))))
+                .getErrorCode());
+
+        JobQuota unchanged = committed(() -> service.setQuota(PROJECT, 8L, "test", 1));
+        assertEquals(7L, unchanged.updatedBy());
+        assertEquals(lowered.updatedAt(), unchanged.updatedAt());
+
+        // 另一个环境不计入这个环境的配额。
+        String otherEnvironment = committed(() -> service.create(PROJECT, USER,
+                new RunRequest(dev, "orders", request.commitSha(), UUID.randomUUID(), null))).jobId();
+        assertNotNull(otherEnvironment);
+        assertEquals(1, service.quota(PROJECT, "dev").open());
+        assertEquals(ProjectRun.OPEN_QUOTA, service.quota(PROJECT, "dev").maxOpen());
+
+        committed(() -> service.cancel(PROJECT, first));
+        committed(() -> service.cancel(PROJECT, second));
+        String next = committed(() -> service.create(PROJECT, USER,
+                new RunRequest(NODE, "orders", request.commitSha(), UUID.randomUUID(), null))).jobId();
+        assertNotNull(next);
+        assertEquals(1, service.quota(PROJECT, "test").open());
+    }
+
+    @Test
+    void quotaRequiresAKnownEnvironmentAndValidLimit() {
+        assertEquals(ErrorCode.INVALID_REQUEST_PARAMETER, assertThrows(BusinessException.class,
+                () -> service.quota(PROJECT, "staging")).getErrorCode());
+        assertEquals(ErrorCode.INVALID_REQUEST_PARAMETER, assertThrows(BusinessException.class,
+                () -> committed(() -> service.setQuota(PROJECT, USER, "test", 0))).getErrorCode());
+        assertEquals(ErrorCode.INVALID_REQUEST_PARAMETER, assertThrows(BusinessException.class,
+                () -> committed(() -> service.setQuota(PROJECT, USER, "test", ProjectRun.MAX_QUOTA + 1)))
+                .getErrorCode());
+        assertEquals(ErrorCode.INVALID_REQUEST_PARAMETER, assertThrows(BusinessException.class,
+                () -> committed(() -> service.setQuota(PROJECT, USER, "staging", 2))).getErrorCode());
     }
 
     @Test void drainingNodeCancelsAQueuedJobAndKeepsRedispatchingOneAlreadyStarted() {

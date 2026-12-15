@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import cloide.server.common.BusinessException;
 import cloide.server.module.project.service.ProjectAccess;
 import cloide.server.module.repository.SourceBaselineService;
 import cloide.server.module.repository.SourceSyncStore;
@@ -12,6 +13,7 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -85,6 +87,8 @@ class ProjectRunMySqlValidationIT {
     @AfterEach
     void close() {
         if (jdbcTemplate != null) {
+            jdbcTemplate.update("DELETE FROM project_job_quotas WHERE project_id = ?", PROJECT);
+            jdbcTemplate.update("DELETE FROM project_nodes WHERE project_id = ?", PROJECT);
             jdbcTemplate.update("DELETE FROM project_runs WHERE project_id = ?", PROJECT);
         }
     }
@@ -160,6 +164,45 @@ class ProjectRunMySqlValidationIT {
         }
 
         assertRow(id, "dispatched", null);
+    }
+
+    /**
+     * 同一环境上限 1 时两个事务并发创建：只有一个放行，另一个看到已提交的作业并返回 40917。
+     * 也核对 Flyway V88 建出了配额表。
+     */
+    @Test
+    void concurrentCreatesRespectTheQuotaOnMySql() throws Exception {
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '88' AND success = 1", Integer.class));
+        jdbcTemplate.update("INSERT INTO project_nodes(server_id, project_id, environment) VALUES (?,?,'test')",
+                NODE, PROJECT);
+        runs.setQuota(PROJECT, USER, "test", 1);
+
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            java.util.concurrent.Callable<String> attempt = () -> {
+                start.await(30, TimeUnit.SECONDS);
+                try {
+                    return tx.execute(ignored -> runs.create(PROJECT, USER,
+                            new RunRequest(NODE, "orders", "a".repeat(40), UUID.randomUUID(), null))).jobId();
+                } catch (BusinessException e) {
+                    return e.getErrorCode().name();
+                }
+            };
+            Future<String> first = pool.submit(attempt);
+            Future<String> second = pool.submit(attempt);
+            start.countDown();
+            List<String> results = List.of(first.get(30, TimeUnit.SECONDS), second.get(30, TimeUnit.SECONDS));
+            assertEquals(1, results.stream().filter("JOB_QUOTA_REACHED"::equals).count());
+            assertEquals(1, results.stream().filter(value -> !"JOB_QUOTA_REACHED".equals(value)).count());
+            assertEquals(1, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM project_runs WHERE project_id = ? AND environment = 'test'",
+                    Integer.class, PROJECT));
+        } finally {
+            start.countDown();
+            pool.shutdownNow();
+        }
     }
 
     private void assertRow(String jobId, String status, String cancelReason) {

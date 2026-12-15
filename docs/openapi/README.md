@@ -171,6 +171,7 @@ AI 错误码已由 Java 主线定稿（`ErrorCode.java`）：`42906` AI 限流�
 | 40400 | resource not found | 资源不存在或已软删除 |
 | 40403 | terminal session not found | 终端会话不存在 |
 | 40900 | resource conflict | 唯一键冲突 / 状态机冲突 |
+| 40917 | job quota reached | 项目环境未终态作业达到上限，不再接收新的测试作业 |
 | 40901 | ssh host key not confirmed | SSH 主机指纹未登记 |
 | 40902 | ssh host key mismatch | SSH 主机指纹不匹配 |
 | 40903 | terminal session state conflict | 终端会话状态冲突 |

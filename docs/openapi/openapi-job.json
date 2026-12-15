@@ -60,7 +60,7 @@
             "description": "该项目资源不存在"
           },
           "409": {
-            "description": "幂等请求与现有作业冲突，或快照来源矛盾（40910）、目标节点未就绪（40911）、绑定已失效（40912）"
+            "description": "幂等请求与现有作业冲突，或快照来源矛盾（40910）、目标节点未就绪（40911）、绑定已失效（40912）、该环境未终态作业已达配额（40917）"
           }
         }
       },
@@ -344,6 +344,116 @@
           }
         }
       }
+    },
+    "/api/projects/{projectId}/environments/{environment}/job-quota": {
+      "get": {
+        "operationId": "readProjectJobQuota",
+        "summary": "读取该环境未终态作业的配额和当前占用",
+        "description": "项目成员可读。未设置过时返回平台默认上限，source 为 default，updated_by 和 updated_at 为 null。",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": ["dev", "test", "prod"]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "操作成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobQuotaResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不符合协议"
+          },
+          "401": {
+            "description": "需要登录"
+          },
+          "403": {
+            "description": "当前用户无项目授权"
+          },
+          "404": {
+            "description": "该项目不存在或当前用户无权访问"
+          }
+        }
+      },
+      "put": {
+        "operationId": "updateProjectJobQuota",
+        "summary": "设置该环境未终态作业的上限",
+        "description": "只有项目负责人和平台管理员可以修改。数值与原来相同则保留原更新人和更新时间。把上限改到比当前占用还小不会取消已在队列里的作业，只是不再接收新的。",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": ["dev", "test", "prod"]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JobQuotaUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "操作成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobQuotaResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不符合协议"
+          },
+          "401": {
+            "description": "需要登录"
+          },
+          "403": {
+            "description": "当前用户不是项目负责人或平台管理员"
+          },
+          "404": {
+            "description": "该项目不存在或当前用户无权访问"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -590,6 +700,49 @@
               "$ref": "#/components/schemas/ProjectRun"
             }
           }
+        }
+      },
+      "JobQuota": {
+        "type": "object",
+        "required": [
+          "project_id",
+          "environment",
+          "max_open",
+          "open",
+          "source"
+        ],
+        "properties": {
+          "project_id": { "type": "integer", "format": "int64" },
+          "environment": { "type": "string", "enum": ["dev", "test", "prod"] },
+          "max_open": { "type": "integer", "minimum": 1, "maximum": 32 },
+          "open": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "queued、dispatched、running、cancelling 状态的作业数。可能超过 max_open，例如先把上限调小之后。"
+          },
+          "source": {
+            "type": "string",
+            "enum": ["default", "custom"],
+            "description": "default 表示还没人设置过，使用平台默认上限；custom 表示这个环境单独设置过。"
+          },
+          "updated_by": { "type": "integer", "format": "int64", "nullable": true },
+          "updated_at": { "type": "string", "format": "date-time", "nullable": true }
+        }
+      },
+      "JobQuotaUpdate": {
+        "type": "object",
+        "required": ["max_open"],
+        "properties": {
+          "max_open": { "type": "integer", "minimum": 1, "maximum": 32 }
+        }
+      },
+      "JobQuotaResponse": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": { "type": "integer" },
+          "message": { "type": "string" },
+          "data": { "$ref": "#/components/schemas/JobQuota" }
         }
       },
       "LogListResponse": {
