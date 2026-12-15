@@ -4,6 +4,9 @@ import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
 import cloide.server.security.AuthenticatedUser;
 import java.sql.PreparedStatement;
+import java.time.Clock;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Set;
 import org.springframework.context.ApplicationEventPublisher;
@@ -23,11 +26,13 @@ public class ProjectService {
     private final JdbcTemplate jdbc;
     private final ProjectAccess access;
     private final ApplicationEventPublisher events;
+    private final Clock clock;
 
-    public ProjectService(JdbcTemplate jdbc, ProjectAccess access, ApplicationEventPublisher events) {
+    public ProjectService(JdbcTemplate jdbc, ProjectAccess access, ApplicationEventPublisher events, Clock clock) {
         this.jdbc = jdbc;
         this.access = access;
         this.events = events;
+        this.clock = clock;
     }
 
     @Transactional
@@ -51,6 +56,7 @@ public class ProjectService {
         long projectId = id.longValue();
         jdbc.update("INSERT INTO project_members(project_id,user_id,member_role) VALUES (?,?,'owner')",
                 projectId, user.id());
+        MemberAuditService.write(jdbc, now(), projectId, user.id(), user.id(), "user", "grant", null, "owner", null);
         jdbc.update("""
                 INSERT INTO project_environments(project_id,environment) VALUES (?,'dev'),(?,'test'),(?,'prod')
                 """, projectId, projectId, projectId);
@@ -98,13 +104,19 @@ public class ProjectService {
         if (!approved) {
             throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
         }
+        long actor = access.principal().id();
         List<String> previous = memberRoleForUpdate(projectId, userId);
         if (previous.isEmpty()) {
             jdbc.update("INSERT INTO project_members(project_id,user_id,member_role) VALUES (?,?,?)",
                     projectId, userId, role);
+            MemberAuditService.write(jdbc, now(), projectId, userId, actor, "user", "grant", null, role, null);
         } else {
             jdbc.update("UPDATE project_members SET member_role = ? WHERE project_id = ? AND user_id = ?",
                     role, projectId, userId);
+            if (!previous.getFirst().equals(role)) {
+                MemberAuditService.write(jdbc, now(), projectId, userId, actor, "user", "change_role",
+                        previous.getFirst(), role, null);
+            }
             if ("viewer".equals(role) && previous.contains("developer")) {
                 events.publishEvent(new MemberAccessRevoked(projectId, userId));
             }
@@ -114,10 +126,17 @@ public class ProjectService {
     @Transactional
     public void removeMember(long projectId, long userId) {
         access.requireOwner(projectId);
-        memberRoleForUpdate(projectId, userId);
+        long actor = access.principal().id();
+        List<String> previous = memberRoleForUpdate(projectId, userId);
         if (jdbc.update("DELETE FROM project_members WHERE project_id = ? AND user_id = ?", projectId, userId) > 0) {
+            MemberAuditService.write(jdbc, now(), projectId, userId, actor, "user", "revoke",
+                    previous.isEmpty() ? null : previous.getFirst(), null, null);
             events.publishEvent(new MemberAccessRevoked(projectId, userId));
         }
+    }
+
+    private LocalDateTime now() {
+        return LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
     }
 
     private List<String> memberRoleForUpdate(long projectId, long userId) {

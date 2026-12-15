@@ -23,6 +23,7 @@ import cloide.server.module.job.ProjectRunService;
 import cloide.server.module.job.RunRequest;
 import cloide.server.module.job.ProjectRunTestSupport;
 import cloide.server.module.gateway.ModelUsageLedger;
+import cloide.server.module.project.service.MemberAuditService;
 import cloide.server.module.project.service.ProjectAccess;
 import cloide.server.module.release.ArtifactFiles;
 import cloide.server.module.release.ArtifactRetentionService;
@@ -66,6 +67,7 @@ class ProjectPermissionMatrixTests {
     private ProjectRunService runs;
     private ArtifactService artifacts;
     private ArtifactRetentionService retentions;
+    private MemberAuditService memberAudits;
     private ReleaseService releases;
     private ReleaseProvenanceService provenance;
     private WorkspaceService workspaces;
@@ -87,6 +89,7 @@ class ProjectPermissionMatrixTests {
         runs = ProjectRunTestSupport.service(fx.jdbc, access, baselines, clock);
         artifacts = new ArtifactService(fx.jdbc, access, runs, new ArtifactFiles(storage.toString(), 100), clock);
         retentions = new ArtifactRetentionService(fx.jdbc, access, new ArtifactFiles(storage.toString(), 100), clock);
+        memberAudits = new MemberAuditService(fx.jdbc, access);
         // ReleaseService 读取 applying 超时扫描时限；这里不触发扫描，用默认配置即可。
         releases = new ReleaseService(fx.jdbc, access, artifacts, clock, new AppProperties());
         var factory = new DefaultListableBeanFactory();
@@ -144,6 +147,19 @@ class ProjectPermissionMatrixTests {
         }
         login(VIEWER);
         assertEquals("订单取消", acceptance.read(A, recordId).requirementTitle());
+    }
+
+    /** 成员变更审计只给项目负责人和平台管理员读取；普通成员被拒，跨项目 404。 */
+    @Test
+    void memberAuditIsOnlyReadableByOwnerOrAdmin() {
+        Call read = p -> memberAudits.list(p, 0, 100, null);
+        expect("memberAudit.owner", OWNER, Outcome.OK, A, read);
+        expect("memberAudit.admin", ADMIN, Outcome.OK, A, read);
+        for (long actor : List.of(VIEWER, DEVELOPER)) {
+            expect("memberAudit.denied", actor, Outcome.FORBIDDEN, A, read);
+        }
+        expect("memberAudit.other", B_USER, Outcome.NOT_FOUND, A, read);
+        expect("memberAudit.pending", PENDING, Outcome.FORBIDDEN, A, read);
     }
 
     /** IDE 入场票据只发给工作区所有者本人；同项目其他角色与 B 用户都得到 404。 */

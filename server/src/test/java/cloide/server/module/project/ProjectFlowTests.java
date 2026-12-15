@@ -55,7 +55,8 @@ class ProjectFlowTests {
             jdbc.execute("CREATE TABLE servers(id BIGINT PRIMARY KEY, name VARCHAR(100), deleted INT, agent_status VARCHAR(20))");
             jdbc.update("INSERT INTO servers VALUES (9,'old-node',0,'offline'),(12,'removed',1,'offline')");
             new ResourceDatabasePopulator(new ClassPathResource(
-                    "db/migration/V38__project_members_environments_and_nodes.sql")).execute(db);
+                    "db/migration/V38__project_members_environments_and_nodes.sql"),
+                    new ClassPathResource("db/migration/V91__project_member_audit.sql")).execute(db);
             return db;
         }
 
@@ -67,6 +68,11 @@ class ProjectFlowTests {
         @Bean
         DataSourceTransactionManager transactionManager(DataSource db) {
             return new DataSourceTransactionManager(db);
+        }
+
+        @Bean
+        java.time.Clock clock() {
+            return java.time.Clock.systemUTC();
         }
     }
 

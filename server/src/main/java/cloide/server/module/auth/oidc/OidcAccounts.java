@@ -5,6 +5,7 @@ import cloide.server.common.ErrorCode;
 import cloide.server.module.auth.mapper.UserMapper;
 import cloide.server.module.auth.service.UserService;
 import cloide.server.module.auth.vo.LoginVo;
+import cloide.server.module.project.service.MemberAuditService;
 import cloide.server.module.project.service.ProjectService;
 import java.nio.charset.StandardCharsets;
 import java.sql.ResultSet;
@@ -125,10 +126,11 @@ public class OidcAccounts {
         }
         Map<Long, Grant> grants = new TreeMap<>();
         jdbc.query("""
-                SELECT project_id, member_role FROM oidc_granted_memberships
+                SELECT project_id, member_role, group_name FROM oidc_granted_memberships
                 WHERE user_id=? FOR UPDATE
                 """, (rs, row) -> {
-            Grant grant = new Grant(rs.getLong("project_id"), rs.getString("member_role"));
+            Grant grant = new Grant(rs.getLong("project_id"), rs.getString("member_role"),
+                    new String(rs.getBytes("group_name"), StandardCharsets.UTF_8));
             grants.put(grant.projectId(), grant);
             return grant;
         }, userId);
@@ -146,12 +148,16 @@ public class OidcAccounts {
             if (existing == null) {
                 jdbc.update("INSERT INTO project_members(project_id,user_id,member_role) VALUES (?,?,?)",
                         projectId, userId, target.role());
+                MemberAuditService.write(jdbc, now, projectId, userId, userId, "oidc", "grant",
+                        null, target.role(), target.group());
             } else if (!existing.equals(target.role())) {
                 if ("developer".equals(existing) && "viewer".equals(target.role())) {
                     events.publishEvent(new ProjectService.MemberAccessRevoked(projectId, userId));
                 }
                 jdbc.update("UPDATE project_members SET member_role=? WHERE project_id=? AND user_id=?",
                         target.role(), projectId, userId);
+                MemberAuditService.write(jdbc, now, projectId, userId, userId, "oidc", "change_role",
+                        existing, target.role(), target.group());
             }
             jdbc.update("""
                     INSERT INTO oidc_granted_memberships
@@ -167,6 +173,8 @@ public class OidcAccounts {
             if (!current.isEmpty() && current.getFirst().equals(grant.role())) {
                 jdbc.update("DELETE FROM project_members WHERE project_id=? AND user_id=?",
                         grant.projectId(), userId);
+                MemberAuditService.write(jdbc, now, grant.projectId(), userId, userId, "oidc", "revoke",
+                        grant.role(), null, grant.group());
                 events.publishEvent(new ProjectService.MemberAccessRevoked(grant.projectId(), userId));
             }
             deleteGrant(grant.projectId(), userId);
@@ -214,5 +222,5 @@ public class OidcAccounts {
 
     private record Mapping(String group, long projectId, String role) { }
     private record Desired(String role, String group) { }
-    private record Grant(long projectId, String role) { }
+    private record Grant(long projectId, String role, String group) { }
 }

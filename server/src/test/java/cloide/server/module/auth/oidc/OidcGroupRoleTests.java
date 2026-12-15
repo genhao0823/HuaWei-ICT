@@ -56,7 +56,8 @@ class OidcGroupRoleTests {
                 """);
         new ResourceDatabasePopulator(
                 new ClassPathResource("db/migration/V45__enterprise_oidc.sql"),
-                new ClassPathResource("db/migration/V90__oidc_group_roles.sql")).execute(db);
+                new ClassPathResource("db/migration/V90__oidc_group_roles.sql"),
+                new ClassPathResource("db/migration/V91__project_member_audit.sql")).execute(db);
         jdbc.update("INSERT INTO users VALUES (5,'user','approved')");
         jdbc.update("INSERT INTO projects VALUES (50,'a'),(51,'b'),(52,'c'),(53,'d')");
         jdbc.update("""
@@ -146,6 +147,8 @@ class OidcGroupRoleTests {
         assertEquals(0, count("SELECT COUNT(*) FROM oidc_granted_memberships WHERE user_id=?", USER));
         assertEquals(List.of(new ProjectService.MemberAccessRevoked(B, USER),
                 new ProjectService.MemberAccessRevoked(A, USER)), revokedEvents());
+        assertEquals(4, count("SELECT COUNT(*) FROM project_member_audit WHERE actor_type='oidc' AND actor_id=?", USER));
+        assertEquals(2, count("SELECT COUNT(*) FROM project_member_audit WHERE actor_type='oidc' AND action='revoke'"));
     }
 
     @Test
