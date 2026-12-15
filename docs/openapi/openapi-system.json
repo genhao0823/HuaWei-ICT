@@ -638,6 +638,220 @@
           "403": { "$ref": "#/components/responses/Forbidden" }
         }
       }
+    },
+    "/api/admin/audit-events": {
+      "get": {
+        "tags": ["system"],
+        "summary": "统一检索跨模块安全与治理审计事件",
+        "description": "平台管理员按全局严格全序 (occurredAt DESC, category DESC, eventId DESC) 归并九张既有审计表的只读视图。可按单个或逗号分隔的分类、actorId、projectId、serverId 与闭区间 [from, to] 过滤；projectId 会自动跳过不含 project_id 的分类，serverId 会自动跳过不含 server_id 的分类。limit 默认 50、范围 [1, 200]；游标为 Base64URL 无填充编码的 <epochMicros>|<category>|<eventId>，同微秒时间戳下不漏行、不重复。响应只含非敏感元数据，不返回明文凭据、密钥、Token、摘要、密文或证据正文。",
+        "operationId": "searchAdminAuditEvents",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "description": "单个或逗号分隔的固定分类，空值/空白忽略；未知分类返回 40002。",
+            "schema": {
+              "type": "string",
+              "example": "project_member,agent_token"
+            }
+          },
+          {
+            "name": "actorId",
+            "in": "query",
+            "required": false,
+            "description": "正整数操作者 ID；不得小于 1。",
+            "schema": { "type": "integer", "format": "int64", "minimum": 1 }
+          },
+          {
+            "name": "projectId",
+            "in": "query",
+            "required": false,
+            "description": "正整数项目 ID；传入时仅查询 project_member、model_gateway_key、release_authorization、acceptance。",
+            "schema": { "type": "integer", "format": "int64", "minimum": 1 }
+          },
+          {
+            "name": "serverId",
+            "in": "query",
+            "required": false,
+            "description": "正整数节点 ID；传入时仅查询 agent_token、release_authorization。",
+            "schema": { "type": "integer", "format": "int64", "minimum": 1 }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "description": "闭区间下界，ISO-8601 OffsetDateTime 或 Instant；格式非法或 from > to 返回 40002。",
+            "schema": { "type": "string", "format": "date-time" }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "description": "闭区间上界，ISO-8601 OffsetDateTime 或 Instant。",
+            "schema": { "type": "string", "format": "date-time" }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "检索条数上限，默认 50，范围 [1, 200]。",
+            "schema": { "type": "integer", "format": "int32", "minimum": 1, "maximum": 200, "default": 50 }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "上一页返回的 Base64URL 无填充游标 <epochMicros>|<category>|<eventId>；格式非法或分类未知返回 40002。",
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "统一审计事件页",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/AdminAuditPage" }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "分类、时间、limit、cursor 或过滤参数非法（40002）",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      }
+    },
+    "/api/admin/audit-events/export": {
+      "get": {
+        "tags": ["system"],
+        "summary": "合规导出统一审计事件",
+        "description": "平台管理员按与检索相同的过滤条件导出前 limit 条事件（默认 500，范围 [1, 2000]），支持 ndjson（默认）、json 与 csv。响应带 Content-Disposition 附件名 cloide-audit-events.<ext>、Cache-Control: no-store、X-Audit-Export-Count 与 X-Audit-Export-Truncated。CSV 使用固定表头、RFC 4180 转义、换行替换为空格并对公式起始字符前置单引号；导出内容不包含任何明文凭据、密钥、Token、摘要、密文或证据正文。",
+        "operationId": "exportAdminAuditEvents",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "description": "导出格式；缺省 ndjson，其他值返回 40002。",
+            "schema": {
+              "type": "string",
+              "enum": ["ndjson", "json", "csv"],
+              "default": "ndjson"
+            }
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "description": "单个或逗号分隔的固定分类，空值/空白忽略；未知分类返回 40002。",
+            "schema": { "type": "string", "example": "project_member,agent_token" }
+          },
+          {
+            "name": "actorId",
+            "in": "query",
+            "required": false,
+            "description": "正整数操作者 ID；不得小于 1。",
+            "schema": { "type": "integer", "format": "int64", "minimum": 1 }
+          },
+          {
+            "name": "projectId",
+            "in": "query",
+            "required": false,
+            "description": "正整数项目 ID；传入时仅查询含 project_id 的分类。",
+            "schema": { "type": "integer", "format": "int64", "minimum": 1 }
+          },
+          {
+            "name": "serverId",
+            "in": "query",
+            "required": false,
+            "description": "正整数节点 ID；传入时仅查询含 server_id 的分类。",
+            "schema": { "type": "integer", "format": "int64", "minimum": 1 }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "description": "闭区间下界，ISO-8601 OffsetDateTime 或 Instant；格式非法或 from > to 返回 40002。",
+            "schema": { "type": "string", "format": "date-time" }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "description": "闭区间上界，ISO-8601 OffsetDateTime 或 Instant。",
+            "schema": { "type": "string", "format": "date-time" }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "导出条数上限，默认 500，范围 [1, 2000]；超出时 truncated=true。",
+            "schema": { "type": "integer", "format": "int32", "minimum": 1, "maximum": 2000, "default": 500 }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "导出文件字节流",
+            "headers": {
+              "Content-Disposition": {
+                "description": "附件名 cloide-audit-events.ndjson / cloide-audit-events.json / cloide-audit-events.csv",
+                "schema": { "type": "string" }
+              },
+              "Cache-Control": {
+                "description": "固定为 no-store",
+                "schema": { "type": "string" }
+              },
+              "X-Audit-Export-Count": {
+                "description": "实际导出事件条数",
+                "schema": { "type": "integer", "format": "int32" }
+              },
+              "X-Audit-Export-Truncated": {
+                "description": "是否还有超出 limit 的更多记录",
+                "schema": { "type": "boolean" }
+              }
+            },
+            "content": {
+              "application/x-ndjson": {
+                "schema": { "type": "string", "format": "binary" },
+                "example": "{\"eventId\":\"pm-00000000000000000001\",\"category\":\"project_member\"}\n"
+              },
+              "application/json": {
+                "schema": { "type": "string", "format": "binary" }
+              },
+              "text/csv": {
+                "schema": { "type": "string", "format": "binary" }
+              }
+            }
+          },
+          "400": {
+            "description": "format、分类、时间、limit 或过滤参数非法（40002）",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      }
     }
   },
   "components": {
@@ -1303,6 +1517,86 @@
           "bootstrapReencrypted": { "type": "integer", "format": "int64", "description": "本次实际改写的首管理员初始化令牌行数" },
           "alreadyCurrent": { "type": "integer", "format": "int64", "description": "本次检查中无需改写、已使用目标活动密钥的非空密文字段/行数" },
           "executedAt": { "type": "string", "format": "date-time", "description": "UTC 重加密完成时间" }
+        }
+      },
+      "AdminAuditEvent": {
+        "type": "object",
+        "required": [
+          "eventId",
+          "category",
+          "action",
+          "actorId",
+          "actorType",
+          "projectId",
+          "serverId",
+          "targetType",
+          "targetId",
+          "summary",
+          "occurredAt"
+        ],
+        "properties": {
+          "eventId": { "type": "string", "description": "分类内唯一且可用于确定性排序的标识" },
+          "category": {
+            "type": "string",
+            "enum": [
+              "project_member",
+              "agent_token",
+              "model_gateway_key",
+              "github_app_credential",
+              "database_credential",
+              "credential_key",
+              "cluster_eviction",
+              "release_authorization",
+              "acceptance"
+            ]
+          },
+          "action": { "type": "string", "description": "标准化动作动词" },
+          "actorId": { "type": "integer", "format": "int64", "nullable": true },
+          "actorType": { "type": "string", "enum": ["user", "oidc", "system"] },
+          "projectId": { "type": "integer", "format": "int64", "nullable": true },
+          "serverId": { "type": "integer", "format": "int64", "nullable": true },
+          "targetType": {
+            "type": "string",
+            "enum": [
+              "project_member",
+              "server",
+              "model_gateway",
+              "github_app",
+              "database_pool",
+              "credential_key_ring",
+              "cluster_instance",
+              "release",
+              "acceptance_record"
+            ]
+          },
+          "targetId": { "type": "string", "description": "非敏感目标标识" },
+          "summary": { "type": "string", "description": "简明、结构化的非敏感元数据摘要" },
+          "occurredAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "UTC ISO-8601 时间，微秒或零微秒规范格式"
+          }
+        }
+      },
+      "AdminAuditPage": {
+        "type": "object",
+        "required": ["items", "hasMore", "nextCursor", "categories"],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/AdminAuditEvent" }
+          },
+          "hasMore": { "type": "boolean", "description": "合并结果是否还有超出 limit 的记录" },
+          "nextCursor": {
+            "type": "string",
+            "nullable": true,
+            "description": "下一页游标；hasMore=false 时为 null"
+          },
+          "categories": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "本次实际参与查询的已排序有效分类"
+          }
         }
       }
     },
