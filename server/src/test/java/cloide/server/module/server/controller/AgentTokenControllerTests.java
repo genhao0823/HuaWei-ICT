@@ -8,6 +8,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -154,6 +155,26 @@ class AgentTokenControllerTests {
         mockMvc.perform(post("/api/servers/1/agent/rotate").header(AUTHORIZATION, ADMIN_BEARER))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.agent_token").value("rotated-token"));
+    }
+
+    /** 验证管理员可查看不含 Token 的生命周期审计列表。 */
+    @Test
+    void adminShouldListAgentTokenAudit() throws Exception {
+        authenticateAdmin();
+        when(agentTokenService.audit(1L)).thenReturn(java.util.List.of(
+                new AgentTokenService.AuditEvent("event-1", 1L, "rotate", 7L,
+                        LocalDateTime.of(2026, 12, 15, 13, 0))));
+
+        mockMvc.perform(get("/api/servers/1/agent/audit").header(AUTHORIZATION, ADMIN_BEARER))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].eventId").value("event-1"))
+                .andExpect(jsonPath("$.data[0].serverId").value(1))
+                .andExpect(jsonPath("$.data[0].action").value("rotate"))
+                .andExpect(jsonPath("$.data[0].actorId").value(7));
+
+        authenticateUser();
+        mockMvc.perform(get("/api/servers/1/agent/audit").header(AUTHORIZATION, USER_BEARER))
+                .andExpect(status().isForbidden());
     }
 
     /** 验证管理员撤销 Token 后返回统一空成功响应。 */

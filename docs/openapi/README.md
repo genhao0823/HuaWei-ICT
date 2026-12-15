@@ -40,7 +40,7 @@
 | [openapi-gateway.json](openapi-gateway.json) | 项目编码模型网关策略、API Key 轮换审计、任务用量与 OpenAI 兼容代理出口 | 5 路径 / 6 端点操作 |
 | [openapi-oidc.json](openapi-oidc.json) | 可选企业登录、PKCE 回调、受管本地账号映射及目录组到项目角色映射 | 5 路径 / 8 端点操作 |
 | `openapi-admin.json` | 管理员用户分页/搜索与单个、批量审核（ROLE_ADMIN） | 5 |
-| `openapi-server.json` | 服务器 CRUD / 状态 / SSH 主机指纹与观察 / SSH 测试与历史 / Agent Token / Monitor Ticket / 指标最新值 / 进程快照 / 扩展资源快照 / 指标历史 / 节点滚动升级批次 | 19 路径 / 26 端点操作 |
+| `openapi-server.json` | 服务器 CRUD / 状态 / SSH 主机指纹与观察 / SSH 测试与历史 / Agent Token（含生命周期审计） / Monitor Ticket / 指标最新值 / 进程快照 / 扩展资源快照 / 指标历史 / 节点滚动升级批次 | 20 路径 / 27 端点操作 |
 | `openapi-alert.json` | 告警规则 CRUD / 告警记录分页 / 标记已读 / 通知投递历史 / 告警智能解释回看（ROLE_ADMIN + 已认证） | 6 路径 / 8 端点操作 |
 | `openapi-ai.json` | 大模型只读诊断 MVP + 运维问答 F2 + AI 服务商配置 + 告警解释回看 + 定时健康报告 F3（已实现·代码级；admin Bearer；诊断仅白名单脱敏监控摘要，问答仅平台注册只读工具；运行期由 `cloide.ai.enabled` / `cloide.ai.qa.enabled` / `cloide.ai.report.enabled` 门控，默认关闭） | 7 路径 / 9 端点操作 |
 | `openapi-command.json` | AI 命令域 M1 审批制 + M2 自动审批策略 + M2 观察期评审报告（admin Bearer；白名单模板 + 审批状态机 + 审计；运行期由 `cloide.ai.command.enabled` 门控，默认关闭） | 8 路径 / 10 端点操作 |

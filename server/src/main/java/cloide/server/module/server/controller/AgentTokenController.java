@@ -11,6 +11,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.constraints.Positive;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -77,6 +78,28 @@ public class AgentTokenController {
             @Parameter(description = "Server ID.")
             @PathVariable("id") @Positive Long serverId) {
         return cloide.server.common.ApiResponse.success(agentTokenService.rotate(serverId));
+    }
+
+    /** 查看节点 Agent Token 生命周期审计；不含 Token 或摘要。 */
+    @Operation(
+            summary = "List Agent Token Audit",
+            description = "Admin only. Returns the most recent register, rotate, and revoke events for a server "
+                    + "ordered newest first. Events contain only event id, server id, action, actor id, and UTC time; "
+                    + "never the token, its hash, or rotation grace details.",
+            operationId = "listAgentTokenAudit",
+            security = @SecurityRequirement(name = "bearerAuth"))
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Audit events"),
+            @ApiResponse(responseCode = "400", description = "Invalid request parameter (40002)"),
+            @ApiResponse(responseCode = "401", description = "Bearer JWT is missing, invalid, expired, or no longer authorized (40100)"),
+            @ApiResponse(responseCode = "403", description = "Authenticated user is not an admin (40300)"),
+            @ApiResponse(responseCode = "404", description = "Server does not exist or has been deleted (40400)")
+    })
+    @GetMapping("/{id}/agent/audit")
+    public cloide.server.common.ApiResponse<java.util.List<AgentTokenService.AuditEvent>> audit(
+            @Parameter(description = "Server ID.")
+            @PathVariable("id") @Positive Long serverId) {
+        return cloide.server.common.ApiResponse.success(agentTokenService.audit(serverId));
     }
 
     /** 撤销当前 Agent Token。 */

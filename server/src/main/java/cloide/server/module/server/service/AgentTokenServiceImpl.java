@@ -5,6 +5,7 @@ import cloide.server.common.ErrorCode;
 import cloide.server.module.server.entity.ServerEntity;
 import cloide.server.module.server.mapper.ServerMapper;
 import cloide.server.module.server.vo.AgentTokenVo;
+import cloide.server.security.AuthenticatedUser;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -12,11 +13,18 @@ import java.security.SecureRandom;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
+import java.time.Clock;
 import java.time.ZoneOffset;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.List;
+import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -37,12 +45,22 @@ public class AgentTokenServiceImpl implements AgentTokenService {
     private final SecureRandom secureRandom = new SecureRandom();
     /** 全局配置：读取轮换宽限窗口时长（cloide.agent.token-grace-seconds）。 */
     private final cloide.server.config.AppProperties appProperties;
+    private final JdbcTemplate jdbc;
+    private final Clock clock;
 
-    /** 注入服务器 Mapper 与全局配置。 */
-    public AgentTokenServiceImpl(ServerMapper serverMapper,
-            cloide.server.config.AppProperties appProperties) {
+    /** 测试与兼容构造：不写生命周期审计。 */
+    public AgentTokenServiceImpl(ServerMapper serverMapper, cloide.server.config.AppProperties appProperties) {
+        this(serverMapper, appProperties, null, Clock.systemUTC());
+    }
+
+    /** 注入服务器 Mapper、全局配置、审计存储与时钟。 */
+    @Autowired
+    public AgentTokenServiceImpl(ServerMapper serverMapper, cloide.server.config.AppProperties appProperties,
+            JdbcTemplate jdbc, Clock clock) {
         this.serverMapper = serverMapper;
         this.appProperties = appProperties;
+        this.jdbc = jdbc;
+        this.clock = clock == null ? Clock.systemUTC() : clock;
     }
 
     /** 首次生成服务器 Agent Token；Token 被撤销后的节点也从这里重新发牌。 */
@@ -66,10 +84,12 @@ public class AgentTokenServiceImpl implements AgentTokenService {
             if (server == null) {
                 throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
             }
+            LocalDateTime now = nowUtc();
             if (server.getAgentTokenHash() == null || server.getAgentTokenRevokedAt() != null
-                    || serverMapper.revokeAgentToken(serverId, LocalDateTime.now(ZoneOffset.UTC)) != 1) {
+                    || serverMapper.revokeAgentToken(serverId, now) != 1) {
                 throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
             }
+            recordAudit(serverId, "revoke", now);
             if (connections != null) connections.revokeOnCommit(serverId);
         } catch (DataAccessException exception) {
             // 数据库层失败必须留根因线索：2026-09-14 联调发现 V35 列宽缺陷时仅有 50001 无堆栈，排障困难。
@@ -100,7 +120,7 @@ public class AgentTokenServiceImpl implements AgentTokenService {
             }
             String token = generateToken();
             String hash = hashToken(token);
-            LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+            LocalDateTime now = nowUtc();
             int updated;
             if (rotation) {
                 // 轮换宽限（2026-09-14 加固）：旧摘要移入宽限列并登记截止时间，
@@ -114,10 +134,51 @@ public class AgentTokenServiceImpl implements AgentTokenService {
             if (updated != 1) {
                 throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
             }
+            recordAudit(serverId, rotation ? "rotate" : "register", now);
             return new AgentTokenVo(serverId, token, toOffsetDateTime(now));
         } catch (DataAccessException exception) {
             throw new BusinessException(ErrorCode.DATABASE_ERROR, exception);
         }
+    }
+
+    @Override
+    public List<AuditEvent> audit(Long serverId) {
+        validateServerId(serverId);
+        if (serverMapper.selectActiveServerAgentTokenById(serverId) == null) {
+            throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+        }
+        if (jdbc == null) {
+            return List.of();
+        }
+        return jdbc.query("""
+                SELECT event_id,server_id,action,actor_id,created_at
+                FROM agent_token_audit_events WHERE server_id=? ORDER BY id DESC LIMIT 50
+                """, (rs, row) -> new AuditEvent(rs.getString("event_id"), rs.getLong("server_id"),
+                rs.getString("action"), rs.getLong("actor_id"),
+                rs.getObject("created_at", LocalDateTime.class)), serverId);
+    }
+
+    private void recordAudit(long serverId, String action, LocalDateTime now) {
+        if (jdbc == null) {
+            return;
+        }
+        jdbc.update("""
+                INSERT INTO agent_token_audit_events(event_id,server_id,action,actor_id,created_at)
+                VALUES (?,?,?,?,?)
+                """, UUID.randomUUID().toString(), serverId, action, actorId(), now);
+    }
+
+    /** 管理接口使用当前平台管理员；无认证的节点邀请兑换等系统动作记 0。 */
+    private static long actorId() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth != null && auth.isAuthenticated() && auth.getPrincipal() instanceof AuthenticatedUser user) {
+            return user.id();
+        }
+        return 0L;
+    }
+
+    private LocalDateTime nowUtc() {
+        return LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
     }
 
     /**

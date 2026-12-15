@@ -715,6 +715,65 @@
         }
       }
     },
+    "/api/servers/{id}/agent/audit": {
+      "get": {
+        "tags": [
+          "servers"
+        ],
+        "summary": "List Agent Token Audit",
+        "description": "Admin only. Returns the most recent register, rotate, and revoke events for a server ordered newest first, up to 50 rows. Events contain only event id, server id, action, actor id, and UTC time; never the token, its hash, or rotation grace details. Node enrollment redemption is recorded with actor id 0.",
+        "operationId": "listAgentTokenAudit",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ServerId"
+          },
+          {
+            "$ref": "#/components/parameters/XCorrelationId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Audit events",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiResponse"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/AgentTokenAuditEvent"
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
     "/api/servers/{id}/agent/revoke": {
       "delete": {
         "tags": [
@@ -1571,6 +1630,21 @@
             }
           }
         ]
+      },
+      "AgentTokenAuditEvent": {
+        "type": "object",
+        "required": ["eventId", "serverId", "action", "actorId", "createdAt"],
+        "properties": {
+          "eventId": { "type": "string", "format": "uuid" },
+          "serverId": { "type": "integer", "format": "int64" },
+          "action": { "type": "string", "enum": ["register", "rotate", "revoke"] },
+          "actorId": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Platform administrator id; 0 for node enrollment redemption or another system-initiated action"
+          },
+          "createdAt": { "type": "string", "format": "date-time", "description": "UTC action completion time" }
+        }
       },
       "MonitorTicketResult": {
         "type": "object",
