@@ -999,6 +999,54 @@
           "400": { "description": "提交 SHA 格式不正确" }
         }
       }
+    },
+    "/api/projects/{projectId}/environments/{environment}/node-versions": {
+      "parameters": [
+        {
+          "name": "projectId",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "integer", "format": "int64" }
+        },
+        {
+          "name": "environment",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "string", "enum": ["dev", "test", "prod"] }
+        },
+        {
+          "name": "service",
+          "in": "query",
+          "required": true,
+          "schema": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$" }
+        }
+      ],
+      "get": {
+        "operationId": "listNodeActiveVersions",
+        "summary": "按当前分配的节点列出该服务仍在服务的健康版本",
+        "responses": {
+          "200": {
+            "description": "成功。没有健康发布或候选时对应字段为空。名单不含探针正文。超过 32 个节点时截断。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/NodeVersions" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "环境或服务名不正确" },
+          "401": { "description": "身份认证失败" },
+          "403": { "description": "无权读取该项目" },
+          "404": { "description": "指定范围内未找到资源" }
+        }
+      }
     }
   },
   "components": {
@@ -1491,6 +1539,33 @@
             "items": { "$ref": "#/components/schemas/Deployment" }
           },
           "deploymentsTruncated": { "type": "boolean" }
+        }
+      },
+      "NodeVersion": {
+        "type": "object",
+        "required": ["serverId", "service"],
+        "properties": {
+          "serverId": { "type": "integer", "format": "int64" },
+          "service": { "type": "string" },
+          "activeReleaseId": { "type": "string", "format": "uuid", "nullable": true, "description": "该节点此服务代次最大的健康发布；没有则为空" },
+          "activeGeneration": { "type": "integer", "format": "int64", "nullable": true },
+          "activeArtifactId": { "type": "string", "format": "uuid", "nullable": true },
+          "activeSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$", "nullable": true },
+          "activeAction": { "type": "string", "enum": ["deploy", "rollback"], "nullable": true },
+          "inflightReleaseId": { "type": "string", "format": "uuid", "nullable": true, "description": "queued、applying 或 uncertain 的候选；没有则为空" },
+          "inflightStatus": { "type": "string", "enum": ["queued", "applying", "uncertain"], "nullable": true }
+        }
+      },
+      "NodeVersions": {
+        "type": "object",
+        "required": ["nodes", "truncated"],
+        "properties": {
+          "nodes": {
+            "type": "array",
+            "maxItems": 32,
+            "items": { "$ref": "#/components/schemas/NodeVersion" }
+          },
+          "truncated": { "type": "boolean" }
         }
       }
     }
