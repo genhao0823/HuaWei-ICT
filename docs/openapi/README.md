@@ -34,7 +34,7 @@
 
 | 文件 | 覆盖模块 | 端点数 |
 |---|---|---|
-| `openapi-system.json` | 系统健康 / 就绪探针 / RabbitMQ consumers 与 queues / 恢复账本 / 数据库凭据热重载（公开 + ROLE_ADMIN） | 8 路径 / 7 端点操作 |
+| `openapi-system.json` | 系统健康 / 就绪探针 / RabbitMQ consumers 与 queues / 恢复账本 / 中控实例心跳 / 数据库凭据热重载（公开 + ROLE_ADMIN） | 8 路径 / 8 端点操作 |
 | `openapi-auth.json` | 首管理员初始化状态查询 / 注册（待初始化时须一次性初始化令牌）/ 登录 / 当前用户 / 登出 | 5 路径 / 5 端点操作 |
 | [openapi-coding.json](openapi-coding.json) | 项目编码任务、逐次审批、按游标查询与节点出站收发 | 7 路径 / 8 端点操作 |
 | [openapi-gateway.json](openapi-gateway.json) | 项目编码模型网关策略、API Key 轮换审计、任务用量与 OpenAI 兼容代理出口 | 5 路径 / 6 端点操作 |

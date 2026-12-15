@@ -422,6 +422,38 @@
           "403": { "$ref": "#/components/responses/Forbidden" }
         }
       }
+    },
+    "/api/admin/cluster/instances": {
+      "get": {
+        "tags": ["system"],
+        "summary": "列出已登记的中控实例、心跳与归属/租约计数",
+        "description": "平台管理员查看最近 100 个已登记中控实例（含当前实例）。每行只返回实例 UUID、启动/心跳/停止 UTC 时间、是否在 45 秒新鲜窗口内且未停止，以及该实例 ID 当前匹配的 node_connection_owners 行数与未过期的 node_dispatch_leases 行数；不返回节点 Token、会话 ID 或主机名。心跳来自各实例周期更新，实例异常退出时 stoppedAt 为空且 live=false。",
+        "operationId": "listClusterInstances",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "中控实例列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/ClusterInstance" }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      }
     }
   },
   "components": {
@@ -693,6 +725,19 @@
           "error": {
             "type": "boolean"
           }
+        }
+      },
+      "ClusterInstance": {
+        "type": "object",
+        "required": ["instanceId", "startedAt", "heartbeatAt", "stoppedAt", "live", "ownedNodes", "activeLeases"],
+        "properties": {
+          "instanceId": { "type": "string", "format": "uuid", "description": "中控实例 UUID；与连接归属和派发租约持有者一致" },
+          "startedAt": { "type": "string", "description": "UTC 启动登记时间，带 Z" },
+          "heartbeatAt": { "type": "string", "description": "UTC 最近心跳时间，带 Z" },
+          "stoppedAt": { "type": "string", "nullable": true, "description": "UTC 正常停止时间，带 Z；异常退出为空" },
+          "live": { "type": "boolean", "description": "未停止且心跳在 45 秒新鲜窗口内" },
+          "ownedNodes": { "type": "integer", "format": "int64", "description": "该实例当前匹配的连接归属行数" },
+          "activeLeases": { "type": "integer", "format": "int64", "description": "该实例持有且未到期的派发租约行数" }
         }
       },
       "RecoveryLedgerResponse": {
