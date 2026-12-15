@@ -4,7 +4,7 @@
 
 ## 先说结论
 
-平台为"这次开发、测试、发布用的是哪一份代码"建立了可查证身份：仓库按 GitHub 稳定 remote_id 识别并引入单调递增的绑定代次；开发者把允许分支钉住为不可变提交快照（ref、40 位提交 SHA、树 SHA、代次、策略版本、发起人、解析时间）。分支前移、改名、解绑重绑都不改写历史快照。
+平台为"这次开发、测试、发布用的是哪一份代码"建立了可查证身份：仓库按 GitHub 稳定 remote_id 识别并引入单调递增的绑定代次；开发者把允许分支钉住为不可变提交快照（ref、40 位提交 SHA、树 SHA、代次、策略版本、发起人、解析时间）。分支前移、改名、解绑重绑都不改写历史快照。读取快照漂移时，中控把账本上的提交和该分支此刻的提交放在一起返回。
 
 ## 问题
 
@@ -20,11 +20,15 @@ V44 的 `project_github_repositories` 只有活动行，解绑直接删行：没
 
 跨项目访问快照/refs/绑定一律 404，不区分"不存在"与"属于别的项目"，避免泄露其他项目的仓库与 ref 存在性。
 
+`GET /api/projects/{projectId}/snapshots/{snapshotId}/drift` 在仓库仍绑定本项目时解析该快照的 ref，返回 `recordedCommitSha` 与 `currentCommitSha`。两者不同则 `moved` 为 true。快照行不更新。解绑后不再申请远端令牌，`reason` 为 `binding_inactive`，`moved` 为空。分支已删除沿用 `SOURCE_REF_NOT_FOUND`。远端暂时不可用沿用既有上游错误，不把失败写成“没有前移”。
+
 ## 考虑过的备选方案
 
 在 V44 上加 generation 字段：无法表达"同一仓库先后授权给多个项目"的历史，撤销后的行与新绑定行在单行结构里互相覆盖。V44 保持 remote_id 全局唯一绑定一个项目的约束不变（设计文档 A1 明确首版保留），代次历史另立新表，旧表继续作为活动行的兼容视图。
 
 错误响应不携带数据、让客户端再调一次 refs：多一次往返且存在"再读又前移"的循环；直接在 40907 的 data 里返回 currentCommitSha 更省且语义完整。
+
+分支前移时改写已有快照，或在没有新快照时不告诉调用方：快照要保持可审计，而分支可以在任何人再次钉住之前就已经前移。所以单独做一次只读对照，不生成新快照，也不拦住仍引用旧快照的作业。
 
 ## 后果
 
@@ -38,6 +42,6 @@ V44 的 `project_github_repositories` 只有活动行，解绑直接删行：没
 
 ## 验证
 
-`SourceIdentityTests`（回环 GitHub HTTP 夹具 + H2，V44+V51）：A1-01 分支前移冲突且 data 携带实际 SHA、原样重放返回原快照、同键异参冲突；A1-02 跨项目 404 不泄露、解绑后旧快照 bindingActive=false 且禁止新建、重绑产生第 2 代次且历史不串联；策略乐观版本与幂等重放不产生新版本行；refs 读时观察与单次批量解析。既有 `GitHubIntegrationTests` 补加载 V51 后全绿。
+`SourceIdentityTests`（回环 GitHub HTTP 夹具 + H2，V44+V51）：A1-01 分支前移冲突且 data 携带实际 SHA、原样重放返回原快照、同键异参冲突；A1-02 跨项目 404 不泄露、解绑后旧快照 bindingActive=false 且禁止新建、重绑产生第 2 代次且历史不串联；策略乐观版本与幂等重放不产生新版本行；refs 读时观察与单次批量解析。2026-12-14 在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=SourceIdentityTests test`，18 项通过。其中 `pinnedSnapshotReportsLiveBranchWithoutRewritingHistory` 覆盖同一快照在分支前移后同时给出新旧提交、解绑后不再询问远端、重绑后继续对照、分支删除返回 40405。同日 `node scripts/check-openapi.mjs` 20 份通过，决策笔记 30 篇通过，文档链接 187 篇通过。见[漂移计划](../../../../docs/plans/20261214-快照与分支前移对照.md)。真实 GitHub 安装没有跑。既有 `GitHubIntegrationTests` 补加载 V51 后全绿是 2026-11-16 的记录，本轮没有重跑该类。
 
 真实 MySQL 方言验证：`RepositorySourceIdentityMySqlValidationIT` 覆盖 V51 四表建表、可空 active 唯一键（多撤销代次共存且至多一行活动）、(remote_id, generation) 与幂等键唯一性、策略版本复合主键。该 IT 需 `RUN_MYSQL_VALIDATION_TESTS=true`、`DB_HOST=127.0.0.1` 与含 "validation" 的隔离库名，经 `./mvnw -Pmysql-validation verify` 执行。**2026-11-16 已在真实 MySQL 8.4.13 上运行通过（5/5）**：联调机一次性容器承载隔离库 `cloide_validation_a1`，SSH 隧道回本机执行，空库经 Flyway 全量迁移 V1–V51；结束后容器、镜像、隧道与临时口令均已清理。首跑暴露并修正了 IT 夹具的 INSERT 参数错位（active 占位符错吃 linked_by 值，H2 单测不经过该路径故未拦截），生产代码无此问题。

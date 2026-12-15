@@ -827,6 +827,54 @@
         }
       }
     },
+    "/api/projects/{projectId}/snapshots/{snapshotId}/drift": {
+      "parameters": [
+        {
+          "name": "projectId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        {
+          "name": "snapshotId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "readSourceSnapshotDrift",
+        "summary": "对照已钉提交与该分支此刻的提交，不改写快照",
+        "responses": {
+          "200": {
+            "description": "成功。仓库已解绑时 currentCommitSha 与 moved 为空，reason 为 binding_inactive",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/BaselineDrift" }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "认证失败" },
+          "403": { "description": "范围或角色不允许操作" },
+          "404": { "description": "快照不可见，或远端分支已不存在（40405）" },
+          "503": { "description": "GitHub App 未配置或远端服务暂时不可用" }
+        }
+      }
+    },
     "/api/integrations/github/webhook": {
       "post": {
         "operationId": "receiveSignedGitHubDelivery",
@@ -1548,6 +1596,24 @@
         "required": [
           "items"
         ]
+      },
+      "BaselineDrift": {
+        "type": "object",
+        "description": "已钉快照与该 ref 此刻的提交。moved 为空表示没有询问远端。",
+        "required": ["snapshotId", "ref", "recordedCommitSha", "recordedTreeSha"],
+        "properties": {
+          "snapshotId": { "type": "string", "format": "uuid" },
+          "ref": { "type": "string" },
+          "recordedCommitSha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+          "recordedTreeSha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+          "currentCommitSha": {
+            "type": "string",
+            "nullable": true,
+            "pattern": "^[0-9a-f]{40}$"
+          },
+          "moved": { "type": "boolean", "nullable": true },
+          "reason": { "type": "string", "nullable": true }
+        }
       },
       "SourceSnapshot": {
         "type": "object",
