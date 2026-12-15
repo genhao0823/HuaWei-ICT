@@ -1,6 +1,7 @@
 package cloide.server.module.operations;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -142,13 +143,74 @@ class OperationsTests {
                 .andExpect(jsonPath("$.data.recoveries.length()").value(1))
                 .andExpect(jsonPath("$.data.recoveries[0].operationId").value("44444444-4444-4444-4444-444444444444"))
                 .andExpect(jsonPath("$.data.recoveries[0].outcome").value("restored_verified"))
-                .andExpect(jsonPath("$.data.recoveries[0].status").value("succeeded"));
+                .andExpect(jsonPath("$.data.recoveries[0].status").value("succeeded"))
+                .andExpect(jsonPath("$.data.middleware.length()").value(0));
         mvc.perform(get(OPS+"/alerts/52")).andExpect(status().isNotFound());
         jdbc.update("UPDATE project_nodes SET project_id=20 WHERE server_id=11");
         login(4);
         mvc.perform(get("/api/projects/20/operations/alerts/51")).andExpect(status().isNotFound());
         mvc.perform(get("/api/projects/20/operations/alerts")).andExpect(jsonPath("$.data.length()").value(0));
         mvc.perform(get(OPS+"/alerts")).andExpect(status().isNotFound());
+    }
+
+    @Test void topologyListsRegisteredMiddlewareAndDiskAlertsNameThatNode() throws Exception {
+        jdbc.update("""
+                INSERT INTO project_middleware_instances
+                  (project_id,server_id,name,kind,instance_path,created_by,created_at)
+                VALUES (10,11,'orders-pg','postgres','/srv/cloide/orders-pg',2,CURRENT_TIMESTAMP(6)),
+                       (10,11,'orders-cache','redis-cache','/srv/cloide/orders-cache',2,CURRENT_TIMESTAMP(6)),
+                       (10,11,'orders-mq','rabbitmq','/srv/cloide/orders-mq',2,CURRENT_TIMESTAMP(6)),
+                       (10,12,'orders-store','redis-persistent','/srv/cloide/orders-store',2,CURRENT_TIMESTAMP(6)),
+                       (20,11,'other-pg','postgres','/srv/other/pg',4,CURRENT_TIMESTAMP(6))
+                """);
+        Long postgres = jdbc.queryForObject(
+                "SELECT id FROM project_middleware_instances WHERE project_id=10 AND name='orders-pg'", Long.class);
+        Long rabbit = jdbc.queryForObject(
+                "SELECT id FROM project_middleware_instances WHERE project_id=10 AND name='orders-mq'", Long.class);
+        backup(postgres, "{\"sha256\":\"aa\",\"bytes\":1,\"productImage\":\"postgres:9.6\"}");
+        backup(postgres, "{\"sha256\":\"bb\",\"bytes\":11,\"productImage\":\"postgres:18.6-alpine3.23\"}");
+        backup(rabbit, "not-json");
+        jdbc.update("""
+                INSERT INTO alert_records VALUES(53,11,'disk','warning','unread',91,85,'2026-11-12 10:05:00',NULL)
+                """);
+        var disk = new AlertRecordVo();
+        disk.setId(53L);
+        publisher.publishEvent(new AlertTriggeredEvent(11L, disk));
+        mvc.perform(get(OPS + "/topology")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[1].desiredRelease").value(later))
+                .andExpect(jsonPath("$.data[1].role").value("release"))
+                .andExpect(jsonPath("$.data.length()").value(6))
+                .andExpect(jsonPath("$.data[2].service").value("redis-persistent"))
+                .andExpect(jsonPath("$.data[2].environment").value("dev"))
+                .andExpect(jsonPath("$.data[2].desiredStatus").value("registered"))
+                .andExpect(jsonPath("$.data[3].service").value("postgres"))
+                .andExpect(jsonPath("$.data[3].instancePath").value("/srv/cloide/orders-pg"))
+                .andExpect(jsonPath("$.data[3].productImage").value("postgres:18.6-alpine3.23"))
+                .andExpect(jsonPath("$.data[3].role").value("middleware"))
+                .andExpect(jsonPath("$.data[4].service").value("rabbitmq"))
+                .andExpect(jsonPath("$.data[4].productImage").value(nullValue()))
+                .andExpect(jsonPath("$.data[5].service").value("redis-cache"));
+        mvc.perform(get(OPS + "/alerts/51")).andExpect(jsonPath("$.data.middleware.length()").value(0));
+        mvc.perform(get(OPS + "/alerts/53")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.middleware.length()").value(3))
+                .andExpect(jsonPath("$.data.middleware[0].kind").value("postgres"))
+                .andExpect(jsonPath("$.data.middleware[0].name").value("orders-pg"))
+                .andExpect(jsonPath("$.data.middleware[0].productImage").value("postgres:18.6-alpine3.23"))
+                .andExpect(jsonPath("$.data.middleware[1].kind").value("rabbitmq"))
+                .andExpect(jsonPath("$.data.middleware[1].productImage").value(nullValue()))
+                .andExpect(jsonPath("$.data.middleware[2].kind").value("redis-cache"));
+        login(4);
+        mvc.perform(get(OPS + "/topology")).andExpect(status().isNotFound());
+    }
+
+    private void backup(long instanceId, String evidence) {
+        jdbc.update("""
+                INSERT INTO project_middleware_operations
+                  (operation_id,request_id,project_id,actor_id,server_id,instance_id,action,kind,mode,archive_path,
+                   status,evidence_json,deadline,created_at,updated_at,finished_at)
+                VALUES (?,?,10,2,11,?,'backup','postgres','logical','/mnt/backup/orders','succeeded',?,
+                        CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6))
+                """, UUID.randomUUID().toString(), UUID.randomUUID().toString(), instanceId, evidence);
     }
 
     @Test void idempotentRepairUsesVerifiedReleaseCommitAndRequiresDevelopmentNode() throws Exception {
