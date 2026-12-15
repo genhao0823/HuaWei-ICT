@@ -312,7 +312,7 @@
           "recovery"
         ],
         "summary": "Read the database ledger before leaving recovery mode",
-        "description": "Platform administrators read unfinished runs, releases, source syncs, middleware operations, merge runs, coding tasks, and revoked agent token server ids from this database. The response does not include logs, prompts, evidence bodies, or token secrets. Redis sessions and changes that happened on the source after the backup are absent. Reading this ledger does not resume dispatch.",
+        "description": "Platform administrators read unfinished runs, releases, source syncs, middleware operations, merge runs, coding tasks, revoked agent token server ids, the latest healthy release recorded for each target, and workspaces that would resume or still hold an unexpired credential. The response does not include logs, prompts, evidence bodies, token secrets, credential hashes, or hostnames. Redis sessions, live node connections, and changes that happened on the source after the backup are absent. Reading this ledger does not resume dispatch.",
         "operationId": "getRecoveryLedger",
         "security": [
           {
@@ -644,7 +644,9 @@
           "syncs",
           "middlewareOperations",
           "mergeRuns",
-          "codingTasks"
+          "codingTasks",
+          "deployments",
+          "workspaceHolds"
         ],
         "properties": {
           "recoveryMode": {
@@ -661,7 +663,61 @@
           "syncs": { "$ref": "#/components/schemas/RecoveryBucket" },
           "middlewareOperations": { "$ref": "#/components/schemas/RecoveryBucket" },
           "mergeRuns": { "$ref": "#/components/schemas/RecoveryBucket" },
-          "codingTasks": { "$ref": "#/components/schemas/RecoveryBucket" }
+          "codingTasks": { "$ref": "#/components/schemas/RecoveryBucket" },
+          "deployments": { "$ref": "#/components/schemas/RecordedDeployments" },
+          "workspaceHolds": { "$ref": "#/components/schemas/WorkspaceHolds" }
+        }
+      },
+      "RecordedDeployments": {
+        "type": "object",
+        "required": ["total", "truncated", "items"],
+        "properties": {
+          "total": { "type": "integer", "format": "int64" },
+          "truncated": { "type": "boolean" },
+          "items": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/RecordedDeployment" }
+          }
+        }
+      },
+      "RecordedDeployment": {
+        "type": "object",
+        "required": ["releaseId", "projectId", "serverId", "environment", "service", "generation", "sha256"],
+        "properties": {
+          "releaseId": { "type": "string" },
+          "projectId": { "type": "integer", "format": "int64" },
+          "serverId": { "type": "integer", "format": "int64" },
+          "environment": { "type": "string" },
+          "service": { "type": "string" },
+          "generation": { "type": "integer", "format": "int64" },
+          "sha256": { "type": "string", "description": "Digest of the artifact this database records as the current healthy release." }
+        }
+      },
+      "WorkspaceHolds": {
+        "type": "object",
+        "required": ["total", "truncated", "items"],
+        "properties": {
+          "total": { "type": "integer", "format": "int64" },
+          "truncated": { "type": "boolean" },
+          "items": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/WorkspaceHold" }
+          }
+        }
+      },
+      "WorkspaceHold": {
+        "type": "object",
+        "required": ["id", "projectId", "serverId", "desiredState", "openCredentials"],
+        "properties": {
+          "id": { "type": "string" },
+          "projectId": { "type": "integer", "format": "int64" },
+          "serverId": { "type": "integer", "format": "int64" },
+          "desiredState": { "type": "string" },
+          "openCredentials": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Count of unexpired credentials. Hashes and hostnames are not returned."
+          }
         }
       },
       "RevokedAgentTokens": {

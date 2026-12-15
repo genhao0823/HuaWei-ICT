@@ -7,6 +7,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import cloide.server.common.GlobalExceptionHandler;
 import cloide.server.module.project.service.ProjectAccess;
 import cloide.server.security.AuthenticatedUser;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
 import javax.sql.DataSource;
@@ -49,8 +52,10 @@ class RecoveryLedgerTests {
             var migrations = new ResourceDatabasePopulator();
             for (String file : List.of(
                     "V39__create_project_runs.sql",
+                    "V41__browser_workspaces.sql",
                     "V42__project_artifacts_and_releases.sql",
                     "V43__project_coding_tasks.sql",
+                    "V46__workspace_runtime.sql",
                     "V53__source_syncs.sql",
                     "V57__middleware_operations.sql",
                     "V58__merge_build_runs.sql")) {
@@ -63,7 +68,8 @@ class RecoveryLedgerTests {
         @Bean JdbcTemplate jdbc(DataSource db) { return new JdbcTemplate(db); }
         @Bean DataSourceTransactionManager tx(DataSource db) { return new DataSourceTransactionManager(db); }
         @Bean RecoveryLedgerService ledger(JdbcTemplate jdbc, ProjectAccess access) {
-            return new RecoveryLedgerService(jdbc, access, true);
+            return new RecoveryLedgerService(jdbc, access, true,
+                    Clock.fixed(Instant.ofEpochSecond(1_700_000_000), ZoneOffset.UTC));
         }
     }
 
@@ -71,6 +77,9 @@ class RecoveryLedgerTests {
     @Autowired RecoveryLedgerController controller;
     MockMvc mvc;
     static final String SHA = "a".repeat(40);
+    static final String CURRENT_DIGEST = "c".repeat(64);
+    static final String OLD_DIGEST = "d".repeat(64);
+    static final long NOW = 1_700_000_000L;
 
     @BeforeEach void setup() {
         mvc = MockMvcBuilders.standaloneSetup(controller).setControllerAdvice(new GlobalExceptionHandler(60L)).build();
@@ -87,12 +96,30 @@ class RecoveryLedgerTests {
                     """, id, "req-" + id, SHA, String.format("2026-12-14 08:00:%02d", i));
         }
         jdbc.update("""
+                INSERT INTO project_artifacts(id,project_id,run_id,repository,commit_sha,kind,sha256,byte_count,uploaded_by,created_at)
+                VALUES ('art-old',10,'job-done','orders',?,'java-jar',?,12,2,'2026-12-14 07:30:00'),
+                       ('art-current',10,'job-done','orders',?,'java-jar',?,12,2,'2026-12-14 08:02:00')
+                """, SHA, OLD_DIGEST, SHA, CURRENT_DIGEST);
+        jdbc.update("""
                 INSERT INTO project_releases(id,request_id,project_id,environment,service,server_id,generation,action,
                     artifact_id,status,requested_by,created_at)
-                VALUES ('rel-open',?,10,'test','api',10,1,'deploy',?,'applying',2,'2026-12-14 08:01:00'),
-                       ('rel-done',?,10,'test','api',10,2,'deploy',?,'healthy',2,'2026-12-14 08:02:00')
-                """, UUID.randomUUID().toString(), UUID.randomUUID().toString(),
-                UUID.randomUUID().toString(), UUID.randomUUID().toString());
+                VALUES ('rel-old',?,10,'test','api',10,0,'deploy','art-old','healthy',2,'2026-12-14 07:30:00'),
+                       ('rel-open',?,10,'test','api',10,1,'deploy','art-current','applying',2,'2026-12-14 08:01:00'),
+                       ('rel-done',?,10,'test','api',10,2,'deploy','art-current','healthy',2,'2026-12-14 08:02:00')
+                """, UUID.randomUUID().toString(), UUID.randomUUID().toString(), UUID.randomUUID().toString());
+        jdbc.update("""
+                INSERT INTO workspaces(id,project_id,server_id,owner_id,name,hostname,active,created_at,desired_state)
+                VALUES ('ws-run',10,10,2,'run','workspace-run.example.test',TRUE,'2026-12-14 08:00:00','running'),
+                       ('ws-hold',10,10,2,'hold','workspace-hold.example.test',TRUE,'2026-12-14 08:01:00','sleeping'),
+                       ('ws-stale',10,10,2,'stale','workspace-stale.example.test',TRUE,'2026-12-14 08:02:00','sleeping'),
+                       ('ws-off',10,10,2,'off','workspace-off.example.test',FALSE,'2026-12-14 08:03:00','running')
+                """);
+        jdbc.update("""
+                INSERT INTO workspace_credentials(token_hash,workspace_id,kind,expires_at)
+                VALUES (?, 'ws-run', 'session', ?), (?, 'ws-hold', 'session', ?), (?, 'ws-stale', 'session', ?),
+                       (?, 'ws-off', 'session', ?)
+                """, "b".repeat(64), NOW + 3600, "e".repeat(64), NOW + 3600, "f".repeat(64), NOW - 3600,
+                "1".repeat(64), NOW + 3600);
         jdbc.update("""
                 INSERT INTO source_syncs(sync_id,project_id,repository_id,snapshot_id,server_id,created_by,binding_generation,
                     commit_sha,tree_sha,status,deadline,created_at,updated_at)
@@ -152,7 +179,17 @@ class RecoveryLedgerTests {
                 .andExpect(jsonPath("$.data.mergeRuns.items[0].detail").value("ambiguous_merge_sha"))
                 .andExpect(jsonPath("$.data.mergeRuns.items[1].status").value("syncing"))
                 .andExpect(jsonPath("$.data.codingTasks.total").value(1))
-                .andExpect(jsonPath("$.data.codingTasks.items[0].id").value("task-open"));
+                .andExpect(jsonPath("$.data.codingTasks.items[0].id").value("task-open"))
+                .andExpect(jsonPath("$.data.deployments.total").value(1))
+                .andExpect(jsonPath("$.data.deployments.items[0].releaseId").value("rel-done"))
+                .andExpect(jsonPath("$.data.deployments.items[0].sha256").value(CURRENT_DIGEST))
+                .andExpect(jsonPath("$.data.deployments.items[0].generation").value(2))
+                .andExpect(jsonPath("$.data.workspaceHolds.total").value(2))
+                .andExpect(jsonPath("$.data.workspaceHolds.items[0].id").value("ws-run"))
+                .andExpect(jsonPath("$.data.workspaceHolds.items[0].desiredState").value("running"))
+                .andExpect(jsonPath("$.data.workspaceHolds.items[0].openCredentials").value(1))
+                .andExpect(jsonPath("$.data.workspaceHolds.items[1].id").value("ws-hold"))
+                .andExpect(jsonPath("$.data.workspaceHolds.items[1].desiredState").value("sleeping"));
     }
 
     @Test void memberAndAnonymousCannotReadTheLedger() throws Exception {
