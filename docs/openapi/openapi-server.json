@@ -1161,7 +1161,7 @@
     "/api/admin/rolling-upgrades/{rolloutId}/advance": {
       "post": {
         "operationId": "advanceRollingUpgrade",
-        "summary": "当前节点无在途工作后标为已升级并解除排空，开始排空下一台",
+        "summary": "当前节点无在途工作且上报版本匹配时标为已升级并解除排空，开始排空下一台",
         "security": [{"bearerAuth": []}],
         "parameters": [{"name": "rolloutId", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
         "responses": {
@@ -1169,7 +1169,7 @@
           "401": {"$ref": "#/components/responses/Unauthorized"},
           "403": {"$ref": "#/components/responses/Forbidden"},
           "404": {"$ref": "#/components/responses/NotFound"},
-          "409": {"description": "当前节点仍有在途工作、批次已结束或下一节点已被外部排空"}
+          "409": {"description": "当前节点仍有在途工作、Agent 上报版本与 targetVersion 不符、批次已结束或下一节点已被外部排空"}
         }
       }
     },
@@ -2488,7 +2488,8 @@
           "status": {"type": "string", "enum": ["pending", "draining", "upgraded", "cancelled"]},
           "startedAt": {"type": "string", "format": "date-time", "nullable": true},
           "finishedAt": {"type": "string", "format": "date-time", "nullable": true},
-          "inflight": {"$ref": "#/components/schemas/RollingUpgradeInflight", "nullable": true}
+          "inflight": {"$ref": "#/components/schemas/RollingUpgradeInflight", "nullable": true},
+          "agentVersion": {"type": "string", "nullable": true, "description": "最近一次心跳上报的 Agent 构建版本"}
         }
       },
       "RollingUpgradeRollout": {

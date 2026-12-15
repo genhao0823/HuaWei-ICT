@@ -94,6 +94,7 @@
 | V96 | project_model_gateway_key_rotations | 项目模型网关 API Key 轮换审计。只记录前后版本、新密钥摘要和末四位掩码，不保存明文或密文 |
 | V97 | project_connection_checks.listen_host | 连接检查监听地址放宽到最长 253 字符，允许备份回执上报 DNS 主机名；节点拨测时解析并要求全部结果在回环或内网 |
 | V98 | github_app_credential_checks | GitHub App 凭据核验记录。只保存私钥推导的公钥 SPKI SHA-256 指纹与可用 webhook 秘密来源标记；不保存私钥、密钥或摘要 |
+| V99 | servers.agent_version | 最近一次合法心跳上报的 Agent 构建版本；历史行为空，滚动升级指定目标版本时用于核对节点实际版本 |
 
 ## 3. 关键约束与幂等
 

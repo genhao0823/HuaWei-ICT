@@ -211,7 +211,8 @@ class AgentWebSocketHandlerTests {
 
         handler.handleTextMessage(socket, new TextMessage("""
                 {"type":"heartbeat","message_id":"hb-stats","payload":{"pending_count":3,"pending_bytes":456,
-                 "oldest_collected_at":"2026-08-03T00:00:00Z","drop_count":2,"dead_letter_count":1,"dead_letter_bytes":789}}"""));
+                 "oldest_collected_at":"2026-08-03T00:00:00Z","drop_count":2,"dead_letter_count":1,
+                 "dead_letter_bytes":789,"agent_version":"v2.0.0"}}"""));
 
         org.mockito.ArgumentCaptor<AgentHeartbeatPayload> captor =
                 org.mockito.ArgumentCaptor.forClass(AgentHeartbeatPayload.class);
@@ -223,6 +224,7 @@ class AgentWebSocketHandlerTests {
         assertEquals(2L, stats.dropCount());
         assertEquals(1L, stats.deadLetterCount());
         assertEquals(789L, stats.deadLetterBytes());
+        assertEquals("v2.0.0", stats.agentVersion());
     }
 
     /** 验证 metrics.report 缺少 UUID message_id 时被拒绝，且不会进入 Metrics 写入服务。 */

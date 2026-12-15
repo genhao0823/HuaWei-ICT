@@ -32,8 +32,8 @@ curl --fail --silent --show-error --location https://SERVER_IP_OR_DOMAIN/agent/i
 由发布机在 Agent 工程目录执行：
 
 ```bash
-make build-linux
 VERSION=1.0.0
+make build-linux VERSION="${VERSION}"
 BASE=/srv/cloide-agent/agent/releases/${VERSION}
 install -d "${BASE}"
 install -m 0755 bin/cloide-agent-linux-amd64 "${BASE}/cloide-agent-linux-amd64"
@@ -42,6 +42,8 @@ install -m 0644 ../deploy/agent/cloide-agent.service "${BASE}/cloide-agent.servi
 install -m 0644 ../deploy/agent/logrotate.conf "${BASE}/cloide-agent.logrotate"
 install -m 0755 ../deploy/agent/install-agent.sh /srv/cloide-agent/agent/install-agent.sh
 ```
+
+构建通过 `-ldflags "-X main.version=${VERSION}"` 把版本注入 Agent；Agent 心跳上报该版本，启动日志也会打印。创建滚动升级批次时填写的 `targetVersion` 应与发布版本字符串一致，`advance` 会核对节点最近上报版本。
 
 Nginx 静态目录应提供：
 

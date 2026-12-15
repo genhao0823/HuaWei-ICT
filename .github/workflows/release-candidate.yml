@@ -54,7 +54,7 @@ jobs:
           epoch=$(git log -1 --format=%ct)
           mkdir -p .artifacts/kit/bin
           for arch in amd64 arm64; do
-            (cd agent && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -buildvcs=false -o "../.artifacts/kit/bin/agent-$arch" ./cmd/cloide-agent)
+            (cd agent && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -buildvcs=false -ldflags "-X main.version=$version" -o "../.artifacts/kit/bin/agent-$arch" ./cmd/cloide-agent)
             (cd deploy/workspace/session-guard && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -buildvcs=false -o "../../../.artifacts/kit/bin/guard-$arch" .)
             python3 scripts/release/build-kit.py --arch "$arch" --version "$version" --epoch "$epoch" --agent ".artifacts/kit/bin/agent-$arch" --guard ".artifacts/kit/bin/guard-$arch" --output .artifacts/kit
           done

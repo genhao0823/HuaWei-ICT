@@ -119,6 +119,10 @@ public class ServerEntity {
     @TableField("last_heartbeat_at")
     private LocalDateTime lastHeartbeatAt;
 
+    /** 最近一次心跳上报的 Agent 构建版本。 */
+    @TableField("agent_version")
+    private String agentVersion;
+
     /** Agent 投递积压条数，来自心跳携带的遥测。 */
     @TableField("delivery_pending_count")
     private Long deliveryPendingCount;

@@ -354,6 +354,15 @@
           AND agent_token_revoked_at IS NULL
     </update>
 
+    <!-- 心跳携带的 Agent 构建版本；未变化时不改行。 -->
+    <update id="updateAgentVersion">
+        UPDATE servers
+        SET agent_version = #{agentVersion}
+        WHERE id = #{serverId}
+          AND deleted = 0
+          AND (agent_version IS NULL OR agent_version &lt;&gt; #{agentVersion})
+    </update>
+
     <!-- 心跳携带的投递遥测统计；null 字段保持原值，不参与在线状态转换。 -->
     <update id="updateDeliveryStats">
         UPDATE servers

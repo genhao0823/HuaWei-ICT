@@ -31,11 +31,12 @@ public class RollingUpgradeService {
         }
     }
     public record Node(long serverId, int position, String status, LocalDateTime startedAt,
-            LocalDateTime finishedAt, Inflight inflight) { }
+            LocalDateTime finishedAt, Inflight inflight, String agentVersion) { }
     public record Rollout(String id, long requestedBy, String targetVersion, String status,
             LocalDateTime createdAt, LocalDateTime finishedAt, List<Node> nodes) { }
     public record NodeState(long serverId, String reason) { }
     public record NodeBusy(long serverId, Inflight inflight, String reason) { }
+    public record NodeVersion(long serverId, String expectedVersion, String actualVersion, String reason) { }
 
     private final JdbcTemplate jdbc;
     private final ProjectAccess access;
@@ -132,6 +133,11 @@ public class RollingUpgradeService {
             throw new BusinessException(ErrorCode.RESOURCE_CONFLICT,
                     new NodeBusy(current.serverId(), inflight, "node_busy"));
         }
+        if (rollout.targetVersion() != null && !rollout.targetVersion().equals(current.agentVersion())) {
+            throw new BusinessException(ErrorCode.RESOURCE_CONFLICT,
+                    new NodeVersion(current.serverId(), rollout.targetVersion(), current.agentVersion(),
+                            "node_version_mismatch"));
+        }
         LocalDateTime now = now();
         markNode(rollout.id(), current.serverId(), "upgraded", current.startedAt(), now);
         drains.stop(current.serverId());
@@ -222,11 +228,13 @@ public class RollingUpgradeService {
 
     private List<NodeRow> nodes(String rolloutId) {
         return jdbc.query("""
-                SELECT server_id,position,status,started_at,finished_at
-                FROM server_upgrade_rollout_nodes WHERE rollout_id=? ORDER BY position
+                SELECT n.server_id,n.position,n.status,n.started_at,n.finished_at,s.agent_version
+                FROM server_upgrade_rollout_nodes n
+                LEFT JOIN servers s ON s.id=n.server_id AND s.deleted=0
+                WHERE n.rollout_id=? ORDER BY n.position
                 """, (rs, row) -> new NodeRow(rs.getLong("server_id"), rs.getInt("position"),
                 rs.getString("status"), rs.getObject("started_at", LocalDateTime.class),
-                rs.getObject("finished_at", LocalDateTime.class)), rolloutId);
+                rs.getObject("finished_at", LocalDateTime.class), rs.getString("agent_version")), rolloutId);
     }
 
     private List<Long> nodeIds(String rolloutId) {
@@ -248,7 +256,7 @@ public class RollingUpgradeService {
         for (NodeRow node : nodes(row.id())) {
             Inflight inflight = "draining".equals(node.status()) ? inflight(node.serverId()) : null;
             nodes.add(new Node(node.serverId(), node.position(), node.status(), node.startedAt(),
-                    node.finishedAt(), inflight));
+                    node.finishedAt(), inflight, node.agentVersion()));
         }
         return new Rollout(row.id(), row.requestedBy(), row.targetVersion(), row.status(), row.createdAt(),
                 row.finishedAt(), List.copyOf(nodes));
@@ -289,5 +297,5 @@ public class RollingUpgradeService {
     private record Row(String id, String requestId, long requestedBy, String targetVersion, String status,
             LocalDateTime createdAt, LocalDateTime finishedAt) { }
     private record NodeRow(long serverId, int position, String status, LocalDateTime startedAt,
-            LocalDateTime finishedAt) { }
+            LocalDateTime finishedAt, String agentVersion) { }
 }

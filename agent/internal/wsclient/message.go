@@ -50,12 +50,19 @@ type AuthPayload struct {
 // 投递遥测字段仅在提供时出现；未注入统计提供器时序列化为空对象，保持
 // 与旧协议兼容。
 type HeartbeatPayload struct {
+	AgentVersion      string  `json:"agent_version,omitempty"`
 	PendingCount      *int    `json:"pending_count,omitempty"`
 	PendingBytes      *int    `json:"pending_bytes,omitempty"`
 	OldestCollectedAt *string `json:"oldest_collected_at,omitempty"`
 	DropCount         *uint64 `json:"drop_count,omitempty"`
 	DeadLetterCount   *int    `json:"dead_letter_count,omitempty"`
 	DeadLetterBytes   *int    `json:"dead_letter_bytes,omitempty"`
+}
+
+// WithAgentVersion 在心跳载荷中附带构建时注入的 Agent 版本。
+func (p HeartbeatPayload) WithAgentVersion(version string) HeartbeatPayload {
+	p.AgentVersion = version
+	return p
 }
 
 // NewHeartbeatPayloadWithDeliveryStats 将投递遥测快照转换为心跳载荷。

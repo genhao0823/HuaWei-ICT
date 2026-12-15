@@ -1,10 +1,12 @@
 .PHONY: build build-linux run test test-race vet lint clean
 
+VERSION ?= dev
+
 build:
-	go build -o bin/cloide-agent.exe ./cmd/cloide-agent
+	go build -ldflags "-X main.version=$(VERSION)" -o bin/cloide-agent.exe ./cmd/cloide-agent
 
 build-linux:
-	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o bin/cloide-agent-linux-amd64 ./cmd/cloide-agent
+	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "-X main.version=$(VERSION)" -o bin/cloide-agent-linux-amd64 ./cmd/cloide-agent
 
 run:
 	go run ./cmd/cloide-agent
