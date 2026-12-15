@@ -1,6 +1,9 @@
 package cloide.server.module.system;
 
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -47,7 +50,24 @@ class RecoveryLedgerTests {
             var jdbc = new JdbcTemplate(db);
             jdbc.execute("SET MODE MySQL");
             jdbc.execute("""
-                    CREATE TABLE servers(id BIGINT PRIMARY KEY, deleted INT NOT NULL, agent_token_revoked_at DATETIME NULL)
+                    CREATE TABLE servers(
+                      id BIGINT PRIMARY KEY,
+                      deleted INT NOT NULL,
+                      agent_token_hash VARCHAR(255) NULL,
+                      agent_token_revoked_at DATETIME NULL)
+                    """);
+            jdbc.execute("""
+                    CREATE TABLE project_nodes(
+                      server_id BIGINT PRIMARY KEY,
+                      project_id BIGINT NOT NULL,
+                      environment VARCHAR(20) NOT NULL)
+                    """);
+            jdbc.execute("""
+                    CREATE TABLE flyway_schema_history(
+                      installed_rank INT PRIMARY KEY,
+                      version VARCHAR(50) NULL,
+                      installed_on DATETIME NULL,
+                      success INT NOT NULL)
                     """);
             var migrations = new ResourceDatabasePopulator();
             for (String file : List.of(
@@ -83,7 +103,22 @@ class RecoveryLedgerTests {
 
     @BeforeEach void setup() {
         mvc = MockMvcBuilders.standaloneSetup(controller).setControllerAdvice(new GlobalExceptionHandler(60L)).build();
-        jdbc.update("INSERT INTO servers VALUES (9,0,'2026-12-14 08:00:00'),(10,0,NULL),(11,1,'2026-12-14 08:00:00')");
+        jdbc.update("""
+                INSERT INTO servers(id,deleted,agent_token_hash,agent_token_revoked_at) VALUES
+                  (9,0,NULL,'2026-12-14 08:00:00'),
+                  (10,0,?,NULL),
+                  (11,1,NULL,'2026-12-14 08:00:00'),
+                  (12,0,NULL,NULL)
+                """, "ab".repeat(32));
+        jdbc.update("""
+                INSERT INTO project_nodes(server_id,project_id,environment) VALUES
+                  (9,10,'prod'),(10,10,'test'),(11,10,'dev')
+                """);
+        jdbc.update("""
+                INSERT INTO flyway_schema_history(installed_rank,version,installed_on,success) VALUES
+                  (1,'65','2026-12-14 07:00:00',1),
+                  (2,'66','2026-12-14 08:30:00',0)
+                """);
         jdbc.update("""
                 INSERT INTO project_runs(job_id,request_id,project_id,created_by,server_id,repository,commit_sha,status,created_at)
                 VALUES ('job-done','req-done',10,2,10,'orders',?,'succeeded','2026-12-14 07:00:00')
@@ -189,7 +224,49 @@ class RecoveryLedgerTests {
                 .andExpect(jsonPath("$.data.workspaceHolds.items[0].desiredState").value("running"))
                 .andExpect(jsonPath("$.data.workspaceHolds.items[0].openCredentials").value(1))
                 .andExpect(jsonPath("$.data.workspaceHolds.items[1].id").value("ws-hold"))
-                .andExpect(jsonPath("$.data.workspaceHolds.items[1].desiredState").value("sleeping"));
+                .andExpect(jsonPath("$.data.workspaceHolds.items[1].desiredState").value("sleeping"))
+                .andExpect(jsonPath("$.data.footprint.schemaVersion").value("65"))
+                .andExpect(jsonPath("$.data.footprint.schemaInstalledAt").value("2026-12-14T07:00:00Z"))
+                .andExpect(jsonPath("$.data.footprint.volume.servers").value(3))
+                .andExpect(jsonPath("$.data.footprint.volume.assignments").value(2))
+                .andExpect(jsonPath("$.data.footprint.volume.releases").value(3))
+                .andExpect(jsonPath("$.data.footprint.volume.artifacts").value(2))
+                .andExpect(jsonPath("$.data.footprint.volume.activeWorkspaces").value(3))
+                .andExpect(jsonPath("$.data.footprint.assignments.total").value(2))
+                .andExpect(jsonPath("$.data.footprint.assignments.truncated").value(false))
+                .andExpect(jsonPath("$.data.footprint.assignments.items[0].serverId").value(9))
+                .andExpect(jsonPath("$.data.footprint.assignments.items[0].environment").value("prod"))
+                .andExpect(jsonPath("$.data.footprint.assignments.items[1].serverId").value(10))
+                .andExpect(jsonPath("$.data.footprint.assignments.items[1].projectId").value(10))
+                .andExpect(jsonPath("$.data.footprint.nodeClaims.total").value(3))
+                .andExpect(jsonPath("$.data.footprint.nodeClaims.items[0].serverId").value(9))
+                .andExpect(jsonPath("$.data.footprint.nodeClaims.items[0].claim").value("revoked"))
+                .andExpect(jsonPath("$.data.footprint.nodeClaims.items[1].claim").value("claimed"))
+                .andExpect(jsonPath("$.data.footprint.nodeClaims.items[2].serverId").value(12))
+                .andExpect(jsonPath("$.data.footprint.nodeClaims.items[2].claim").value("unclaimed"))
+                .andExpect(content().string(not(containsString("ab".repeat(32)))));
+    }
+
+    @Test void footprintTruncatesClaimsAndAssignments() throws Exception {
+        login("admin", "approved");
+        for (int i = 0; i < 33; i++) {
+            long id = 100 + i;
+            jdbc.update("INSERT INTO servers(id,deleted,agent_token_hash,agent_token_revoked_at) VALUES (?,?,NULL,NULL)",
+                    id, 0);
+            jdbc.update("INSERT INTO project_nodes(server_id,project_id,environment) VALUES (?,?,?)",
+                    id, 10, "dev");
+        }
+        mvc.perform(get("/api/system/recovery-ledger")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.footprint.nodeClaims.total").value(36))
+                .andExpect(jsonPath("$.data.footprint.nodeClaims.truncated").value(true))
+                .andExpect(jsonPath("$.data.footprint.nodeClaims.items.length()").value(32))
+                .andExpect(jsonPath("$.data.footprint.nodeClaims.items[0].serverId").value(9))
+                .andExpect(jsonPath("$.data.footprint.assignments.total").value(35))
+                .andExpect(jsonPath("$.data.footprint.assignments.truncated").value(true))
+                .andExpect(jsonPath("$.data.footprint.assignments.items.length()").value(32))
+                .andExpect(jsonPath("$.data.footprint.assignments.items[0].serverId").value(9))
+                .andExpect(jsonPath("$.data.footprint.volume.servers").value(36))
+                .andExpect(jsonPath("$.data.footprint.volume.assignments").value(35));
     }
 
     @Test void memberAndAnonymousCannotReadTheLedger() throws Exception {

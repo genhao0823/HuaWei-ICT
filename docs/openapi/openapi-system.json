@@ -312,7 +312,7 @@
           "recovery"
         ],
         "summary": "Read the database ledger before leaving recovery mode",
-        "description": "Platform administrators read unfinished runs, releases, source syncs, middleware operations, merge runs, coding tasks, revoked agent token server ids, the latest healthy release recorded for each target, and workspaces that would resume or still hold an unexpired credential. The response does not include logs, prompts, evidence bodies, token secrets, credential hashes, or hostnames. Redis sessions, live node connections, and changes that happened on the source after the backup are absent. Reading this ledger does not resume dispatch.",
+        "description": "Platform administrators read unfinished runs, releases, source syncs, middleware operations, merge runs, coding tasks, revoked agent token server ids, the latest healthy release recorded for each target, workspaces that would resume or still hold an unexpired credential, and a database footprint: the latest successful schema version, row counts, project-environment assignments, and whether each live server is revoked, claimed, or unclaimed. Row counts are table rows, not backup bytes. schemaInstalledAt is the Flyway installed_on clock, not downtime or the recovery point. The response does not include logs, prompts, evidence bodies, token secrets, credential hashes, or hostnames. Redis sessions, live node connections, and changes that happened on the source after the backup are absent. Reading this ledger does not resume dispatch.",
         "operationId": "getRecoveryLedger",
         "security": [
           {
@@ -646,7 +646,8 @@
           "mergeRuns",
           "codingTasks",
           "deployments",
-          "workspaceHolds"
+          "workspaceHolds",
+          "footprint"
         ],
         "properties": {
           "recoveryMode": {
@@ -665,7 +666,84 @@
           "mergeRuns": { "$ref": "#/components/schemas/RecoveryBucket" },
           "codingTasks": { "$ref": "#/components/schemas/RecoveryBucket" },
           "deployments": { "$ref": "#/components/schemas/RecordedDeployments" },
-          "workspaceHolds": { "$ref": "#/components/schemas/WorkspaceHolds" }
+          "workspaceHolds": { "$ref": "#/components/schemas/WorkspaceHolds" },
+          "footprint": { "$ref": "#/components/schemas/RecoveryFootprint" }
+        }
+      },
+      "RecoveryFootprint": {
+        "type": "object",
+        "required": ["schemaVersion", "schemaInstalledAt", "volume", "assignments", "nodeClaims"],
+        "properties": {
+          "schemaVersion": {
+            "type": "string",
+            "nullable": true,
+            "description": "Latest successful Flyway version recorded in this database. Null when no successful migration is recorded. This is not a backup timestamp."
+          },
+          "schemaInstalledAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "installed_on of that Flyway row, as a UTC wall-clock time. It is not downtime and not the recovery point."
+          },
+          "volume": { "$ref": "#/components/schemas/RecoveryVolume" },
+          "assignments": { "$ref": "#/components/schemas/NodeAssignments" },
+          "nodeClaims": { "$ref": "#/components/schemas/NodeClaims" }
+        }
+      },
+      "RecoveryVolume": {
+        "type": "object",
+        "required": ["servers", "assignments", "releases", "artifacts", "activeWorkspaces"],
+        "properties": {
+          "servers": { "type": "integer", "format": "int64", "description": "Non-deleted server rows." },
+          "assignments": { "type": "integer", "format": "int64", "description": "Project-environment assignments of non-deleted servers." },
+          "releases": { "type": "integer", "format": "int64" },
+          "artifacts": { "type": "integer", "format": "int64" },
+          "activeWorkspaces": { "type": "integer", "format": "int64" }
+        }
+      },
+      "NodeAssignments": {
+        "type": "object",
+        "required": ["total", "truncated", "items"],
+        "properties": {
+          "total": { "type": "integer", "format": "int64" },
+          "truncated": { "type": "boolean" },
+          "items": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/NodeAssignment" }
+          }
+        }
+      },
+      "NodeAssignment": {
+        "type": "object",
+        "required": ["projectId", "serverId", "environment"],
+        "properties": {
+          "projectId": { "type": "integer", "format": "int64" },
+          "serverId": { "type": "integer", "format": "int64" },
+          "environment": { "type": "string", "description": "dev, test, or prod. Hostnames are not returned." }
+        }
+      },
+      "NodeClaims": {
+        "type": "object",
+        "required": ["total", "truncated", "items"],
+        "properties": {
+          "total": { "type": "integer", "format": "int64" },
+          "truncated": { "type": "boolean" },
+          "items": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/NodeClaim" }
+          }
+        }
+      },
+      "NodeClaim": {
+        "type": "object",
+        "required": ["serverId", "claim"],
+        "properties": {
+          "serverId": { "type": "integer", "format": "int64" },
+          "claim": {
+            "type": "string",
+            "enum": ["revoked", "claimed", "unclaimed"],
+            "description": "revoked must be reissued. claimed still has a current token hash in the database; the hash is not returned. unclaimed has never registered a token."
+          }
         }
       },
       "RecordedDeployments": {

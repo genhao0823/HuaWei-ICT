@@ -2,6 +2,9 @@ package cloide.server.module.system;
 
 import cloide.server.module.project.service.ProjectAccess;
 import java.time.Clock;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -9,13 +12,16 @@ import org.springframework.stereotype.Service;
 
 /**
  * 恢复模式放开派发前，给平台管理员看这份库里尚未收敛的作业、已撤销的节点令牌、
- * 记录在库里的当前健康版本，以及仍会恢复的工作区访问。
- * 只读当前数据库。Redis 会话、源库在快照之后的变更、节点此刻是否在线，都不在这里。
+ * 记录在库里的当前健康版本、仍会恢复的工作区访问，以及库内的模式版本、行数、
+ * 节点分配和认领状态。只读当前数据库。停机时间、备份字节数、Redis 会话、
+ * 源库在快照之后的变更、节点此刻是否在线，都不在这里。
  */
 @Service
 public class RecoveryLedgerService {
     /** 每类最多返回的行数。总数仍完整，超出时 truncated 为 true。 */
     static final int PAGE = 32;
+    /** 秒始终写出。OffsetDateTime 默认格式会在整秒时省掉 :00。 */
+    private static final DateTimeFormatter INSTALLED_AT = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXXX");
     private static final String CURRENT_HEALTHY = """
              FROM project_releases r
              JOIN project_artifacts a ON a.id=r.artifact_id AND a.project_id=r.project_id
@@ -55,9 +61,28 @@ public class RecoveryLedgerService {
 
     public record WorkspaceHolds(long total, boolean truncated, List<WorkspaceHold> items) {}
 
+    /** 行数是表里的行，不是备份文件的字节。 */
+    public record Volume(long servers, long assignments, long releases, long artifacts, long activeWorkspaces) {}
+
+    public record Assignment(long projectId, long serverId, String environment) {}
+
+    public record Assignments(long total, boolean truncated, List<Assignment> items) {}
+
+    /** claim 只取 revoked、claimed、unclaimed。不返回令牌摘要。 */
+    public record NodeClaim(long serverId, String claim) {}
+
+    public record NodeClaims(long total, boolean truncated, List<NodeClaim> items) {}
+
+    /**
+     * schemaInstalledAt 是 Flyway 成功记录的 installed_on，按库内 UTC 墙钟写成带 Z 的时间。
+     * 它不是备份时刻，也不是停机时长。
+     */
+    public record Footprint(String schemaVersion, String schemaInstalledAt, Volume volume,
+            Assignments assignments, NodeClaims nodeClaims) {}
+
     public record Ledger(boolean recoveryMode, String coverage, TokenRevocations revokedAgentTokens,
             Bucket runs, Bucket releases, Bucket syncs, Bucket middlewareOperations, Bucket mergeRuns,
-            Bucket codingTasks, Deployments deployments, WorkspaceHolds workspaceHolds) {}
+            Bucket codingTasks, Deployments deployments, WorkspaceHolds workspaceHolds, Footprint footprint) {}
 
     public Ledger read() {
         access.requireAdmin();
@@ -74,7 +99,7 @@ public class RecoveryLedgerService {
                         "status IN ('awaiting_confirmation','syncing','queued','dispatched','paused')"),
                 open("project_coding_tasks", "task_id", "repository",
                         "status IN ('queued','running','awaiting_approval','cancelling','uncertain')"),
-                deployments(), workspaceHolds());
+                deployments(), workspaceHolds(), footprint());
     }
 
     private Deployments deployments() {
@@ -140,4 +165,70 @@ public class RecoveryLedgerService {
         }
         return new TokenRevocations(total, truncated, ids);
     }
+
+    private Footprint footprint() {
+        List<SchemaMark> marks = jdbc.query("""
+                SELECT version, installed_on FROM flyway_schema_history
+                WHERE success=1 ORDER BY installed_rank DESC LIMIT 1
+                """, (rs, row) -> new SchemaMark(rs.getString("version"), installedAt(rs.getObject(
+                "installed_on", LocalDateTime.class))));
+        SchemaMark mark = marks.isEmpty() ? new SchemaMark(null, null) : marks.getFirst();
+        return new Footprint(mark.version(), mark.installedAt(), volume(), assignments(), nodeClaims());
+    }
+
+    private static String installedAt(LocalDateTime installed) {
+        return installed == null ? null : INSTALLED_AT.format(installed.atOffset(ZoneOffset.UTC));
+    }
+
+    private Volume volume() {
+        return jdbc.queryForObject("""
+                SELECT
+                  (SELECT COUNT(*) FROM servers WHERE deleted=0),
+                  (SELECT COUNT(*) FROM project_nodes n
+                     JOIN servers s ON s.id=n.server_id AND s.deleted=0),
+                  (SELECT COUNT(*) FROM project_releases),
+                  (SELECT COUNT(*) FROM project_artifacts),
+                  (SELECT COUNT(*) FROM workspaces WHERE active=TRUE)
+                """, (rs, row) -> new Volume(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4),
+                rs.getLong(5)));
+    }
+
+    private Assignments assignments() {
+        String from = """
+                 FROM project_nodes n
+                 JOIN servers s ON s.id=n.server_id AND s.deleted=0
+                """;
+        long total = jdbc.queryForObject("SELECT COUNT(*)" + from, Long.class);
+        List<Assignment> rows = jdbc.query("""
+                SELECT n.project_id, n.server_id, n.environment
+                """ + from + " ORDER BY n.server_id LIMIT " + (PAGE + 1),
+                (rs, row) -> new Assignment(rs.getLong("project_id"), rs.getLong("server_id"),
+                        rs.getString("environment")));
+        boolean truncated = rows.size() > PAGE;
+        if (truncated) {
+            rows = List.copyOf(rows.subList(0, PAGE));
+        }
+        return new Assignments(total, truncated, rows);
+    }
+
+    private NodeClaims nodeClaims() {
+        String from = " FROM servers WHERE deleted=0";
+        long total = jdbc.queryForObject("SELECT COUNT(*)" + from, Long.class);
+        List<NodeClaim> rows = jdbc.query("""
+                SELECT id,
+                  CASE
+                    WHEN agent_token_revoked_at IS NOT NULL THEN 'revoked'
+                    WHEN agent_token_hash IS NOT NULL THEN 'claimed'
+                    ELSE 'unclaimed'
+                  END AS claim
+                """ + from + " ORDER BY id LIMIT " + (PAGE + 1),
+                (rs, row) -> new NodeClaim(rs.getLong("id"), rs.getString("claim")));
+        boolean truncated = rows.size() > PAGE;
+        if (truncated) {
+            rows = List.copyOf(rows.subList(0, PAGE));
+        }
+        return new NodeClaims(total, truncated, rows);
+    }
+
+    private record SchemaMark(String version, String installedAt) {}
 }
