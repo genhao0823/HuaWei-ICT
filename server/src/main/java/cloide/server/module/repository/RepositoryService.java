@@ -21,6 +21,9 @@ public class RepositoryService {
     public record Repository(long projectId,long remoteId,String ownerName,String repoName,String defaultBranch,
             long installationId,long linkedBy) { }
     public record Pull(long remoteId,String taskId,long prNumber,String headSha,String baseSha,String prState,long requestedBy) { }
+    public record Available(long remoteId,String ownerName,String repoName,String defaultBranch,
+            boolean privateRepository,boolean boundToProject) { }
+    public record AvailableRepositories(List<Available> items,boolean truncated) { }
     /** 当前活动绑定：来源策略与快照服务据此校验项目归属与代次。 */
     public record ActiveBinding(long projectId,long remoteId,String ownerName,String repoName,String defaultBranch,
             long installationId,long generation) { }
@@ -145,6 +148,34 @@ public class RepositoryService {
     private Repository find(long project,long id,boolean lock) {
         return jdbc.query("SELECT * FROM project_github_repositories WHERE project_id=? AND remote_id=?"+(lock?" FOR UPDATE":""),
                 REPO,project,id).stream().findFirst().orElseThrow(()->new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    }
+    public AvailableRepositories available(long project) {
+        access.requireAdmin();
+        access.requireRead(project);
+        String token=app.token(Map.of("metadata","read"),null,null);
+        JsonNode result=app.call("GET","/installation/repositories?per_page=100",token,null,200);
+        if (result==null || result.isNull()) throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
+        JsonNode repositories=result.path("repositories");
+        if (!repositories.isArray()) throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
+        Set<Long> bound=new HashSet<>(jdbc.queryForList(
+                "SELECT remote_id FROM project_github_repositories WHERE project_id=?",Long.class,project));
+        Map<Long,Available> rows=new LinkedHashMap<>();
+        long total=result.path("total_count").asLong(repositories.size());
+        for (JsonNode item:repositories) {
+            String owner=item.path("owner").path("login").asText("");
+            if (!owner.equalsIgnoreCase(app.owner())) continue;
+            long remoteId=item.path("id").asLong(0);
+            String name=item.path("name").asText("");
+            String branch=item.path("default_branch").asText("");
+            if (remoteId<=0 || name.isBlank() || branch.isBlank()) continue;
+            try { GitHubApp.checkedName(owner); GitHubApp.checkedName(name); }
+            catch (BusinessException invalid) { continue; }
+            rows.putIfAbsent(remoteId,new Available(remoteId,owner,name,branch,
+                    item.path("private").asBoolean(false),bound.contains(remoteId)));
+        }
+        List<Available> items=new ArrayList<>(rows.values());
+        items.sort(Comparator.comparing(Available::repoName,String.CASE_INSENSITIVE_ORDER));
+        return new AvailableRepositories(List.copyOf(items),total>repositories.size());
     }
     public List<Pull> pulls(long project,long id) {
         access.requireRead(project);
