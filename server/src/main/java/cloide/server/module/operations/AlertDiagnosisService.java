@@ -274,7 +274,13 @@ public class AlertDiagnosisService {
         if (!stray.isEmpty()) {
             OperationsService.Change recent = stray.getFirst();
             OperationsService.Change serving = healthy.stream()
-                    .filter(change -> change.service().equals(recent.service())).findFirst().orElse(null);
+                    .filter(change -> change.service().equals(recent.service())
+                            && linkOf(change).equals(linkOf(recent)))
+                    .findFirst().orElse(null);
+            if (serving == null) {
+                serving = healthy.stream()
+                        .filter(change -> change.service().equals(recent.service())).findFirst().orElse(null);
+            }
             if (serving != null) {
                 return repair(detail.alert(), serving, stray);
             }
@@ -295,20 +301,30 @@ public class AlertDiagnosisService {
         if (healthy.size() == 1) {
             return observe(detail.alert(), healthy.getFirst(), "近 30 分钟没有发布活动。不建立修复任务，也不回滚。");
         }
+        if (healthy.stream().map(OperationsService.Change::service).distinct().count() == 1) {
+            return observe(detail.alert(), null,
+                    "同一服务的站点链接和消费者链接当时都在运行。近 30 分钟没有发布活动。不建立修复任务，也不回滚。");
+        }
         return observe(detail.alert(), null, "多个服务当时在运行，近 30 分钟没有发布活动。不建立修复任务，也不回滚。");
+    }
+
+    /** 未记下投递方式的旧发布走站点链接。 */
+    private static String linkOf(OperationsService.Change change) {
+        return change.delivery() == null || change.delivery().isBlank() ? "http" : change.delivery();
     }
 
     private static Proposal repair(OperationsService.Alert alert, OperationsService.Change serving,
             List<OperationsService.Change> stray) {
         String summary = "告警 " + alert.id() + "（" + metric(alert) + "）当时正在服务的是发布 " + serving.id()
-                + "，服务 " + serving.service() + "。近 30 分钟内还有未成为该健康版本的发布 " + names(stray) + "。";
+                + "，服务 " + serving.service() + "，投递方式 " + linkOf(serving)
+                + "。近 30 分钟内还有未成为该健康版本的发布 " + names(stray) + "。";
         String rationale = "建议从该健康提交建立修复任务，并补上能复现这次告警的回归测试。草案只使用已经记下的发布，没有调用模型。";
         return bound(serving, "repair", summary, rationale, "rules");
     }
 
     private static Proposal rollback(OperationsService.Alert alert, OperationsService.Change serving) {
         String summary = "告警 " + alert.id() + "（" + metric(alert) + "）前 30 分钟内，发布 " + serving.id()
-                + " 成为服务 " + serving.service() + " 的健康版本。窗口内没有别的未健康发布。";
+                + " 成为服务 " + serving.service() + " 的 " + linkOf(serving) + " 健康版本。窗口内没有别的未健康发布。";
         String rationale = "建议把该发布回滚到上一健康版本。草案只使用已经记下的发布，没有调用模型。";
         return bound(serving, "rollback", summary, rationale, "rules");
     }
@@ -317,7 +333,7 @@ public class AlertDiagnosisService {
         String summary = release == null
                 ? "告警 " + alert.id() + "（" + metric(alert) + "）当时没有可执行的发布。"
                 : "告警 " + alert.id() + "（" + metric(alert) + "）当时的健康发布是 " + release.id()
-                        + "，服务 " + release.service() + "。";
+                        + "，服务 " + release.service() + "，投递方式 " + linkOf(release) + "。";
         return bound(release, "observe", summary, rationale, "rules");
     }
 

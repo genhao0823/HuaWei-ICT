@@ -2,6 +2,7 @@ package cloide.server.module.job;
 
 import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
+import cloide.server.module.server.service.ServerDrains;
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;
 import com.fasterxml.jackson.databind.annotation.JsonNaming;
 import java.time.LocalDateTime;
@@ -39,10 +40,27 @@ class ProjectRunStore {
 
     ProjectRun insertOrRead(String jobId, long projectId, long operatorId, RunRequest request, LocalDateTime now,
             int actionVersion, String digest, LocalDateTime deadlineAt) {
-        String environment = jdbc.query("""
-                SELECT environment FROM project_nodes WHERE server_id = ? AND project_id = ?
-                """, (rs, row) -> rs.getString("environment"), request.serverId(), projectId).stream().findFirst()
-                .orElseThrow(() -> new BusinessException(ErrorCode.FORBIDDEN));
+        String environment = environmentOf(projectId, request.serverId());
+        // 锁住这个环境的全部分配。只锁目标节点的话，两个节点并发时都数不到对方，会一起放进来。
+        List<Long> nodes = jdbc.query("""
+                SELECT server_id FROM project_nodes
+                WHERE project_id = ? AND environment = ?
+                ORDER BY server_id FOR UPDATE
+                """, (rs, row) -> rs.getLong("server_id"), projectId, environment);
+        if (!nodes.contains(request.serverId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
+        ProjectRun existing = findRequest(projectId, operatorId, request.requestId().toString(), true);
+        if (existing != null) {
+            return existing;
+        }
+        // 加锁后要用当前读计数：默认的 REPEATABLE READ 一致性读快照可能建立在等锁之前，看不到刚提交的作业。
+        int open = countOpenForUpdate(projectId, environment);
+        Stored quota = storedQuota(projectId, environment);
+        int maxOpen = quota == null ? ProjectRun.OPEN_QUOTA : quota.maxOpen();
+        if (open >= maxOpen) {
+            throw new BusinessException(ErrorCode.JOB_QUOTA_REACHED);
+        }
         jdbc.update("""
                 INSERT INTO project_runs
                   (job_id, request_id, project_id, created_by, server_id, repository, commit_sha, snapshot_id,
@@ -51,8 +69,79 @@ class ProjectRunStore {
                 """, jobId, request.requestId().toString(), projectId, operatorId, request.serverId(),
                 request.repository(), request.commitSha(), request.snapshotId(), now, actionVersion, digest,
                 deadlineAt, environment);
-        return jdbc.queryForObject(COLUMNS + " WHERE project_id = ? AND created_by = ? AND request_id = ? FOR UPDATE",
+        return jdbc.queryForObject(COLUMNS + " WHERE project_id = ? AND created_by = ? AND request_id = ?",
                 ROW, projectId, operatorId, request.requestId().toString());
+    }
+
+    private String environmentOf(long projectId, long serverId) {
+        return jdbc.query("""
+                SELECT environment FROM project_nodes WHERE server_id = ? AND project_id = ?
+                """, (rs, row) -> rs.getString("environment"), serverId, projectId).stream().findFirst()
+                .orElseThrow(() -> new BusinessException(ErrorCode.FORBIDDEN));
+    }
+
+    private ProjectRun findRequest(long projectId, long operatorId, String requestId, boolean lock) {
+        List<ProjectRun> rows = jdbc.query(COLUMNS + " WHERE project_id = ? AND created_by = ? AND request_id = ?"
+                + (lock ? " FOR UPDATE" : ""), ROW, projectId, operatorId, requestId);
+        return rows.isEmpty() ? null : rows.getFirst();
+    }
+
+    private record Stored(int maxOpen, long updatedBy, LocalDateTime updatedAt) { }
+
+    private Stored storedQuota(long projectId, String environment) {
+        return jdbc.query("""
+                SELECT max_open, updated_by, updated_at FROM project_job_quotas
+                WHERE project_id = ? AND environment = ?
+                """, (rs, row) -> new Stored(rs.getInt("max_open"), rs.getLong("updated_by"),
+                        rs.getObject("updated_at", LocalDateTime.class)), projectId, environment)
+                .stream().findFirst().orElse(null);
+    }
+
+    private int countOpen(long projectId, String environment) {
+        Integer count = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM project_runs
+                WHERE project_id = ? AND environment = ?
+                  AND status IN ('queued','dispatched','running','cancelling')
+                """, Integer.class, projectId, environment);
+        return count == null ? 0 : count;
+    }
+
+    private int countOpenForUpdate(long projectId, String environment) {
+        return jdbc.query("""
+                SELECT id FROM project_runs
+                WHERE project_id = ? AND environment = ?
+                  AND status IN ('queued','dispatched','running','cancelling')
+                FOR UPDATE
+                """, (rs, row) -> rs.getLong("id"), projectId, environment).size();
+    }
+
+    JobQuota quota(long projectId, String environment) {
+        return quotaView(projectId, environment, 0, countOpen(projectId, environment),
+                storedQuota(projectId, environment));
+    }
+
+    private JobQuota quotaView(long projectId, String environment, int maxOpen, int open, Stored quota) {
+        int limit = maxOpen > 0 ? maxOpen : quota == null ? ProjectRun.OPEN_QUOTA : quota.maxOpen();
+        return new JobQuota(projectId, environment, limit, open, quota == null ? "default" : "custom",
+                quota == null ? null : quota.updatedBy(),
+                quota == null ? null : quota.updatedAt().atOffset(ZoneOffset.UTC));
+    }
+
+    /**
+     * 写下这个环境的配额。数值没变时保留原来的人和更新时间。
+     * 把上限改到比当前未终态还小，不取消已经在队列里的作业，只是不再接收新的。
+     */
+    JobQuota saveQuota(long projectId, String environment, int maxOpen, long userId, LocalDateTime now) {
+        Stored existing = storedQuota(projectId, environment);
+        if (existing != null && existing.maxOpen() == maxOpen) {
+            return quotaView(projectId, environment, maxOpen, countOpen(projectId, environment), existing);
+        }
+        jdbc.update("""
+                INSERT INTO project_job_quotas (project_id, environment, max_open, updated_by, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON DUPLICATE KEY UPDATE max_open = ?, updated_by = ?, updated_at = ?
+                """, projectId, environment, maxOpen, userId, now, maxOpen, userId, now);
+        return quota(projectId, environment);
     }
 
     List<ProjectRun> list(long projectId) {
@@ -69,6 +158,10 @@ class ProjectRunStore {
 
     ProjectRun lockForNode(long serverId, String jobId) {
         return required(jdbc.query(COLUMNS + " WHERE server_id = ? AND job_id = ? FOR UPDATE", ROW, serverId, jobId));
+    }
+
+    boolean draining(long serverId) {
+        return ServerDrains.active(jdbc, serverId);
     }
 
     Optional<ProjectRun> lockNext(long serverId) {

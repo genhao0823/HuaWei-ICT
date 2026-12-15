@@ -4,6 +4,7 @@ import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
 import cloide.server.config.AppProperties;
 import cloide.server.module.project.service.ProjectAccess;
+import cloide.server.module.server.service.ServerDrains;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
@@ -32,17 +33,23 @@ public class ReleaseService {
     public record Release(String id, long projectId, String environment, String service, long serverId, long generation,
             String action, String artifactId, String sha256, String kind, String previousHealthyId, String rollbackOf,
             String status, String evidence, long requestedBy, LocalDateTime createdAt, LocalDateTime claimedAt,
-            LocalDateTime reportedAt, String migrationPhase, String configVersionId) { }
+            LocalDateTime reportedAt, String migrationPhase, String configVersionId, String delivery) { }
     public record Deploy(@NotNull UUID requestId, @NotNull UUID artifactId, @Positive long serverId,
             @NotNull @Pattern(regexp="[a-z][a-z0-9-]{0,62}") String service,
-            @Pattern(regexp="none|expand|contract") String migration, UUID configVersionId) {
-        /** 旧调用不声明迁移，也不绑定配置。缺省不是收缩，也不是“当时的最新配置”。 */
+            @Pattern(regexp="none|expand|contract") String migration, UUID configVersionId,
+            @Pattern(regexp="http|consumer") String delivery) {
+        /** 旧调用不声明迁移，也不绑定配置。缺省不是收缩，也不是“当时的最新配置”。缺省投递是 HTTP。 */
         public Deploy(UUID requestId, UUID artifactId, long serverId, String service) {
-            this(requestId, artifactId, serverId, service, null, null);
+            this(requestId, artifactId, serverId, service, null, null, null);
         }
 
         public Deploy(UUID requestId, UUID artifactId, long serverId, String service, String migration) {
-            this(requestId, artifactId, serverId, service, migration, null);
+            this(requestId, artifactId, serverId, service, migration, null, null);
+        }
+
+        public Deploy(UUID requestId, UUID artifactId, long serverId, String service, String migration,
+                UUID configVersionId) {
+            this(requestId, artifactId, serverId, service, migration, configVersionId, null);
         }
     }
     public record Retry(@NotNull UUID requestId) { }
@@ -54,12 +61,17 @@ public class ReleaseService {
     public record ArchitectureGate(String artifactArch, String targetArch, Long sourceNodeId, long targetServerId,
             String reason) { }
     /**
-     * 当前分配节点上，该服务仍在对外服务的健康发布，以及尚未终态的候选。
-     * 活动版本取 healthy 中代次最大的一行；更早的 healthy 仍留在发布历史里，但不算正在服务。
+     * 当前分配节点上，该服务两条链接各自仍在对外服务的健康发布，以及尚未终态的候选。
+     * active* 是 http 里代次最大的 healthy，对应站点活动链接。consumer* 是 consumer 里代次最大的 healthy。
+     * 一条链接上的新健康代次不抹掉另一条链接仍在服务的版本。更早的同链接 healthy 留在历史里。
+     * inflight* 只表示 http 上的 queued、applying 或 uncertain。consumerInflight* 是消费者链接上的那一笔。
+     * 两条链接可以同时各有一笔未终态，同一条链接上不能有第二笔。
      */
     public record NodeVersion(long serverId, String service, String activeReleaseId, Long activeGeneration,
             String activeArtifactId, String activeSha256, String activeAction, String inflightReleaseId,
-            String inflightStatus) { }
+            String inflightStatus, String inflightDelivery, String consumerReleaseId, Long consumerGeneration,
+            String consumerArtifactId, String consumerSha256, String consumerAction,
+            String consumerInflightReleaseId, String consumerInflightStatus) { }
     public record NodeVersions(List<NodeVersion> nodes, boolean truncated) { }
     /**
      * 某环境某服务是否暂停新的发布和回滚。未暂停时 heldBy 与 heldAt 为空。
@@ -86,6 +98,32 @@ public class ReleaseService {
     public record ConfigVersions(List<ConfigVersion> versions, boolean truncated) { }
     /** reason 为 config_environment：这份配置属于别的环境或服务。 */
     public record ConfigBinding(String environment, String service, String configVersionId, String reason) { }
+    /** reason 为 consumer_requires_jar：后台消费者不能用静态站点包切换。 */
+    public record DeliveryGate(String service, String delivery, String kind, String reason) { }
+    /**
+     * reason 为 test_link_missing：生产提升要求同一条链接上已有这次制品的健康测试发布。
+     * 人工上传没有构建节点来源时仍是空的 409，不使用这个原因。
+     */
+    public record PromotionGate(String service, String delivery, String reason) { }
+    /**
+     * 生产新发布的一次性授权。有效期由调用方给出，最长 24 小时，过期不能再开新代次。
+     * 绑定制品、节点、配置版本、迁移声明和链接。换了其中任何一项就对不上。
+     */
+    public record Authorize(@NotNull UUID requestId, @NotNull UUID artifactId, @Positive long serverId,
+            @NotNull @Pattern(regexp="[a-z][a-z0-9-]{0,62}") String service,
+            @Pattern(regexp="none|expand|contract") String migration, UUID configVersionId,
+            @Pattern(regexp="http|consumer") String delivery, @NotNull LocalDateTime expiresAt) { }
+    public record Authorization(String id, String environment, String service, long serverId, String artifactId,
+            String configVersionId, String migrationPhase, String delivery, LocalDateTime expiresAt, long approvedBy) { }
+    /** reason 为 authorization_missing 或 authorization_expired。回滚不使用这个门。 */
+    public record AuthorizationGate(String service, String delivery, String reason) { }
+    /**
+     * 这个服务已经记下中间件依赖，但最近一次拨测不能证明还通着。
+     * reason 为 dependency_unverified 或 dependency_unreachable。没有依赖时不使用。回滚不使用。
+     */
+    public record DependencyGate(String service, long dependencyId, String reason) { }
+    /** 目标节点正在排空。新的发布和回滚都不增加代次。已经认领的发布仍可结束。 */
+    public record NodeDrain(long serverId, String reason) { }
 
     private static final java.util.regex.Pattern NAME = java.util.regex.Pattern.compile("[a-z][a-z0-9-]{0,62}");
     private static final java.util.regex.Pattern SECRET_MATERIAL = java.util.regex.Pattern.compile(
@@ -97,6 +135,7 @@ public class ReleaseService {
             """;
     private static final DataClassRowMapper<Release> ROW = new DataClassRowMapper<>(Release.class);
     private static final String APPLYING_TIMEOUT = "节点认领后超过时限仍未回报，转为待核实；节点补报可覆盖，人工核实后可作废";
+    private static final String UNCLAIMED_TIMEOUT = "节点在时限内没有认领，发布未下发，已取消";
     private static final String VOID_UNCERTAIN = "人工核实后作废待核实发布";
     private final JdbcTemplate jdbc;
     private final ProjectAccess access;
@@ -133,13 +172,18 @@ public class ReleaseService {
         args.add(env);
         args.add(service);
         args.addAll(servers);
-        record Hit(String id, long generation, String artifactId, String sha256, String action, String status) { }
+        record Hit(String id, long generation, String artifactId, String sha256, String action, String status,
+                String delivery) { }
         var hits = new HashMap<Long, Hit[]>();
         jdbc.query("""
-                SELECT server_id, id, generation, artifact_id, sha256, action, status FROM (
-                    SELECT r.server_id, r.id, r.generation, r.artifact_id, a.sha256, r.action, r.status,
+                SELECT server_id, id, generation, artifact_id, sha256, action, status, delivery FROM (
+                    SELECT r.server_id, r.id, r.generation, r.artifact_id, a.sha256, r.action, r.status, r.delivery,
                            ROW_NUMBER() OVER (
-                               PARTITION BY r.server_id, CASE WHEN r.status='healthy' THEN 0 ELSE 1 END
+                               PARTITION BY r.server_id, CASE
+                                   WHEN r.status='healthy' AND r.delivery='consumer' THEN 2
+                                   WHEN r.status='healthy' THEN 0
+                                   WHEN r.delivery='consumer' THEN 3
+                                   ELSE 1 END
                                ORDER BY r.generation DESC, r.id DESC
                            ) AS rn
                     FROM project_releases r
@@ -149,21 +193,31 @@ public class ReleaseService {
                 ) AS ranked WHERE rn=1
                 """.formatted(marks), (rs, row) -> {
             var hit = new Hit(rs.getString("id"), rs.getLong("generation"), rs.getString("artifact_id"),
-                    rs.getString("sha256"), rs.getString("action"), rs.getString("status"));
-            hits.computeIfAbsent(rs.getLong("server_id"), key -> new Hit[2])
-                    ["healthy".equals(hit.status()) ? 0 : 1] = hit;
+                    rs.getString("sha256"), rs.getString("action"), rs.getString("status"), rs.getString("delivery"));
+            int slot = "healthy".equals(hit.status())
+                    ? ("consumer".equals(hit.delivery()) ? 2 : 0)
+                    : ("consumer".equals(hit.delivery()) ? 3 : 1);
+            hits.computeIfAbsent(rs.getLong("server_id"), key -> new Hit[4])[slot] = hit;
             return hit;
         }, args.toArray());
         var nodes = new ArrayList<NodeVersion>();
         for (long server : servers) {
-            Hit[] pair = hits.getOrDefault(server, new Hit[2]);
-            Hit active = pair[0];
-            Hit inflight = pair[1];
+            Hit[] slots = hits.getOrDefault(server, new Hit[4]);
+            Hit active = slots[0];
+            Hit inflight = slots[1];
+            Hit consumer = slots[2];
+            Hit consumerInflight = slots[3];
             nodes.add(new NodeVersion(server, service,
                     active == null ? null : active.id(), active == null ? null : active.generation(),
                     active == null ? null : active.artifactId(), active == null ? null : active.sha256(),
                     active == null ? null : active.action(),
-                    inflight == null ? null : inflight.id(), inflight == null ? null : inflight.status()));
+                    inflight == null ? null : inflight.id(), inflight == null ? null : inflight.status(),
+                    inflight == null ? null : inflight.delivery(),
+                    consumer == null ? null : consumer.id(), consumer == null ? null : consumer.generation(),
+                    consumer == null ? null : consumer.artifactId(), consumer == null ? null : consumer.sha256(),
+                    consumer == null ? null : consumer.action(),
+                    consumerInflight == null ? null : consumerInflight.id(),
+                    consumerInflight == null ? null : consumerInflight.status()));
         }
         return new NodeVersions(List.copyOf(nodes), truncated);
     }
@@ -217,7 +271,8 @@ public class ReleaseService {
         artifacts.find(project, request.artifactId().toString());
         return create(project, env, request.service(), request.serverId(), request.artifactId().toString(),
                 request.requestId().toString(), null, migrationPhase(request.migration()),
-                request.configVersionId() == null ? null : request.configVersionId().toString());
+                request.configVersionId() == null ? null : request.configVersionId().toString(),
+                deliveryOf(request.delivery()));
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -226,12 +281,13 @@ public class ReleaseService {
         var source = scoped(project, env, id);
         if (!"healthy".equals(source.status()) || source.previousHealthyId() == null) throw conflict();
         var previous = scoped(project, env, source.previousHealthyId());
+        // 回滚把上一健康制品装回当前这次发布使用的链接，不把消费者改回站点活动链接。
         return create(project, env, source.service(), source.serverId(), previous.artifactId(),
-                request.requestId().toString(), id, "none", previous.configVersionId());
+                request.requestId().toString(), id, "none", previous.configVersionId(), source.delivery());
     }
 
     private Release create(long project, String env, String service, long server, String artifactId, String requestId,
-            String rollbackOf, String phase, String configVersionId) {
+            String rollbackOf, String phase, String configVersionId, String delivery) {
         long user = access.principal().id();
         jdbc.update("""
                 INSERT INTO release_targets(project_id,environment,service) VALUES (?,?,?)
@@ -247,39 +303,47 @@ public class ReleaseService {
             if (release.serverId() != server || !env.equals(release.environment()) || !service.equals(release.service())
                     || !artifactId.equals(release.artifactId()) || !Objects.equals(rollbackOf, release.rollbackOf())
                     || !phase.equals(release.migrationPhase())
-                    || !Objects.equals(configVersionId, release.configVersionId())) throw conflict();
+                    || !Objects.equals(configVersionId, release.configVersionId())
+                    || !delivery.equals(release.delivery())) throw conflict();
             return release;
         }
         if (!assigned(project, env, server)) throw new BusinessException(ErrorCode.FORBIDDEN);
         if (count("""
                 SELECT COUNT(*) FROM project_releases WHERE project_id=? AND environment=? AND service=?
                 AND status IN ('queued','applying','uncertain')
-                """, project, env, service) > 0) throw conflict();
+                AND CASE WHEN delivery='consumer' THEN 'consumer' ELSE 'http' END=?
+                """, project, env, service, delivery) > 0) throw conflict();
         var healthy = jdbc.query(SELECT + """
                  WHERE r.project_id=? AND r.environment=? AND r.service=? AND r.server_id=? AND r.status='healthy'
                  ORDER BY r.generation DESC LIMIT 1
                 """, ROW, project, env, service, server);
         String previousId = healthy.isEmpty() ? null : healthy.getFirst().id();
         if (rollbackOf != null && !rollbackOf.equals(previousId)) throw conflict();
-        if (rollbackOf == null && "prod".equals(env) && count("""
-                SELECT COUNT(*) FROM project_releases r JOIN project_artifacts a ON a.id=r.artifact_id AND a.project_id=r.project_id
-                WHERE r.project_id=? AND r.environment='test' AND r.service=?
-                AND r.artifact_id=? AND r.status='healthy' AND a.source_node_id IS NOT NULL
-                """, project, service, artifactId) == 0) throw conflict();
+        if (rollbackOf == null && "prod".equals(env)) {
+            requirePromotedFromTheSameLink(project, service, artifactId, delivery);
+        }
         requireNotPaused(project, env, service);
         requireSchemaOrder(project, env, service, phase, rollbackOf);
         requireConfig(project, env, service, configVersionId);
         requireCompatibleArchitecture(project, server, artifactId);
+        requireDelivery(project, service, artifactId, delivery);
+        requireProductionAuthorization(project, env, service, server, artifactId, phase, configVersionId, delivery,
+                rollbackOf);
+        requireDependenciesReachable(project, env, service, rollbackOf);
+        if (ServerDrains.active(jdbc, server)) {
+            throw new BusinessException(ErrorCode.RESOURCE_CONFLICT, new NodeDrain(server, ServerDrains.REASON));
+        }
         String id = UUID.randomUUID().toString();
         jdbc.update("""
                 UPDATE release_targets SET generation=generation+1 WHERE project_id=? AND environment=? AND service=?
                 """, project, env, service);
         jdbc.update("""
                 INSERT INTO project_releases(id,request_id,project_id,environment,service,server_id,generation,action,
-                artifact_id,previous_healthy_id,rollback_of,status,requested_by,created_at,migration_phase,config_version_id)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,'queued',?,?,?,?)
+                artifact_id,previous_healthy_id,rollback_of,status,requested_by,created_at,migration_phase,config_version_id,
+                delivery)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,'queued',?,?,?,?,?)
                 """, id, requestId, project, env, service, server, generation + 1, rollbackOf == null ? "deploy" : "rollback",
-                artifactId, previousId, rollbackOf, user, now(), phase, configVersionId);
+                artifactId, previousId, rollbackOf, user, now(), phase, configVersionId, delivery);
         event(id, "queued", "user", user, null);
         return scoped(project, env, id);
     }
@@ -313,16 +377,26 @@ public class ReleaseService {
         }
     }
 
+    /**
+     * 只把与执行器同一条链接的发布交给它。未声明按 HTTP：旧的站点执行器不能把消费者发布认领走再记失败。
+     */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Release claim(long server, Long project, String env, String service) {
+        return claim(server, project, env, service, null);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Release claim(long server, Long project, String env, String service, String delivery) {
+        String link = deliveryOf(delivery);
         List<Release> rows;
-        String filter = " WHERE r.server_id=? AND r.status IN ('applying','queued')";
+        String filter = " WHERE r.server_id=? AND r.status IN ('applying','queued')"
+                + " AND CASE WHEN r.delivery='consumer' THEN 'consumer' ELSE 'http' END=?";
         String order = " ORDER BY CASE WHEN r.status='applying' THEN 0 ELSE 1 END,r.created_at,r.id LIMIT 1 FOR UPDATE";
         if (project == null && env == null && service == null) {
-            rows = jdbc.query(SELECT + filter + order, ROW, server);
+            rows = jdbc.query(SELECT + filter + order, ROW, server, link);
         } else if (project != null && env != null && service != null) {
             rows = jdbc.query(SELECT + filter + " AND r.project_id=? AND r.environment=? AND r.service=?" + order,
-                    ROW, server, project, env, service);
+                    ROW, server, link, project, env, service);
         } else {
             throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
         }
@@ -331,6 +405,11 @@ public class ReleaseService {
         if (!assigned(release.projectId(), release.environment(), server) || !authorized(release)) {
             boolean sent = "applying".equals(release.status());
             terminal(release, sent ? "uncertain" : "cancelled", "system", null, "发布授权或目标节点分配已变更");
+            return null;
+        }
+        // 还没下发的排队发布不能在排空期间被领走，否则这条链接会一直被占住。已经认领的仍交回去做完。
+        if ("queued".equals(release.status()) && ServerDrains.active(jdbc, server)) {
+            terminal(release, "cancelled", "system", null, "节点正在排空");
             return null;
         }
         if ("queued".equals(release.status())) {
@@ -377,24 +456,35 @@ public class ReleaseService {
     }
 
     /**
-     * 发布收敛：节点认领后崩溃、被下线或不再补报时，applying 只能靠节点回执离开，该服务的发布和
-     * 回滚会被一直拒绝。超过时限的 applying 转为 uncertain，之后节点仍可按真实回执核实，或由人工
-     * 核实后作废（见 cancel）。调度线程没有登录主体，这里不经过 ProjectAccess；时限按应用时钟的
-     * UTC 计算，不依赖数据库当前时间。
+     * 发布收敛。调度线程没有登录主体，这里不经过 ProjectAccess；时限按应用时钟的 UTC 计算。
+     * 还没人认领的 queued 超过同一时限就取消：节点没拿到它，不能把它留成待核实，否则这条链接一直被占住。
+     * 已经认领的 applying 仍转为 uncertain，因为外部效果可能已经发生，节点补报可以覆盖。
      */
     @Scheduled(fixedDelay = 30000)
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public int sweepStaleApplying() {
+        var cutoff = now().minusMinutes(properties.getRelease().getApplyingTimeoutMinutes());
+        var unclaimed = jdbc.queryForList("""
+                SELECT id FROM project_releases WHERE status='queued' AND created_at<?
+                ORDER BY created_at,id LIMIT 100 FOR UPDATE
+                """, String.class, cutoff);
+        for (String id : unclaimed) {
+            jdbc.update("""
+                    UPDATE project_releases SET status='cancelled',evidence=?,reported_at=?
+                    WHERE id=? AND status='queued'
+                    """, UNCLAIMED_TIMEOUT, now(), id);
+            event(id, "cancelled", "system", null, UNCLAIMED_TIMEOUT);
+        }
         var stale = jdbc.queryForList("""
                 SELECT id FROM project_releases WHERE status='applying' AND claimed_at<?
                 ORDER BY claimed_at,id LIMIT 100 FOR UPDATE
-                """, String.class, now().minusMinutes(properties.getRelease().getApplyingTimeoutMinutes()));
+                """, String.class, cutoff);
         for (String id : stale) {
             jdbc.update("UPDATE project_releases SET status='uncertain',evidence=?,reported_at=? WHERE id=?",
                     APPLYING_TIMEOUT, now(), id);
             event(id, "uncertain", "system", null, APPLYING_TIMEOUT);
         }
-        return stale.size();
+        return unclaimed.size() + stale.size();
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -465,6 +555,45 @@ public class ReleaseService {
         if (rows.isEmpty()) return new SchemaWindow(env, service, false, "none", null, null);
         var mark = rows.getFirst();
         return new SchemaWindow(env, service, "expand".equals(mark.phase()), mark.phase(), mark.id(), mark.generation());
+    }
+
+    /**
+     * 生产提升只认同一条链接上的健康测试发布。测试里的消费者不能代替站点，站点也不能代替消费者。
+     * 链接对上了但制品没有构建节点来源时，仍返回原来的空冲突，避免和链接缺失混成一个原因。
+     */
+    private void requirePromotedFromTheSameLink(long project, String service, String artifactId, String delivery) {
+        if (count("""
+                SELECT COUNT(*) FROM project_releases r
+                WHERE r.project_id=? AND r.environment='test' AND r.service=? AND r.artifact_id=?
+                  AND r.status='healthy'
+                  AND CASE WHEN r.delivery='consumer' THEN 'consumer' ELSE 'http' END=?
+                """, project, service, artifactId, delivery) == 0) {
+            throw new BusinessException(ErrorCode.RESOURCE_CONFLICT,
+                    new PromotionGate(service, delivery, "test_link_missing"));
+        }
+        if (count("""
+                SELECT COUNT(*) FROM project_releases r
+                JOIN project_artifacts a ON a.id=r.artifact_id AND a.project_id=r.project_id
+                WHERE r.project_id=? AND r.environment='test' AND r.service=? AND r.artifact_id=?
+                  AND r.status='healthy' AND a.source_node_id IS NOT NULL
+                  AND CASE WHEN r.delivery='consumer' THEN 'consumer' ELSE 'http' END=?
+                """, project, service, artifactId, delivery) == 0) throw conflict();
+    }
+
+    /** 未声明按 HTTP。消费者只能装 Java 包，并且在增加代次之前拒绝。 */
+    private void requireDelivery(long project, String service, String artifactId, String delivery) {
+        String kind = jdbc.queryForObject(
+                "SELECT kind FROM project_artifacts WHERE project_id=? AND id=?", String.class, project, artifactId);
+        if ("consumer".equals(delivery) && !"java-jar".equals(kind)) {
+            throw new BusinessException(ErrorCode.RESOURCE_CONFLICT,
+                    new DeliveryGate(service, delivery, kind, "consumer_requires_jar"));
+        }
+    }
+
+    private static String deliveryOf(String raw) {
+        if (raw == null || raw.isBlank()) return "http";
+        if (!Set.of("http", "consumer").contains(raw)) throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+        return raw;
     }
 
     private static String migrationPhase(String raw) {
@@ -592,6 +721,136 @@ public class ReleaseService {
             throw new BusinessException(ErrorCode.RESOURCE_CONFLICT,
                     new ConfigBinding(env, service, configVersionId, "config_environment"));
         }
+    }
+
+    /**
+     * 已经记下的依赖必须有一次 24 小时内拨通的检查，否则不增加代次。
+     * 拨测由站点节点执行，不能要求它等于这次发布的节点，否则消费者发布永远对不上。
+     * 没有依赖的服务保持原样。回滚不看这道门，避免检查过期时撤不回上一版。
+     * 最近一次若是失败，即使更早有成功也不放行。同一 requestId 的重放在调用前已经返回。
+     */
+    private void requireDependenciesReachable(long project, String env, String service, String rollbackOf) {
+        if (rollbackOf != null) return;
+        var edges = jdbc.query("""
+                SELECT id FROM project_service_dependencies
+                WHERE project_id=? AND environment=? AND service=?
+                ORDER BY id
+                """, (rs, row) -> rs.getLong(1), project, env, service);
+        for (long dependency : edges) {
+            var probes = jdbc.query("""
+                    SELECT status, reachable, app_server_id, finished_at FROM project_connection_checks
+                    WHERE project_id=? AND dependency_id=?
+                    ORDER BY id DESC LIMIT 1
+                    """, (rs, row) -> new Probe(rs.getString("status"), reach(rs), rs.getLong("app_server_id"),
+                    rs.getObject("finished_at", LocalDateTime.class)), project, dependency);
+            String reason = dependencyReason(project, env, probes);
+            if (reason != null) {
+                throw new BusinessException(ErrorCode.RESOURCE_CONFLICT,
+                        new DependencyGate(service, dependency, reason));
+            }
+        }
+    }
+
+    private String dependencyReason(long project, String env, List<Probe> probes) {
+        if (probes.isEmpty()) return "dependency_unverified";
+        Probe probe = probes.getFirst();
+        if ("failed".equals(probe.status())
+                || ("succeeded".equals(probe.status()) && !Boolean.TRUE.equals(probe.reachable()))) {
+            return "dependency_unreachable";
+        }
+        if (!"succeeded".equals(probe.status()) || probe.finished() == null
+                || !probe.finished().isAfter(now().minusHours(24))
+                || !assigned(project, env, probe.server())) {
+            return "dependency_unverified";
+        }
+        return null;
+    }
+
+    private static Boolean reach(java.sql.ResultSet rs) throws java.sql.SQLException {
+        return switch (rs.getObject("reachable")) {
+            case null -> null;
+            case Boolean value -> value;
+            case Number value -> value.intValue() == 1;
+            default -> null;
+        };
+    }
+
+    private record Probe(String status, Boolean reachable, long server, LocalDateTime finished) { }
+
+    /**
+     * 生产新发布要先有一份未过期、且对象完全相同的授权。测试和开发不走这道门。
+     * 回滚沿用已经创建的发布路径，不再要求把上一版重新批一次，否则坏版本撤不回来。
+     * 同一 requestId 的发布重放在调用前已经返回，过期不会改写已经排队的那一代。
+     */
+    private void requireProductionAuthorization(long project, String env, String service, long server, String artifactId,
+            String phase, String configVersionId, String delivery, String rollbackOf) {
+        if (rollbackOf != null || !"prod".equals(env)) return;
+        var expires = jdbc.query("""
+                SELECT expires_at FROM release_authorizations
+                WHERE project_id=? AND environment=? AND service=? AND server_id=? AND artifact_id=?
+                  AND migration_phase=? AND delivery=?
+                  AND ((config_version_id IS NULL AND ? IS NULL) OR config_version_id=?)
+                ORDER BY expires_at DESC LIMIT 1
+                """, (rs, row) -> rs.getObject(1, LocalDateTime.class),
+                project, env, service, server, artifactId, phase, delivery, configVersionId, configVersionId);
+        if (expires.isEmpty() || !expires.getFirst().isAfter(now())) {
+            throw new BusinessException(ErrorCode.RESOURCE_CONFLICT, new AuthorizationGate(service, delivery,
+                    expires.isEmpty() ? "authorization_missing" : "authorization_expired"));
+        }
+    }
+
+    /**
+     * 只给生产发授权。同一请求重放返回原行，不把有效期顺延。
+     * 有效期必须晚于现在，并且不超过 24 小时，避免一份授权一直盖住后来的换包。
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Authorization authorize(long project, String env, Authorize request) {
+        requireRelease(project, env);
+        if (!"prod".equals(env)) throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+        String artifactId = request.artifactId().toString();
+        artifacts.find(project, artifactId);
+        if (!assigned(project, env, request.serverId())) throw new BusinessException(ErrorCode.FORBIDDEN);
+        String phase = migrationPhase(request.migration());
+        String delivery = deliveryOf(request.delivery());
+        String configVersionId = request.configVersionId() == null ? null : request.configVersionId().toString();
+        requireConfig(project, env, request.service(), configVersionId);
+        requireDelivery(project, request.service(), artifactId, delivery);
+        long user = access.principal().id();
+        var existing = findAuthorization(project, user, request.requestId().toString());
+        if (existing != null) {
+            if (existing.serverId() != request.serverId() || !request.service().equals(existing.service())
+                    || !artifactId.equals(existing.artifactId()) || !phase.equals(existing.migrationPhase())
+                    || !delivery.equals(existing.delivery())
+                    || !Objects.equals(configVersionId, existing.configVersionId())
+                    || !request.expiresAt().equals(existing.expiresAt())) throw conflict();
+            return existing;
+        }
+        LocalDateTime current = now();
+        if (!request.expiresAt().isAfter(current) || request.expiresAt().isAfter(current.plusHours(24))) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+        }
+        String id = UUID.randomUUID().toString();
+        jdbc.update("""
+                INSERT INTO release_authorizations
+                  (id,request_id,project_id,environment,service,server_id,artifact_id,config_version_id,
+                   migration_phase,delivery,expires_at,approved_by,created_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """, id, request.requestId().toString(), project, env, request.service(), request.serverId(),
+                artifactId, configVersionId, phase, delivery, request.expiresAt(), user, current);
+        return findAuthorization(project, user, request.requestId().toString());
+    }
+
+    private Authorization findAuthorization(long project, long user, String requestId) {
+        return jdbc.query("""
+                SELECT id, environment, service, server_id, artifact_id, config_version_id, migration_phase, delivery,
+                       expires_at, approved_by
+                FROM release_authorizations
+                WHERE project_id=? AND approved_by=? AND request_id=?
+                """, (rs, row) -> new Authorization(rs.getString("id"), rs.getString("environment"),
+                rs.getString("service"), rs.getLong("server_id"), rs.getString("artifact_id"),
+                rs.getString("config_version_id"), rs.getString("migration_phase"), rs.getString("delivery"),
+                rs.getObject("expires_at", LocalDateTime.class), rs.getLong("approved_by")),
+                project, user, requestId).stream().findFirst().orElse(null);
     }
 
     /** 暂停只拒绝新的代次。同一 requestId 的重放在调用前已经返回。 */

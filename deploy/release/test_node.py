@@ -28,6 +28,7 @@ class Controller:
         self.receipts = []
         self.lose = False
         self.config = None
+        self.queries = []
 
     def open(self, route):
         self.downloads += 1
@@ -35,6 +36,7 @@ class Controller:
 
     def json(self, route, query=None, body=None):
         if route == "next":
+            self.queries.append(query)
             return self.task
         if str(route).endswith("/config"):
             return self.config
@@ -74,7 +76,7 @@ class ReleaseTests(unittest.TestCase):
         node.run("openssl", "genrsa", "-out", str(self.key), "2048")
         node.run("openssl", "rsa", "-in", str(self.key), "-pubout", "-out", self.config["public_key"])
 
-    def enqueue(self, payload, kind="static-tar", config=None, environment="test"):
+    def enqueue(self, payload, kind="static-tar", config=None, environment="test", delivery=None):
         self.central.payload = payload
         sha = hashlib.sha256(payload).hexdigest()
         subprocess.run(["openssl", "dgst", "-sha256", "-sign", str(self.key), "-out", str(self.root / (sha + ".sig"))],
@@ -82,6 +84,8 @@ class ReleaseTests(unittest.TestCase):
         self.generation += 1
         self.central.task = {"id": str(uuid.uuid4()), "projectId": 1, "serverId": 2, "environment": environment,
                              "service": "orders", "sha256": sha, "kind": kind, "generation": self.generation}
+        if delivery is not None:
+            self.central.task["delivery"] = delivery
         self.central.config = config
         if config is not None:
             self.central.task["configVersionId"] = config["id"]
@@ -98,6 +102,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.central.downloads, 1)
         self.assertEqual(self.central.receipts[0], self.central.receipts[1])
         self.assertEqual(self.central.receipts[-1]["status"], "healthy")
+        self.assertEqual("http", self.central.queries[0]["delivery"])
         original = os.readlink(self.root / "active")
         self.enqueue(archive("index.html", b"unhealthy"))
         self.run_node()
@@ -235,6 +240,53 @@ class ReleaseTests(unittest.TestCase):
         self.addCleanup(lambda: setattr(node, "run", real_run))
         self.addCleanup(lambda: setattr(node, "probe", real_probe))
         return calls
+
+    def test_consumer_release_does_not_move_the_http_link(self):
+        calls = self.patch_systemctl()
+        consumer_probe = "http://127.0.0.1:9/consumer"
+        self.config.update(kind="java-jar", delivery="consumer",
+                           candidate_unit="orders-candidate.service", consumer_unit="orders-consumer.service",
+                           candidate_probe=self.config["active_probe"], consumer_probe=consumer_probe)
+        seen = []
+
+        def fake_probe(url, marker):
+            seen.append(url)
+            if url == consumer_probe and seen.count(url) == 2:
+                raise RuntimeError("消费者未就绪")
+
+        node.probe = fake_probe
+        payload = b"jar-bytes"
+        self.enqueue(payload, kind="java-jar", delivery="consumer")
+        self.run_node()
+        self.assertEqual("consumer", self.central.queries[-1]["delivery"])
+        self.assertEqual("healthy", self.central.receipts[-1]["status"])
+        self.assertIn("后台消费者", self.central.receipts[-1]["evidence"])
+        original = os.readlink(self.root / "consumer")
+        self.assertFalse((self.root / "active").exists())
+        self.assertTrue(any("orders-consumer.service" in argv for argv in calls))
+        self.assertFalse(any(arg == "orders.service" for argv in calls for arg in argv))
+        self.enqueue(payload, kind="java-jar", delivery="consumer")
+        self.run_node()
+        self.assertEqual("failed", self.central.receipts[-1]["status"])
+        self.assertEqual(original, os.readlink(self.root / "consumer"))
+        self.assertFalse((self.root / "active").exists())
+        self.config.update(kind="static-tar", delivery="http")
+        self.enqueue(archive("index.html", b"orders-ready"))
+        self.run_node()
+        self.assertEqual("healthy", self.central.receipts[-1]["status"])
+        self.assertEqual(original, os.readlink(self.root / "consumer"))
+        self.assertEqual("orders-ready", (self.root / "active" / "index.html").read_text())
+
+    def test_http_task_on_a_consumer_node_does_not_switch(self):
+        self.config.update(kind="java-jar", delivery="consumer",
+                           candidate_unit="orders-candidate.service", consumer_unit="orders-consumer.service",
+                           candidate_probe=self.config["active_probe"], consumer_probe="http://127.0.0.1:9/consumer")
+        self.enqueue(b"jar-bytes", kind="java-jar")
+        self.run_node()
+        self.assertEqual("failed", self.central.receipts[-1]["status"])
+        self.assertEqual(0, self.central.downloads)
+        self.assertFalse((self.root / "active").exists())
+        self.assertFalse((self.root / "consumer").exists())
 
     def test_interrupted_effect_requires_reconciliation(self):
         self.enqueue(archive("index.html", b"orders-ready"))

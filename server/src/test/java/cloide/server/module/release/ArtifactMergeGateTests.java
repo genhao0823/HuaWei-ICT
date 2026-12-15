@@ -13,6 +13,8 @@ import cloide.server.module.job.ProjectRun;
 import cloide.server.module.job.ProjectRunService;
 import cloide.server.module.project.service.ProjectAccess;
 import cloide.server.security.AuthenticatedUser;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -55,7 +57,8 @@ class ArtifactMergeGateTests {
                 new ClassPathResource("db/migration/V48__node_job_capabilities.sql"),
                 new ClassPathResource("db/migration/V50__artifact_build_origin.sql"),
                 new ClassPathResource("db/migration/V58__merge_build_runs.sql"),
-                new ClassPathResource("db/migration/V68__artifact_source_architecture.sql")).execute(source);
+                new ClassPathResource("db/migration/V68__artifact_source_architecture.sql"),
+                new ClassPathResource("db/migration/V85__artifact_source_toolchains.sql")).execute(source);
         jdbc = new JdbcTemplate(source);
         jdbc.execute("""
                 CREATE TABLE servers(id BIGINT PRIMARY KEY, deleted INT, agent_token_revoked_at TIMESTAMP NULL);
@@ -167,9 +170,57 @@ class ArtifactMergeGateTests {
         var stored = artifacts.uploadFromNode(11, job, PROJECT, MERGE, "java-jar", digest(body),
                 new ByteArrayInputStream(body));
         assertEquals("amd64", stored.sourceArch());
+        assertNull(stored.sourceToolchains());
         jdbc.update("UPDATE node_job_capabilities SET details_json=? FORMAT JSON WHERE server_id=11",
                 "{\"os\":\"linux\",\"arch\":\"arm64\",\"cpus\":2}");
         assertEquals("amd64", artifacts.list(PROJECT).getFirst().sourceArch());
+    }
+
+    @Test
+    void nodeUploadKeepsTheToolchainsReportedAtRegistration() throws Exception {
+        jdbc.update("INSERT INTO node_job_capabilities(server_id,details_json) VALUES (?, ? FORMAT JSON)",
+                11, "{\"os\":\"linux\",\"arch\":\"amd64\",\"cpus\":2,\"toolchains\":[\"jdk21\",\"maven39\"]}");
+        byte[] body = "jar-tools".getBytes(StandardCharsets.UTF_8);
+        String job = UUID.randomUUID().toString();
+        var stored = uploadFromNode(body, MERGE, job);
+        assertEquals("[\"jdk21\",\"maven39\"]", stored.sourceToolchains());
+        assertTrue(new ObjectMapper().registerModule(new JavaTimeModule()).writeValueAsString(stored)
+                .contains("\"sourceToolchains\":[\"jdk21\",\"maven39\"]"));
+        jdbc.update("UPDATE node_job_capabilities SET details_json=? FORMAT JSON WHERE server_id=11",
+                "{\"os\":\"linux\",\"arch\":\"amd64\",\"cpus\":2,\"toolchains\":[\"go\"]}");
+        var again = uploadFromNode(body, MERGE, job);
+        assertEquals(stored.id(), again.id());
+        assertEquals("[\"jdk21\",\"maven39\"]", again.sourceToolchains());
+
+        jdbc.update("UPDATE node_job_capabilities SET details_json=? FORMAT JSON WHERE server_id=11",
+                "{\"os\":\"linux\",\"arch\":\"amd64\",\"cpus\":2,\"toolchains\":[]}");
+        byte[] empty = "jar-empty".getBytes(StandardCharsets.UTF_8);
+        String emptyJob = UUID.randomUUID().toString();
+        var none = uploadFromNode(empty, "b".repeat(40), emptyJob);
+        assertEquals("[]", none.sourceToolchains());
+        jdbc.update("UPDATE node_job_capabilities SET details_json=? FORMAT JSON WHERE server_id=11",
+                "{\"os\":\"linux\",\"arch\":\"amd64\",\"cpus\":2,\"toolchains\":[\"jdk21\"]}");
+        assertEquals("[]", uploadFromNode(empty, "b".repeat(40), emptyJob).sourceToolchains());
+
+        jdbc.update("UPDATE node_job_capabilities SET details_json=? FORMAT JSON WHERE server_id=11",
+                "{\"os\":\"linux\",\"arch\":\"amd64\",\"cpus\":2,\"toolchains\":[\"jdk21\",\"bad label\"]}");
+        var rejected = uploadFromNode("jar-bad".getBytes(StandardCharsets.UTF_8), "e".repeat(40),
+                UUID.randomUUID().toString());
+        assertNull(rejected.sourceToolchains());
+        assertEquals("amd64", rejected.sourceArch());
+    }
+
+    private ArtifactService.Artifact uploadFromNode(byte[] body, String commit, String job) throws Exception {
+        Integer existing = jdbc.queryForObject("SELECT COUNT(*) FROM project_runs WHERE job_id=?", Integer.class, job);
+        if (existing == null || existing == 0) {
+            jdbc.update("""
+                    INSERT INTO project_runs
+                      (job_id, request_id, project_id, created_by, server_id, repository, commit_sha, status, created_at)
+                    VALUES (?,?,1,5,11,'orders',?,'succeeded',CURRENT_TIMESTAMP(6))
+                    """, job, UUID.randomUUID().toString(), commit);
+        }
+        return artifacts.uploadFromNode(11, job, PROJECT, commit, "java-jar", digest(body),
+                new ByteArrayInputStream(body));
     }
 
     private ArtifactService.Artifact upload(String commit, String job) {

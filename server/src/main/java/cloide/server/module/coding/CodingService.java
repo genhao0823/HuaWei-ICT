@@ -3,6 +3,7 @@ package cloide.server.module.coding;
 import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
 import cloide.server.module.project.service.ProjectAccess;
+import cloide.server.module.server.service.ServerDrains;
 import cloide.server.module.gateway.ModelGatewayService;
 import cloide.server.module.repository.SourceBaselineService;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -182,6 +183,11 @@ public class CodingService {
         if (!access.canRun(task.createdBy(),task.projectId(),node)) {
             jdbc.update("UPDATE project_coding_tasks SET status='cancelled' WHERE task_id=?",task.taskId());
             if (gateway() != null) gateway().revokeTask(task.taskId(), "lost_permission");
+            return Map.of("action","idle");
+        }
+        if (active.isEmpty() && ServerDrains.active(jdbc, node)) {
+            jdbc.update("UPDATE project_coding_tasks SET status='cancelled' WHERE task_id=?",task.taskId());
+            if (gateway() != null) gateway().revokeTask(task.taskId(), ServerDrains.REASON);
             return Map.of("action","idle");
         }
         jdbc.update("UPDATE project_coding_tasks SET status='running',worker_id=?,last_seen=? WHERE task_id=?",

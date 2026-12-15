@@ -8,6 +8,7 @@ import cloide.server.module.server.dto.CreateServerRequest;
 import cloide.server.module.server.dto.ServerQueryRequest;
 import cloide.server.module.server.dto.UpdateServerRequest;
 import cloide.server.module.server.dto.UpdateSshHostKeyRequest;
+import cloide.server.module.server.service.ServerDrainService;
 import cloide.server.module.server.service.ServerService;
 import cloide.server.module.server.service.ServerSshService;
 import cloide.server.module.server.vo.ServerStatusVo;
@@ -56,6 +57,7 @@ public class ServerController {
 
     private final ServerService serverService;
     private final ServerSshService serverSshService;
+    private final ServerDrainService drains;
     private final Validator validator;
 
     /**
@@ -397,5 +399,63 @@ public class ServerController {
             @PathVariable("id")
             @Positive Long serverId) {
         return cloide.server.common.ApiResponse.success(serverSshService.listTestHistory(serverId));
+    }
+
+    @Operation(
+            summary = "开始排空节点",
+            description = "Admin only. 进行中的发布和作业可以结束，新的不再开始。重复调用返回原来的开始时间。",
+            operationId = "startServerDrain",
+            security = @SecurityRequirement(name = "bearerAuth"))
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "节点已在排空"),
+            @ApiResponse(responseCode = "401", description = "Bearer JWT is missing, invalid, expired, or no longer authorized (40100)"),
+            @ApiResponse(responseCode = "403", description = "Authenticated user is not an admin (40300)"),
+            @ApiResponse(responseCode = "404", description = "Server does not exist or has been deleted (40400)")
+    })
+    @PostMapping("/{id}/drain")
+    public cloide.server.common.ApiResponse<ServerDrainService.Drain> startDrain(
+            @Parameter(description = "Server ID.")
+            @PathVariable("id")
+            @Positive Long serverId,
+            @AuthenticationPrincipal AuthenticatedUser operator) {
+        return cloide.server.common.ApiResponse.success(drains.start(serverId, operator.id()));
+    }
+
+    @Operation(
+            summary = "停止排空节点",
+            description = "Admin only. 节点恢复接受新的发布和作业。没有排空记录时也成功。",
+            operationId = "stopServerDrain",
+            security = @SecurityRequirement(name = "bearerAuth"))
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "节点已恢复接受新工作"),
+            @ApiResponse(responseCode = "401", description = "Bearer JWT is missing, invalid, expired, or no longer authorized (40100)"),
+            @ApiResponse(responseCode = "403", description = "Authenticated user is not an admin (40300)"),
+            @ApiResponse(responseCode = "404", description = "Server does not exist or has been deleted (40400)")
+    })
+    @DeleteMapping("/{id}/drain")
+    public cloide.server.common.ApiResponse<ServerDrainService.Drain> stopDrain(
+            @Parameter(description = "Server ID.")
+            @PathVariable("id")
+            @Positive Long serverId) {
+        return cloide.server.common.ApiResponse.success(drains.stop(serverId));
+    }
+
+    @Operation(
+            summary = "查看节点是否在排空",
+            description = "Admin only. 只读排空记录，不探测节点上的进程。",
+            operationId = "getServerDrain",
+            security = @SecurityRequirement(name = "bearerAuth"))
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "排空状态"),
+            @ApiResponse(responseCode = "401", description = "Bearer JWT is missing, invalid, expired, or no longer authorized (40100)"),
+            @ApiResponse(responseCode = "403", description = "Authenticated user is not an admin (40300)"),
+            @ApiResponse(responseCode = "404", description = "Server does not exist or has been deleted (40400)")
+    })
+    @GetMapping("/{id}/drain")
+    public cloide.server.common.ApiResponse<ServerDrainService.Drain> drain(
+            @Parameter(description = "Server ID.")
+            @PathVariable("id")
+            @Positive Long serverId) {
+        return cloide.server.common.ApiResponse.success(drains.get(serverId));
     }
 }

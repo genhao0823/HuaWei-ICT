@@ -68,10 +68,11 @@ class OperationsTests {
             var migrations = new ResourceDatabasePopulator();
             for (String file : List.of("V38__project_members_environments_and_nodes.sql","V42__project_artifacts_and_releases.sql",
                     "V50__artifact_build_origin.sql","V68__artifact_source_architecture.sql","V69__release_holds.sql",
-                    "V70__release_migration_phase.sql","V71__service_config_versions.sql",
+                    "V70__release_migration_phase.sql","V71__service_config_versions.sql","V84__release_delivery.sql",
                     "V43__project_coding_tasks.sql","V49__project_alert_maintenance.sql","V55__coding_snapshot_baselines.sql",
                     "V57__middleware_operations.sql","V66__middleware_operation_alert.sql",
                     "V78__project_service_dependencies.sql","V79__project_connection_checks.sql",
+                    "V87__server_drains.sql",
                     "V80__project_alert_diagnoses.sql","V81__alert_diagnosis_log_excerpt.sql",
                     "V82__alert_diagnosis_metric_excerpt.sql","V83__alert_diagnosis_recovery_excerpt.sql")) {
                 migrations.addScript(new ClassPathResource("db/migration/"+file));
@@ -178,6 +179,10 @@ class OperationsTests {
     @AfterEach void logout() { SecurityContextHolder.clearContext(); }
 
     private String release(int generation,String status,String claimed,String reported,String previous) {
+        return release(generation, status, claimed, reported, previous, "http");
+    }
+
+    private String release(int generation,String status,String claimed,String reported,String previous,String delivery) {
         String id=UUID.randomUUID().toString(), artifact=UUID.randomUUID().toString();
         jdbc.update("""
                 INSERT INTO project_artifacts(id,project_id,run_id,repository,commit_sha,kind,sha256,byte_count,uploaded_by,created_at)
@@ -186,9 +191,9 @@ class OperationsTests {
                 artifact,UUID.randomUUID().toString(),Integer.toString(generation).repeat(40),Integer.toString(generation).repeat(64));
         jdbc.update("""
                 INSERT INTO project_releases(id,request_id,project_id,environment,service,server_id,generation,action,
-                artifact_id,previous_healthy_id,status,requested_by,created_at,claimed_at,reported_at)
-                VALUES(?,?,10,'test','api',11,?,'deploy',?,?,?,2,?,?,?)
-                """,id,UUID.randomUUID().toString(),generation,artifact,previous,status,claimed,claimed,reported);
+                artifact_id,previous_healthy_id,status,requested_by,created_at,claimed_at,reported_at,delivery)
+                VALUES(?,?,10,'test','api',11,?,'deploy',?,?,?,2,?,?,?,?)
+                """,id,UUID.randomUUID().toString(),generation,artifact,previous,status,claimed,claimed,reported,delivery);
         return id;
     }
     private void login(long id) {
@@ -199,10 +204,12 @@ class OperationsTests {
     @Test void frozenAttributionAndEvidenceDistinguishCurrentHealthyFromDesiredAndTimeCorrelation() throws Exception {
         mvc.perform(get(OPS+"/topology")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data[1].healthyRelease").value(current))
-                .andExpect(jsonPath("$.data[1].desiredRelease").value(later));
+                .andExpect(jsonPath("$.data[1].desiredRelease").value(later))
+                .andExpect(jsonPath("$.data[1].delivery").value("http"));
         mvc.perform(get(OPS+"/alerts/51")).andExpect(status().isOk()).andExpect(jsonPath("$.data.nearby.length()").value(2))
                 .andExpect(jsonPath("$.data.nearby[0].id").value(later))
                 .andExpect(jsonPath("$.data.healthyAtAlert[0].id").value(current))
+                .andExpect(jsonPath("$.data.healthyAtAlert[0].delivery").value("http"))
                 .andExpect(jsonPath("$.data.actions.length()").value(0))
                 .andExpect(jsonPath("$.data.recoveries.length()").value(1))
                 .andExpect(jsonPath("$.data.recoveries[0].operationId").value("44444444-4444-4444-4444-444444444444"))
@@ -215,6 +222,33 @@ class OperationsTests {
         mvc.perform(get("/api/projects/20/operations/alerts/51")).andExpect(status().isNotFound());
         mvc.perform(get("/api/projects/20/operations/alerts")).andExpect(jsonPath("$.data.length()").value(0));
         mvc.perform(get(OPS+"/alerts")).andExpect(status().isNotFound());
+    }
+
+    @Test void consumerHealthyLeavesTheHttpReleaseInTheServingLists() throws Exception {
+        String consumer = release(4, "healthy", "2026-11-12 09:50:00", "2026-11-12 09:50:00", current, "consumer");
+        mvc.perform(get(OPS + "/alerts/51")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.healthyAtAlert[?(@.delivery=='http')].id",
+                        org.hamcrest.Matchers.contains(current)))
+                .andExpect(jsonPath("$.data.healthyAtAlert[?(@.delivery=='consumer')].id",
+                        org.hamcrest.Matchers.contains(consumer)))
+                .andExpect(jsonPath("$.data.nearby[?(@.id=='" + consumer + "')].delivery",
+                        org.hamcrest.Matchers.contains("consumer")));
+        mvc.perform(get(OPS + "/topology")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[?(@.serverId==11 && @.delivery=='http')].healthyRelease",
+                        org.hamcrest.Matchers.contains(current)))
+                .andExpect(jsonPath("$.data[?(@.serverId==11 && @.delivery=='http')].desiredRelease",
+                        org.hamcrest.Matchers.contains(later)))
+                .andExpect(jsonPath("$.data[?(@.serverId==11 && @.delivery=='consumer')].healthyRelease",
+                        org.hamcrest.Matchers.contains(consumer)))
+                .andExpect(jsonPath("$.data[?(@.serverId==11 && @.delivery=='consumer')].desiredRelease",
+                        org.hamcrest.Matchers.contains(consumer)));
+        login(3);
+        mvc.perform(post(OPS + "/alerts/51/diagnoses").contentType("application/json")
+                        .content("{\"requestId\":\"" + UUID.randomUUID() + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.suggestedAction").value("repair"))
+                .andExpect(jsonPath("$.data.releaseId").value(current))
+                .andExpect(jsonPath("$.data.summary", org.hamcrest.Matchers.containsString("投递方式 http")));
     }
 
     @Test void topologyListsRegisteredMiddlewareAndDiskAlertsNameThatNode() throws Exception {
@@ -306,6 +340,26 @@ class OperationsTests {
                 .andExpect(jsonPath("$.data.middleware[1].directoryFreeBytes").value(20))
                 .andExpect(jsonPath("$.data.middleware[2].directoryFreeBytes").value(1));
         mvc.perform(get(OPS + "/alerts/51")).andExpect(jsonPath("$.data.middleware.length()").value(0));
+    }
+
+    @Test void drainingNodeDoesNotHandOutAQueuedConnectionCheck() {
+        jdbc.update("INSERT INTO server_drains(server_id,requested_by,requested_at) VALUES (11,1,CURRENT_TIMESTAMP(6))");
+        jdbc.update("""
+                INSERT INTO project_connection_checks
+                  (check_id,project_id,dependency_id,request_id,actor_id,app_server_id,listen_host,listen_port,
+                   status,deadline,created_at)
+                VALUES ('check-drain',10,1,?,2,11,'10.8.0.4',5432,'queued',CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6))
+                """, UUID.randomUUID().toString());
+        assertThat(checks.next(11L)).isEmpty();
+        assertThat(jdbc.queryForObject(
+                "SELECT status FROM project_connection_checks WHERE check_id='check-drain'", String.class))
+                .isEqualTo("cancelled");
+        jdbc.update("""
+                UPDATE project_connection_checks SET status='accepted', detail=NULL
+                WHERE check_id='check-drain'
+                """);
+        var dispatched = checks.next(11L).orElseThrow();
+        assertThat(dispatched.payload().get("check_id")).isEqualTo("check-drain");
     }
 
     private void backup(long instanceId, String evidence) {
@@ -436,6 +490,46 @@ class OperationsTests {
                 .andExpect(jsonPath("$.data.length()").value(1));
     }
 
+    @Test void consumerReleaseLeavesTheHttpNodeOnTheConnectionCheck() throws Exception {
+        jdbc.update("INSERT INTO servers VALUES(13,'api',0,'online'),(14,'worker',0,'online')");
+        jdbc.update("INSERT INTO project_nodes VALUES(13,10,'test'),(14,10,'test')");
+        String artifact = jdbc.queryForObject(
+                "SELECT artifact_id FROM project_releases WHERE id=?", String.class, later);
+        jdbc.update("""
+                INSERT INTO project_releases(id,request_id,project_id,environment,service,server_id,generation,action,
+                artifact_id,status,requested_by,created_at,delivery)
+                VALUES ('rel-http',?,10,'test','api',13,4,'deploy',?,'healthy',2,CURRENT_TIMESTAMP(6),'http'),
+                       ('rel-consumer',?,10,'test','api',14,5,'deploy',?,'healthy',2,CURRENT_TIMESTAMP(6),'consumer')
+                """, UUID.randomUUID().toString(), artifact, UUID.randomUUID().toString(), artifact);
+        jdbc.update("INSERT INTO release_targets VALUES(10,'test','worker',1)");
+        jdbc.update("""
+                INSERT INTO project_releases(id,request_id,project_id,environment,service,server_id,generation,action,
+                artifact_id,status,requested_by,created_at,delivery)
+                VALUES ('rel-only-consumer',?,10,'test','worker',14,1,'deploy',?,'healthy',2,CURRENT_TIMESTAMP(6),'consumer')
+                """, UUID.randomUUID().toString(), artifact);
+        jdbc.update("""
+                INSERT INTO project_middleware_instances
+                  (project_id,server_id,name,kind,instance_path,created_by,created_at)
+                VALUES (10,11,'orders-pg','postgres','/srv/cloide/orders-pg',2,CURRENT_TIMESTAMP(6))
+                """);
+        long postgres = jdbc.queryForObject(
+                "SELECT id FROM project_middleware_instances WHERE name='orders-pg'", Long.class);
+        backup(postgres, "{\"sha256\":\"" + "ab".repeat(32) + "\",\"bytes\":4,\"listenHost\":\"10.8.0.4\",\"listenPort\":5432}");
+        login(3);
+        long api = dependencyId(mvc.perform(post(OPS + "/dependencies").contentType("application/json")
+                .content(dependency(postgres, "test", "api"))).andExpect(status().isOk()));
+        long worker = dependencyId(mvc.perform(post(OPS + "/dependencies").contentType("application/json")
+                .content(dependency(postgres, "test", "worker"))).andExpect(status().isOk()));
+        mvc.perform(post(OPS + "/dependencies/" + api + "/connection-checks")
+                .contentType("application/json").content("{\"requestId\":\"" + UUID.randomUUID() + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.appServerId").value(13));
+        mvc.perform(post(OPS + "/dependencies/" + worker + "/connection-checks")
+                .contentType("application/json").content("{\"requestId\":\"" + UUID.randomUUID() + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.appServerId").value(14));
+    }
+
     private long dependencyId(ResultActions result) throws Exception {
         Number id = com.jayway.jsonpath.JsonPath.read(result.andReturn().getResponse().getContentAsString(), "$.data.id");
         return id.longValue();
@@ -487,7 +581,8 @@ class OperationsTests {
                 .andExpect(status().isConflict());
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM project_coding_tasks", Integer.class)).isOne();
         assertThat(jdbc.queryForObject("SELECT base_sha FROM project_coding_tasks", String.class)).isEqualTo("2".repeat(40));
-        assertThat(jdbc.queryForObject("SELECT prompt FROM project_coding_tasks", String.class)).contains("没有调用模型");
+        assertThat(jdbc.queryForObject("SELECT prompt FROM project_coding_tasks", String.class))
+                .contains("没有调用模型").contains("投递方式 http").contains(current);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM project_alert_actions", Integer.class)).isOne();
         login(5);
         mvc.perform(post(OPS + "/alerts/51/diagnoses").contentType("application/json")
@@ -795,6 +890,27 @@ class OperationsTests {
                 .andExpect(jsonPath("$.data.status").value("rejected"));
         action(UUID.randomUUID().toString(), "repair", current, 12L).andExpect(status().isOk());
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM project_coding_tasks", Integer.class)).isEqualTo(2);
+    }
+
+    @Test void repairPromptNamesTheFrozenDelivery() throws Exception {
+        jdbc.update("UPDATE project_releases SET delivery='consumer' WHERE id=?", current);
+        login(3);
+        String consumerRequest = UUID.randomUUID().toString();
+        action(consumerRequest, "repair", current, 12L).andExpect(status().isOk());
+        assertThat(promptFor(consumerRequest)).contains("投递方式 consumer").contains(current)
+                .doesNotContain("投递方式 http");
+        jdbc.update("UPDATE project_releases SET delivery='' WHERE id=?", current);
+        String blankRequest = UUID.randomUUID().toString();
+        action(blankRequest, "repair", current, 12L).andExpect(status().isOk());
+        assertThat(promptFor(blankRequest)).contains("投递方式 http").doesNotContain("投递方式 consumer");
+    }
+
+    private String promptFor(String requestId) {
+        return jdbc.queryForObject("""
+                SELECT t.prompt FROM project_coding_tasks t
+                JOIN project_alert_actions a ON a.result_id=t.task_id
+                WHERE a.request_id=?
+                """, String.class, requestId);
     }
 
     @Test void idempotentRepairUsesVerifiedReleaseCommitAndRequiresDevelopmentNode() throws Exception {

@@ -81,7 +81,8 @@ class SourceSyncTests {
                 new ClassPathResource("db/migration/V44__project_github_repositories.sql"),
                 new ClassPathResource("db/migration/V51__repository_source_identity.sql"),
                 new ClassPathResource("db/migration/V59__repository_entry_origin.sql"),
-                new ClassPathResource("db/migration/V53__source_syncs.sql")).execute(db);
+                new ClassPathResource("db/migration/V53__source_syncs.sql"),
+                new ClassPathResource("db/migration/V87__server_drains.sql")).execute(db);
         // ProjectAccess.canRun 读的四张表分散在 V1、V2、V38 和后续 ALTER 里，这里只建它用到的列：
         // 发起人 5 是项目 1 的开发者，节点 2 以 test 环境分配给项目 1。
         jdbc.execute("CREATE TABLE users(id BIGINT PRIMARY KEY, role VARCHAR(20) NOT NULL, review_status VARCHAR(20) NOT NULL)");
@@ -200,6 +201,16 @@ class SourceSyncTests {
         when(capabilities.supportsAction(1,3,"source.sync.v1")).thenReturn(false);
         var error=assertThrows(BusinessException.class,()->service.create(1,UUID.randomUUID(),snapshot.snapshotId(),3));
         assertEquals(ErrorCode.SOURCE_SYNC_CAPABILITY_MISSING,error.getErrorCode());
+    }
+
+    @Test void drainingNodeDoesNotPrepareAQueuedSync() {
+        var view = createSync();
+        jdbc.update("INSERT INTO server_drains(server_id,requested_by,requested_at) VALUES (2,5,CURRENT_TIMESTAMP(6))");
+        service.prepareNext();
+        var stopped = service.read(1, view.syncId());
+        assertEquals("cancelled", stopped.state());
+        assertEquals("node_draining", stopped.lastError());
+        assertTrue(service.next(2).isEmpty());
     }
 
     @Test void prepareProducesVerifiableBundleAndDispatchEnvelope() throws Exception {

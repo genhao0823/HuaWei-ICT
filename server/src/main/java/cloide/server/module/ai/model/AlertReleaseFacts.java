@@ -7,5 +7,5 @@ public record AlertReleaseFacts(long alertId, String metric, String level, Strin
         String thresholdValue, List<Candidate> releases, String logExcerpt, String metricExcerpt,
         String recoveryExcerpt) {
     public record Candidate(String id, String service, String status, String commitSha, String previousHealthyId,
-            String place) {}
+            String delivery, String place) {}
 }

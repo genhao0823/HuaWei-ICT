@@ -53,10 +53,21 @@ public class AcceptanceService {
     public record TaskEvidence(String taskId, long createdBy, String status, String permissionMode,
             List<Approval> approvals) {}
     public record MergeEvidence(String id, String status, String mergeSha, String snapshotId, String jobId) {}
-    public record JobEvidence(String jobId, String status, Integer exitCode, String commitSha) {}
+    /**
+     * reportSha256 覆盖退出码、终态报告和按序号排列的日志分段。
+     * 新汇总的作业一定带上它。更早冻结的 JSON 没有这个字段，读出来保持 null。
+     * 原文留在作业上，不抄进签收 JSON。
+     */
+    public record JobEvidence(String jobId, String status, Integer exitCode, String commitSha, String reportSha256) {}
+    /** 一条已经落下的日志分段。摘要按 seq 排序，不按插入先后。 */
+    record ReportSegment(int seq, String text) {}
     public record ArtifactEvidence(String artifactId, String sha256, String commitSha, Long sourceNodeId) {}
+    /**
+     * delivery 是这次发布冻结的链接。新汇总的行一定是 http 或 consumer。
+     * 更早冻结的 JSON 没有这个字段，读出来保持 null，不改写成 http。
+     */
     public record ReleaseEvidence(String releaseId, String environment, String service, String status,
-            String artifactId) {}
+            String artifactId, String delivery) {}
     /**
      * measuredUsage 是 B1 网关账本的实测值（V62 之后签收的记录才有；更早冻结的证据读出为 null）。
      * 未走网关的任务 source 为 none，此时只能依赖申报值。
@@ -298,11 +309,7 @@ public class AcceptanceService {
         if (merge.mergeSha() == null) {
             gaps.add("merge_sha_unconfirmed");
         }
-        JobEvidence job = merge.jobId() == null ? null : jdbc.query("""
-                SELECT job_id, status, exit_code, commit_sha FROM project_runs WHERE project_id=? AND job_id=?
-                """, (rs, i) -> new JobEvidence(rs.getString("job_id"), rs.getString("status"),
-                        rs.getObject("exit_code") == null ? null : rs.getInt("exit_code"), rs.getString("commit_sha")),
-                projectId, merge.jobId()).stream().findFirst().orElse(null);
+        JobEvidence job = merge.jobId() == null ? null : jobEvidence(projectId, merge.jobId());
         List<ArtifactEvidence> artifacts = List.of();
         List<ReleaseEvidence> releases = List.of();
         if (job == null) {
@@ -319,12 +326,13 @@ public class AcceptanceService {
                             rs.getObject("source_node_id") == null ? null : rs.getLong("source_node_id")),
                     projectId, job.jobId());
             releases = jdbc.query("""
-                    SELECT r.id, r.environment, r.service, r.status, r.artifact_id
+                    SELECT r.id, r.environment, r.service, r.status, r.artifact_id, r.delivery
                     FROM project_releases r
                     JOIN project_artifacts a ON a.id=r.artifact_id AND a.project_id=r.project_id
                     WHERE r.project_id=? AND a.run_id=? ORDER BY r.created_at, r.id
                     """, (rs, i) -> new ReleaseEvidence(rs.getString("id"), rs.getString("environment"),
-                            rs.getString("service"), rs.getString("status"), rs.getString("artifact_id")),
+                            rs.getString("service"), rs.getString("status"), rs.getString("artifact_id"),
+                            linkOf(rs.getString("delivery"))),
                     projectId, job.jobId());
         }
         if (job != null && artifacts.isEmpty()) {
@@ -333,11 +341,19 @@ public class AcceptanceService {
         if (merge.mergeSha() != null && artifacts.stream().anyMatch(a -> !merge.mergeSha().equals(a.commitSha()))) {
             gaps.add("artifact_commit_mismatch");
         }
-        if (releases.stream().noneMatch(r -> "test".equals(r.environment()) && "healthy".equals(r.status()))) {
+        // 站点缺口只看非消费者链接。健康的消费者不能代替仍未健康的站点。
+        // 消费者缺口只在这一环境已经有消费者发布、且其中没有健康发布时出现，没有尝试过就不列。
+        if (!healthyOn(releases, "test", false)) {
             gaps.add("test_release_missing");
         }
-        if (releases.stream().noneMatch(r -> "prod".equals(r.environment()) && "healthy".equals(r.status()))) {
+        if (consumerOpen(releases, "test")) {
+            gaps.add("test_consumer_release_missing");
+        }
+        if (!healthyOn(releases, "prod", false)) {
             gaps.add("prod_release_missing");
+        }
+        if (consumerOpen(releases, "prod")) {
+            gaps.add("prod_consumer_release_missing");
         }
         // 没有编码任务时无从定位网关调用，与“未走网关”同样记为 source=none；null 只留给 V62 前冻结的证据。
         MeasuredUsage measured = task == null ? ModelUsageLedger.NONE : usage.measure(projectId, task.taskId());
@@ -460,12 +476,85 @@ public class AcceptanceService {
         }
     }
 
+    /** 缺省按站点。只用于新汇总；旧冻结 JSON 的 null 不经过这里。 */
+    private static String linkOf(String delivery) {
+        return delivery == null || delivery.isBlank() ? "http" : delivery;
+    }
+
+    private static boolean healthyOn(List<ReleaseEvidence> releases, String environment, boolean consumer) {
+        return releases.stream().anyMatch(release -> environment.equals(release.environment())
+                && "healthy".equals(release.status())
+                && consumer == "consumer".equals(release.delivery()));
+    }
+
+    private static boolean consumerOpen(List<ReleaseEvidence> releases, String environment) {
+        boolean attempted = releases.stream().anyMatch(release -> environment.equals(release.environment())
+                && "consumer".equals(release.delivery()));
+        return attempted && !healthyOn(releases, environment, true);
+    }
+
     private Evidence read(String value) {
         try {
             return json.readValue(value, Evidence.class);
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("frozen acceptance evidence is unreadable", e);
         }
+    }
+
+    /**
+     * 签收要钉住的是当时的报告字节，不是把可能含口令的输出再抄一份。
+     * 分段正文里可以有换行和空字节，所以每段先标是否为空，再写长度。
+     * 空字符串和没有这段不是同一段；只哈希终态 output 会漏掉后面的日志分段。
+     */
+    static String reportSha256(Integer exitCode, String output, List<ReportSegment> logs) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            field(digest, exitCode == null ? null : Integer.toString(exitCode));
+            field(digest, output);
+            for (ReportSegment log : logs) {
+                field(digest, Integer.toString(log.seq()));
+                field(digest, log.text());
+            }
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    private JobEvidence jobEvidence(long projectId, String jobId) {
+        var rows = jdbc.query("""
+                SELECT status, exit_code, commit_sha, output FROM project_runs
+                WHERE project_id=? AND job_id=?
+                """, (rs, i) -> new Object[] {rs.getString("status"),
+                        rs.getObject("exit_code") == null ? null : rs.getInt("exit_code"),
+                        rs.getString("commit_sha"), rs.getString("output")}, projectId, jobId);
+        if (rows.isEmpty()) {
+            return null;
+        }
+        var row = rows.getFirst();
+        Integer exitCode = (Integer) row[1];
+        String output = (String) row[3];
+        // job_id 在作业表上唯一。这里的编号来自本项目的合并运行，别的作业的分段不会进来。
+        var logs = jdbc.query("""
+                SELECT seq, log_text FROM project_run_logs WHERE job_id=? ORDER BY seq
+                """, (rs, i) -> new ReportSegment(rs.getInt("seq"), rs.getString("log_text")), jobId);
+        return new JobEvidence(jobId, (String) row[0], exitCode, (String) row[2],
+                reportSha256(exitCode, output, logs));
+    }
+
+    private static void field(MessageDigest digest, String value) {
+        if (value == null) {
+            digest.update((byte) 0);
+            return;
+        }
+        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        digest.update((byte) 1);
+        digest.update(new byte[] {
+                (byte) (bytes.length >>> 24),
+                (byte) (bytes.length >>> 16),
+                (byte) (bytes.length >>> 8),
+                (byte) bytes.length});
+        digest.update(bytes);
     }
 
     static String sha256(String value) {

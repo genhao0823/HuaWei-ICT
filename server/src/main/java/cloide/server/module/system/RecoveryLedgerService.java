@@ -22,6 +22,10 @@ public class RecoveryLedgerService {
     static final int PAGE = 32;
     /** 秒始终写出。OffsetDateTime 默认格式会在整秒时省掉 :00。 */
     private static final DateTimeFormatter INSTALLED_AT = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXXX");
+    /**
+     * 同一节点、同一服务的站点链接和消费者链接各留代次最高的健康发布。
+     * 后健康的消费者不能把仍留在站点上的版本从这份名单里拿掉。
+     */
     private static final String CURRENT_HEALTHY = """
              FROM project_releases r
              JOIN project_artifacts a ON a.id=r.artifact_id AND a.project_id=r.project_id
@@ -30,6 +34,7 @@ public class RecoveryLedgerService {
                SELECT 1 FROM project_releases newer
                WHERE newer.project_id=r.project_id AND newer.environment=r.environment
                  AND newer.service=r.service AND newer.server_id=r.server_id
+                 AND newer.delivery=r.delivery
                  AND newer.status='healthy' AND newer.generation>r.generation)
             """;
 
@@ -53,7 +58,7 @@ public class RecoveryLedgerService {
     public record TokenRevocations(long total, boolean truncated, List<Long> serverIds) {}
 
     public record Deployment(String releaseId, long projectId, long serverId, String environment, String service,
-            long generation, String sha256) {}
+            long generation, String sha256, String delivery) {}
 
     public record Deployments(long total, boolean truncated, List<Deployment> items) {}
 
@@ -89,7 +94,8 @@ public class RecoveryLedgerService {
         return new Ledger(recoveryMode, "database_only", revokedTokens(),
                 open("project_runs", "job_id", "commit_sha",
                         "status IN ('dispatched','running','cancelling','uncertain')"),
-                open("project_releases", "id", "CONCAT(environment,' ',service)",
+                open("project_releases", "id",
+                        "CONCAT(environment,' ',service,' ',CASE WHEN delivery='consumer' THEN 'consumer' ELSE 'http' END)",
                         "status IN ('queued','applying','uncertain')"),
                 open("source_syncs", "sync_id", "commit_sha",
                         "status IN ('queued','preparing','transferring','verifying','cancelling','uncertain')"),
@@ -105,11 +111,11 @@ public class RecoveryLedgerService {
     private Deployments deployments() {
         long total = jdbc.queryForObject("SELECT COUNT(*)" + CURRENT_HEALTHY, Long.class);
         List<Deployment> rows = jdbc.query("""
-                SELECT r.id, r.project_id, r.server_id, r.environment, r.service, r.generation, a.sha256
+                SELECT r.id, r.project_id, r.server_id, r.environment, r.service, r.generation, a.sha256, r.delivery
                 """ + CURRENT_HEALTHY + " ORDER BY r.created_at, r.id LIMIT " + (PAGE + 1),
                 (rs, row) -> new Deployment(rs.getString("id"), rs.getLong("project_id"), rs.getLong("server_id"),
                         rs.getString("environment"), rs.getString("service"), rs.getLong("generation"),
-                        rs.getString("sha256")));
+                        rs.getString("sha256"), rs.getString("delivery")));
         boolean truncated = rows.size() > PAGE;
         if (truncated) {
             rows = List.copyOf(rows.subList(0, PAGE));

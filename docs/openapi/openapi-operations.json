@@ -26,7 +26,7 @@
       "get": {
         "operationId": "listProjectServiceTopology",
         "summary": "列出已分配节点上的发布，以及已登记的中间件实例",
-        "description": "发布行的 role 是 release。中间件行的 role 是 middleware，service 是实例类型，productImage 来自该实例最近一次成功备份；没有镜像时为空。directoryFreeBytes 是节点最近一次上报里，盖住实例目录的最长挂载点的剩余字节；没有新鲜上报时为空。不表示升级已经开始，也不表示端口已经连通。",
+        "description": "发布行的 role 是 release。同一服务的 http 和 consumer 各占一行，delivery 标明链接；没有发布时 delivery 为空。中间件行的 role 是 middleware，service 是实例类型，delivery 为空，productImage 来自该实例最近一次成功备份；没有镜像时为空。directoryFreeBytes 是节点最近一次上报里，盖住实例目录的最长挂载点的剩余字节；没有新鲜上报时为空。不表示升级已经开始，也不表示端口已经连通。",
         "responses": {
           "200": {
             "description": "成功",
@@ -296,7 +296,7 @@
       "get": {
         "operationId": "listProjectAlertDiagnoses",
         "summary": "列出这条告警的诊断草案",
-        "description": "草案在创建时冻结当时的健康版本和近 30 分钟发布。文本由这些记录拼出，不是模型输出。",
+        "description": "草案在创建时冻结当时的健康版本和近 30 分钟发布。健康版本按 http 与 consumer 分列。文本由这些记录拼出，不是模型输出。",
         "responses": {
           "200": {
             "description": "成功",
@@ -360,7 +360,7 @@
       "post": {
         "operationId": "acceptProjectAlertDiagnosis",
         "summary": "接受草案并建立冻结发布上的修复任务或回滚",
-        "description": "只执行草案里已经写下的动作和发布。修复要另给开发节点。回滚要项目负责人。只观察的草案不能接受。同一告警已经接受过一份草案时，这一次保持 drafted，不再建立修复任务或回滚。直接调用处置接口不受这一次限制。",
+        "description": "只执行草案里已经写下的动作和发布。修复要另给开发节点。回滚要项目负责人。只观察的草案不能接受。同一告警已经接受过一份草案时，这一次保持 drafted，不再建立修复任务或回滚。直接调用处置接口不受这一次限制。修复任务的提示写明草案所冻结发布的投递方式，未记下时按 http。",
         "requestBody": {
           "required": true,
           "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AlertDiagnosisDecision" } } }
@@ -572,7 +572,7 @@
       "post": {
         "operationId": "recordDependencyConnectionCheck",
         "summary": "请发布所在节点拨一次已上报的监听地址",
-        "description": "请求只带幂等标识。地址取最近一次成功备份回执里的监听地址，结果由节点拨测写入。没有这份地址，或这个服务还没有发布到某台节点时拒绝。不表示应用账号已经登录。",
+        "description": "请求只带幂等标识。地址取最近一次成功备份回执里的监听地址，结果由节点拨测写入。节点是这个服务最近一次站点发布所在的机器；只有消费者发布时才拨消费者那台。没有这份地址，或这个服务还没有发布到某台节点时拒绝。不表示应用账号已经登录。",
         "requestBody": {
           "required": true,
           "content": {
@@ -676,6 +676,12 @@
             "format": "date-time",
             "nullable": true,
             "description": "这份剩余字节的采集时间，UTC。没有字节数时为空"
+          },
+          "delivery": {
+            "type": "string",
+            "enum": ["http", "consumer"],
+            "nullable": true,
+            "description": "发布行是 http 或 consumer。中间件行和没有发布的节点为空"
           }
         },
         "required": [
@@ -695,7 +701,8 @@
           "instancePath",
           "productImage",
           "directoryFreeBytes",
-          "directorySampledAt"
+          "directorySampledAt",
+          "delivery"
         ]
       },
       "Alert": {
@@ -794,6 +801,11 @@
             "type": "string",
             "format": "date-time",
             "description": "UTC"
+          },
+          "delivery": {
+            "type": "string",
+            "enum": ["http", "consumer"],
+            "description": "这条发布冻结的链接。旧发布是 http"
           }
         },
         "required": [
@@ -806,7 +818,8 @@
           "previousHealthyId",
           "claimedAt",
           "reportedAt",
-          "matchedAt"
+          "matchedAt",
+          "delivery"
         ]
       },
       "Action": {

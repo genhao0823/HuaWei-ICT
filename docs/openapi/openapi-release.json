@@ -244,7 +244,7 @@
       ],
       "post": {
         "operationId": "createProjectRelease",
-        "summary": "串行申请发布。生产须由管理员选择构建节点登记的制品，且已取得同服务同制品的测试健康回执",
+        "summary": "串行申请发布。生产须由管理员选择构建节点登记的制品，已取得同服务同链接的测试健康回执，并持有未过期且对象相同的生产授权。服务已记下中间件依赖时，还要有 24 小时内拨通的检查",
         "requestBody": {
           "required": true,
           "content": {
@@ -295,7 +295,7 @@
             "description": "指定范围内未找到资源"
           },
           "409": {
-            "description": "状态冲突、数据损坏、幂等冲突或未满足提升条件。制品登记架构与目标节点当前架构都不为空且不相等时，data 含 artifactArch、targetArch、sourceNodeId、targetServerId 和 reason=architecture_mismatch，并且不新增发布。服务处于暂停时，data 为 ReleaseHold 且 paused 为 true，同样不新增发布。migration 为 contract 但还没有健康的 expand 时，data 为 MigrationGate 且 reason=contract_without_expand，不新增发布。configVersionId 属于别的环境或服务时，data 为 ConfigBinding 且 reason=config_environment，不新增发布"
+            "description": "状态冲突、数据损坏、幂等冲突或未满足提升条件。制品登记架构与目标节点当前架构都不为空且不相等时，data 含 artifactArch、targetArch、sourceNodeId、targetServerId 和 reason=architecture_mismatch，并且不新增发布。服务处于暂停时，data 为 ReleaseHold 且 paused 为 true，同样不新增发布。migration 为 contract 但还没有健康的 expand 时，data 为 MigrationGate 且 reason=contract_without_expand，不新增发布。configVersionId 属于别的环境或服务时，data 为 ConfigBinding 且 reason=config_environment，不新增发布。delivery 为 consumer 但制品不是 java-jar 时，data 为 DeliveryGate 且 reason=consumer_requires_jar，不新增发布。同一条链接上还没有这次制品的健康测试发布时，data 为 PromotionGate 且 reason=test_link_missing，不新增发布。测试里只健康了另一条链接不能代替。人工上传没有构建节点来源时仍是空的 409。服务已记下依赖但没有 24 小时内、由仍分配在该环境的节点拨通的检查时，data 为 DependencyGate 且 reason=dependency_unverified，不新增发布。最近一次拨测失败时 reason=dependency_unreachable。没有依赖时不使用这个门。回滚不使用这个门。目标节点正在排空时，data 为 NodeDrain 且 reason=node_draining，新的发布和回滚都不增加代次。已经认领的发布仍可结束。"
           }
         }
       },
@@ -437,7 +437,7 @@
             "description": "指定范围内未找到资源"
           },
           "409": {
-            "description": "状态冲突、数据损坏、幂等冲突或未满足提升条件。上一健康制品的登记架构与该节点当前架构都不为空且不相等时，data 含 artifactArch、targetArch、sourceNodeId、targetServerId 和 reason=architecture_mismatch，当前健康版本保持不变。服务处于暂停时，data 为 ReleaseHold 且 paused 为 true，当前健康版本同样保持不变。最近一次健康的结构声明已是 contract 时，data 为 MigrationGate 且 reason=schema_contracted，当前健康版本保持不变"
+            "description": "状态冲突、数据损坏、幂等冲突或未满足提升条件。上一健康制品的登记架构与该节点当前架构都不为空且不相等时，data 含 artifactArch、targetArch、sourceNodeId、targetServerId 和 reason=architecture_mismatch，当前健康版本保持不变。服务处于暂停时，data 为 ReleaseHold 且 paused 为 true，当前健康版本同样保持不变。最近一次健康的结构声明已是 contract 时，data 为 MigrationGate 且 reason=schema_contracted，当前健康版本保持不变。当前发布是 consumer 但上一健康制品不是 java-jar 时，data 为 DeliveryGate 且 reason=consumer_requires_jar，当前健康版本保持不变"
           }
         }
       }
@@ -613,7 +613,7 @@
     "/api/release-agent/next": {
       "get": {
         "operationId": "claimNodeRelease",
-        "summary": "节点认领待执行发布；无可认领任务时 data 为 null。三个筛选项须一起提供或一起省略",
+        "summary": "节点认领与自己同一条链接的待执行发布；无可认领任务时 data 为 null。项目、环境、服务三个筛选项须一起提供或一起省略。未传 delivery 只认领 HTTP，不会把消费者发布交给站点执行器",
         "security": [
           {
             "nodeToken": []
@@ -658,6 +658,19 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "delivery",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "http",
+                "consumer"
+              ]
+            },
+            "description": "执行器本机的投递方式。省略时按 http，只返回站点发布"
           }
         ],
         "responses": {
@@ -939,7 +952,7 @@
       ],
       "get": {
         "operationId": "getReleaseChanges",
-        "summary": "对照这次发布和上一健康发布的提交，并点名变化路径",
+        "summary": "对照这次发布和上一健康发布的提交，并点名变化路径和各自的投递方式",
         "responses": {
           "200": {
             "description": "成功。reason 为空表示已向当前绑定的仓库取过路径。补丁正文不返回。",
@@ -978,7 +991,7 @@
       ],
       "get": {
         "operationId": "listDeploymentsByCommit",
-        "summary": "按提交反查本项目里用过这份提交的发布",
+        "summary": "按提交反查本项目里用过这份提交的发布，并标明每条落点的投递方式",
         "responses": {
           "200": {
             "description": "成功。没有发布时列表为空，不表示其他项目是否使用过该提交。",
@@ -1023,10 +1036,10 @@
       ],
       "get": {
         "operationId": "listNodeActiveVersions",
-        "summary": "按当前分配的节点列出该服务仍在服务的健康版本",
+        "summary": "按当前分配的节点列出该服务两条链接仍在服务的健康版本",
         "responses": {
           "200": {
-            "description": "成功。没有健康发布或候选时对应字段为空。名单不含探针正文。超过 32 个节点时截断。",
+            "description": "成功。active 字段是 http 链接上代次最大的健康发布，consumer 字段是 consumer 链接上代次最大的健康发布。一条链接的新健康代次不抹掉另一条。没有健康发布或候选时对应字段为空。名单不含探针正文。超过 32 个节点时截断。",
             "content": {
               "application/json": {
                 "schema": {
@@ -1177,6 +1190,57 @@
           "401": { "description": "身份认证失败" },
           "403": { "description": "无权读取该项目" },
           "404": { "description": "指定范围内未找到资源" }
+        }
+      }
+    },
+    "/api/projects/{projectId}/environments/{environment}/releases/authorizations": {
+      "parameters": [
+        {
+          "name": "projectId",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "integer", "format": "int64" }
+        },
+        {
+          "name": "environment",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "string", "enum": ["dev", "test", "prod"] }
+        }
+      ],
+      "post": {
+        "operationId": "authorizeProjectRelease",
+        "summary": "签发生产发布授权。只接受 prod。绑定制品、节点、配置版本、迁移声明和链接，有效期最长 24 小时",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ReleaseAuthorizationRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功。同一请求重放返回原授权，不顺延有效期。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/ReleaseAuthorization" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "参数不合法、环境不是 prod，或有效期不在现在之后的 24 小时内" },
+          "401": { "description": "身份认证失败" },
+          "403": { "description": "不是该项目负责人兼平台管理员，或目标节点未分配到生产" },
+          "404": { "description": "项目、制品或配置版本不存在" },
+          "409": { "description": "同一请求的对象不一致，或消费者授权用了静态包" }
         }
       }
     },
@@ -1373,6 +1437,13 @@
             "maxLength": 64,
             "description": "源节点登记制品时上报的架构，如 amd64、arm64。人工上传和未上报时为 null。之后节点换架构不会改写此值。"
           },
+          "sourceToolchains": {
+            "type": "array",
+            "nullable": true,
+            "maxItems": 32,
+            "items": { "type": "string", "maxLength": 64 },
+            "description": "源节点登记制品时上报的工具链标签，保持当时的顺序。人工上传、未上报、超过 32 个或标签不合法时为 null。空数组表示节点明确上报过、当时没有标签。之后节点更换工具链不会改写此值。"
+          },
           "uploadedBy": {
             "type": "integer",
             "format": "int64"
@@ -1459,7 +1530,7 @@
           },
           "status": {
             "type": "string",
-            "description": "queued 排队；applying 节点已认领；healthy、failed 节点探针结论；uncertain 结果待核实（节点补报可以覆盖，人工核实后可以取消作废）；cancelled 已取消或已作废",
+            "description": "queued 排队；applying 节点已认领；healthy、failed 节点探针结论；uncertain 结果待核实（节点补报可以覆盖，人工核实后可以取消作废）；cancelled 已取消或已作废。超过 cloide.release.applying-timeout-minutes 仍无人认领的 queued 由扫描取消，证据写明发布未下发；同一时限内已认领仍无回执的 applying 转为 uncertain",
             "enum": [
               "queued",
               "applying",
@@ -1501,6 +1572,11 @@
             "format": "uuid",
             "nullable": true,
             "description": "发布时冻结的配置版本。未声明为空，之后发布的新配置版本不改写它。回滚沿用被恢复制品那次发布的配置版本"
+          },
+          "delivery": {
+            "type": "string",
+            "enum": ["http", "consumer"],
+            "description": "创建时冻结。http 切换站点活动链接，consumer 切换后台消费者链接。回滚沿用当前健康发布的投递方式，把上一健康制品装回同一条链接。未声明的发布是 http"
           }
         },
         "required": [
@@ -1523,7 +1599,8 @@
           "claimedAt",
           "reportedAt",
           "migrationPhase",
-          "configVersionId"
+          "configVersionId",
+          "delivery"
         ]
       },
       "ReleaseEvent": {
@@ -1605,6 +1682,11 @@
             "type": "string",
             "format": "uuid",
             "description": "缺省不绑定配置，也不会自动改成当时的最新版本"
+          },
+          "delivery": {
+            "type": "string",
+            "enum": ["http", "consumer"],
+            "description": "缺省为 http。consumer 只接受 java-jar，执行器切换 consumer 链接，不移动站点活动链接"
           }
         },
         "required": [
@@ -1758,6 +1840,11 @@
           "probeEvidence": {
             "type": "string",
             "nullable": true
+          },
+          "delivery": {
+            "type": "string",
+            "enum": ["http", "consumer"],
+            "description": "这次发布冻结的链接。未声明的发布是 http"
           }
         },
         "required": [
@@ -1767,7 +1854,8 @@
           "nodeReceipts",
           "artifactId",
           "artifactSha256",
-          "source"
+          "source",
+          "delivery"
         ]
       },
       "ReleasePath": {
@@ -1782,13 +1870,24 @@
       },
       "ReleaseChanges": {
         "type": "object",
-        "description": "这次发布相对上一健康发布的路径变化。reason 说明为什么没有询问远端。",
-        "required": ["releaseId", "headCommitSha", "paths", "pathsTruncated"],
+        "description": "这次发布相对上一健康发布的路径变化。reason 说明为什么没有询问远端。delivery 是这次发布的链接，previousDelivery 是上一健康发布的链接；上一笔缺失时 previousDelivery 为空。",
+        "required": ["releaseId", "headCommitSha", "paths", "pathsTruncated", "delivery"],
         "properties": {
           "releaseId": { "type": "string", "format": "uuid" },
           "baseCommitSha": { "type": "string", "nullable": true, "pattern": "^[0-9a-f]{40}$" },
           "headCommitSha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
           "previousReleaseId": { "type": "string", "format": "uuid", "nullable": true },
+          "delivery": {
+            "type": "string",
+            "enum": ["http", "consumer"],
+            "description": "这次发布冻结的链接。未声明的发布是 http"
+          },
+          "previousDelivery": {
+            "type": "string",
+            "enum": ["http", "consumer"],
+            "nullable": true,
+            "description": "上一健康发布冻结的链接。没有上一笔时为空"
+          },
           "paths": {
             "type": "array",
             "maxItems": 32,
@@ -1800,8 +1899,8 @@
       },
       "Deployment": {
         "type": "object",
-        "description": "一份提交在某个环境的发布落点。不含探针正文。",
-        "required": ["releaseId", "environment", "service", "serverId", "generation", "status", "artifactId", "action"],
+        "description": "一份提交在某个环境的一条链接上的发布落点。不含探针正文。",
+        "required": ["releaseId", "environment", "service", "serverId", "generation", "status", "artifactId", "action", "delivery"],
         "properties": {
           "releaseId": { "type": "string", "format": "uuid" },
           "environment": { "type": "string" },
@@ -1810,7 +1909,12 @@
           "generation": { "type": "integer", "format": "int64" },
           "status": { "type": "string" },
           "artifactId": { "type": "string", "format": "uuid" },
-          "action": { "type": "string" }
+          "action": { "type": "string" },
+          "delivery": {
+            "type": "string",
+            "enum": ["http", "consumer"],
+            "description": "这条落点冻结的链接。未声明的发布是 http"
+          }
         }
       },
       "Deployments": {
@@ -1832,13 +1936,21 @@
         "properties": {
           "serverId": { "type": "integer", "format": "int64" },
           "service": { "type": "string" },
-          "activeReleaseId": { "type": "string", "format": "uuid", "nullable": true, "description": "该节点此服务代次最大的健康发布；没有则为空" },
+          "activeReleaseId": { "type": "string", "format": "uuid", "nullable": true, "description": "http 链接上代次最大的健康发布；没有则为空。旧发布的投递方式是 http" },
           "activeGeneration": { "type": "integer", "format": "int64", "nullable": true },
           "activeArtifactId": { "type": "string", "format": "uuid", "nullable": true },
           "activeSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$", "nullable": true },
           "activeAction": { "type": "string", "enum": ["deploy", "rollback"], "nullable": true },
-          "inflightReleaseId": { "type": "string", "format": "uuid", "nullable": true, "description": "queued、applying 或 uncertain 的候选；没有则为空" },
-          "inflightStatus": { "type": "string", "enum": ["queued", "applying", "uncertain"], "nullable": true }
+          "inflightReleaseId": { "type": "string", "format": "uuid", "nullable": true, "description": "http 链接上的 queued、applying 或 uncertain；没有则为空。消费者候选不占这个字段" },
+          "inflightStatus": { "type": "string", "enum": ["queued", "applying", "uncertain"], "nullable": true },
+          "inflightDelivery": { "type": "string", "enum": ["http", "consumer"], "nullable": true, "description": "有站点候选时为 http；没有站点候选时为空" },
+          "consumerInflightReleaseId": { "type": "string", "format": "uuid", "nullable": true, "description": "consumer 链接上的 queued、applying 或 uncertain；没有则为空" },
+          "consumerInflightStatus": { "type": "string", "enum": ["queued", "applying", "uncertain"], "nullable": true },
+          "consumerReleaseId": { "type": "string", "format": "uuid", "nullable": true, "description": "consumer 链接上代次最大的健康发布；没有则为空" },
+          "consumerGeneration": { "type": "integer", "format": "int64", "nullable": true },
+          "consumerArtifactId": { "type": "string", "format": "uuid", "nullable": true },
+          "consumerSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$", "nullable": true },
+          "consumerAction": { "type": "string", "enum": ["deploy", "rollback"], "nullable": true }
         }
       },
       "NodeVersions": {
@@ -1892,6 +2004,88 @@
           "service": { "type": "string" },
           "migration": { "type": "string", "enum": ["none", "expand", "contract"] },
           "reason": { "type": "string", "enum": ["contract_without_expand", "schema_contracted"] }
+        }
+      },
+      "PromotionGate": {
+        "type": "object",
+        "required": ["service", "delivery", "reason"],
+        "properties": {
+          "service": { "type": "string" },
+          "delivery": { "type": "string", "enum": ["http", "consumer"] },
+          "reason": { "type": "string", "enum": ["test_link_missing"] }
+        }
+      },
+      "ReleaseAuthorizationRequest": {
+        "type": "object",
+        "required": ["requestId", "artifactId", "serverId", "service", "expiresAt"],
+        "properties": {
+          "requestId": { "type": "string", "format": "uuid" },
+          "artifactId": { "type": "string", "format": "uuid" },
+          "serverId": { "type": "integer", "format": "int64", "minimum": 1 },
+          "service": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$" },
+          "migration": { "type": "string", "enum": ["none", "expand", "contract"] },
+          "configVersionId": { "type": "string", "format": "uuid", "nullable": true },
+          "delivery": { "type": "string", "enum": ["http", "consumer"] },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "UTC。必须晚于现在，并且不超过 24 小时。同一请求重放必须带同一个时刻。"
+          }
+        }
+      },
+      "ReleaseAuthorization": {
+        "type": "object",
+        "required": ["id", "environment", "service", "serverId", "artifactId", "migrationPhase", "delivery", "expiresAt", "approvedBy"],
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "environment": { "type": "string", "enum": ["prod"] },
+          "service": { "type": "string" },
+          "serverId": { "type": "integer", "format": "int64" },
+          "artifactId": { "type": "string", "format": "uuid" },
+          "configVersionId": { "type": "string", "format": "uuid", "nullable": true },
+          "migrationPhase": { "type": "string", "enum": ["none", "expand", "contract"] },
+          "delivery": { "type": "string", "enum": ["http", "consumer"] },
+          "expiresAt": { "type": "string", "format": "date-time" },
+          "approvedBy": { "type": "integer", "format": "int64" }
+        }
+      },
+      "DependencyGate": {
+        "type": "object",
+        "required": ["service", "dependencyId", "reason"],
+        "description": "已记下的中间件依赖没有未过期的拨通记录。回滚不返回这个对象。没有依赖时也不返回。",
+        "properties": {
+          "service": { "type": "string" },
+          "dependencyId": { "type": "integer", "format": "int64" },
+          "reason": { "type": "string", "enum": ["dependency_unverified", "dependency_unreachable"] }
+        }
+      },
+      "NodeDrain": {
+        "type": "object",
+        "required": ["serverId", "reason"],
+        "description": "目标节点正在排空。新的发布和回滚都不增加代次。",
+        "properties": {
+          "serverId": { "type": "integer", "format": "int64" },
+          "reason": { "type": "string", "enum": ["node_draining"] }
+        }
+      },
+      "AuthorizationGate": {
+        "type": "object",
+        "required": ["service", "delivery", "reason"],
+        "description": "生产新发布没有对上未过期授权。回滚不返回这个对象。",
+        "properties": {
+          "service": { "type": "string" },
+          "delivery": { "type": "string", "enum": ["http", "consumer"] },
+          "reason": { "type": "string", "enum": ["authorization_missing", "authorization_expired"] }
+        }
+      },
+      "DeliveryGate": {
+        "type": "object",
+        "required": ["service", "delivery", "kind", "reason"],
+        "properties": {
+          "service": { "type": "string" },
+          "delivery": { "type": "string", "enum": ["http", "consumer"] },
+          "kind": { "type": "string", "enum": ["java-jar", "static-tar"] },
+          "reason": { "type": "string", "enum": ["consumer_requires_jar"] }
         }
       },
       "ConfigEntry": {

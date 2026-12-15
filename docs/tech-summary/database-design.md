@@ -80,6 +80,10 @@
 | V77 | middleware_upgrade_checks | 中间件升级前检查。记下当时的成功备份、同归档的成功恢复和镜像。不启动升级 |
 | V78 | project_service_dependencies | 同一环境下，已有发布目标的服务依赖哪一个已登记中间件。不表示连接已经测通 |
 | V79 | project_connection_checks | 发布节点对备份回执里冻结的监听地址做 TCP 检查。地址和结果都不由调用方填写 |
+| V85 | project_artifacts.source_toolchains | 节点登记制品时冻结当时上报的工具链标签。人工上传、未上报和损坏的报告为空，不按节点后来的报告回填 |
+| V86 | release_authorizations | 生产新发布的授权。绑定制件、节点、配置版本、迁移声明和链接。过期后不能再开新代次。回滚不消费这份记录 |
+| V87 | server_drains | 节点排空。进行中的发布和作业可以结束，新的不再开始 |
+| V88 | project_job_quotas | 项目环境的未终态作业配额。没有这一行时用平台默认上限，负责人可以按环境设置 |
 
 ## 3. 关键约束与幂等
 
