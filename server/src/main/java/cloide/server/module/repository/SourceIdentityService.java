@@ -90,16 +90,22 @@ public class SourceIdentityService {
         Policy current=currentPolicy(project,remoteId);
         if (current.policyVersion()!=expectedVersion) throw new BusinessException(ErrorCode.SOURCE_REQUEST_CONFLICT);
         long next=expectedVersion+1;
+        boolean inserted=false;
         try {
             jdbc.update("INSERT INTO repository_source_policies(remote_id,policy_version,allowed_refs,updated_by) VALUES (?,?,?,?)",
                     remoteId,next,encode(normalized),access.principal().id());
+            inserted=true;
+            recordIdempotent(project,operation,requestId,digest,String.valueOf(next));
         } catch (DuplicateKeyException e) {
+            if (inserted) {
+                // 并发同 requestId 异参：本方策略版本行已写入，先清掉孤儿行再按锁定读收敛。
+                jdbc.update("DELETE FROM repository_source_policies WHERE remote_id=? AND policy_version=?",remoteId,next);
+            }
             // 并发同键先按锁定读收敛（同参重放返回原版本）；赢家是其他 requestId 的版本竞争才按 40908 反馈。
             String winner=idempotentResultForUpdate(project,operation,requestId,digest);
             if (winner!=null) return policyAt(remoteId,Long.parseLong(winner));
             throw new BusinessException(ErrorCode.SOURCE_REQUEST_CONFLICT,e);
         }
-        recordIdempotent(project,operation,requestId,digest,String.valueOf(next));
         return new Policy(remoteId,next,List.copyOf(normalized));
     }
 
@@ -340,14 +346,10 @@ public class SourceIdentityService {
     }
 
     void recordIdempotent(long project,String operation,UUID requestId,String digest,String resultId) {
-        try {
-            jdbc.update("""
-                    INSERT INTO repository_idempotent_requests(project_id,requester_id,operation,request_id,param_digest,result_id)
-                    VALUES (?,?,?,?,?,?)
-                    """,project,access.principal().id(),operation,requestId.toString(),digest,resultId);
-        } catch (DuplicateKeyException e) {
-            // 同键重放且参数一致：idempotentResult 已核对摘要，此处沿用既有结果即可。
-        }
+        jdbc.update("""
+                INSERT INTO repository_idempotent_requests(project_id,requester_id,operation,request_id,param_digest,result_id)
+                VALUES (?,?,?,?,?,?)
+                """,project,access.principal().id(),operation,requestId.toString(),digest,resultId);
     }
 
     private List<String> decode(String encoded) {

@@ -16,6 +16,10 @@ import java.nio.file.*;
 import java.security.*;
 import java.time.*;
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.*;
@@ -37,6 +41,7 @@ class SourceIdentityTests {
     private JdbcTemplate jdbc;
     private HttpServer server;
     private GitHubApp app;
+    private TransactionTemplate tx;
     private RepositoryService repositories;
     private SourceIdentityService service;
     /** 夹具控制的分支当前指向：默认 X，测试改为 Y 模拟前移。 */
@@ -71,7 +76,7 @@ class SourceIdentityTests {
         server.start();
         app=new GitHubApp(json,Clock.systemUTC(),URI.create("http://127.0.0.1:"+server.getAddress().getPort()),
                 "91",pem.toString(),17,"acme","acme/template","fixture-secret");
-        var tx=new TransactionTemplate(new org.springframework.jdbc.datasource.DataSourceTransactionManager(db));
+        tx=new TransactionTemplate(new org.springframework.jdbc.datasource.DataSourceTransactionManager(db));
         repositories=new RepositoryService(jdbc,access,app,null,null,json,tx);
         service=new SourceIdentityService(jdbc,access,app,repositories,json,tx,Clock.systemUTC());
         // 默认按平台管理员（id=5）+ 项目 1 成员放行；个别用例里改紧。
@@ -337,6 +342,98 @@ class SourceIdentityTests {
         var error=assertThrows(BusinessException.class,
                 ()->service.updatePolicy(1,8,UUID.randomUUID(),0,List.of("refs/heads/main")));
         assertEquals(ErrorCode.SOURCE_REQUEST_CONFLICT,error.getErrorCode());
+    }
+
+    /** U20：并发同 requestId 同参撞账本时收敛到原版本，并清掉本方刚写入的策略孤儿行。 */
+    @Test void concurrentPolicyUpdateWithSameParametersReturnsOriginalVersionWithoutOrphan() throws Exception {
+        jdbc.update("""
+                INSERT INTO repository_source_policies(remote_id,policy_version,allowed_refs,updated_by)
+                VALUES (8,1,'["refs/heads/main"]',5)
+                """);
+        UUID requestId=UUID.randomUUID();
+        String digest=SourceIdentityService.digest(8L,1L,new TreeSet<>(List.of("refs/heads/main")));
+        var outcome=runPolicyLedgerRace(requestId,digest);
+        assertNull(outcome.conflict());
+        assertEquals(1,outcome.policy().policyVersion());
+        assertEquals(List.of("refs/heads/main"),outcome.policy().allowedRefs());
+        assertPolicyRowsAfterRace();
+    }
+
+    /** U20：并发同 requestId 异参撞账本时抛请求冲突，且不留下孤儿策略行。 */
+    @Test void concurrentPolicyUpdateWithDifferentParametersConflictsWithoutOrphan() throws Exception {
+        jdbc.update("""
+                INSERT INTO repository_source_policies(remote_id,policy_version,allowed_refs,updated_by)
+                VALUES (8,1,'["refs/heads/main"]',5)
+                """);
+        UUID requestId=UUID.randomUUID();
+        var outcome=runPolicyLedgerRace(requestId,"f".repeat(64));
+        assertNull(outcome.policy());
+        assertEquals(ErrorCode.SOURCE_REQUEST_CONFLICT,outcome.conflict().getErrorCode());
+        assertPolicyRowsAfterRace();
+    }
+
+    private void assertPolicyRowsAfterRace() {
+        assertEquals(1L,jdbc.queryForObject(
+                "SELECT COUNT(*) FROM repository_source_policies WHERE remote_id=8",Long.class));
+        assertEquals(1L,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM repository_source_policies
+                WHERE remote_id=8 AND policy_version=1
+                """,Long.class));
+        assertEquals(1L,jdbc.queryForObject(
+                "SELECT COUNT(*) FROM repository_idempotent_requests WHERE operation='source-policy'",Long.class));
+    }
+
+    private record PolicyRace(SourceIdentityService.Policy policy,BusinessException conflict) { }
+
+    private PolicyRace runPolicyLedgerRace(UUID requestId,String winnerDigest) throws Exception {
+        CountDownLatch ledgerInserted=new CountDownLatch(1);
+        CountDownLatch beforeRecord=new CountDownLatch(1);
+        CountDownLatch winnerCommitted=new CountDownLatch(1);
+        ExecutorService pool=Executors.newSingleThreadExecutor();
+        try {
+            pool.submit(() -> {
+                try {
+                    tx.executeWithoutResult(status -> {
+                        jdbc.update("""
+                                INSERT INTO repository_idempotent_requests
+                                    (project_id,requester_id,operation,request_id,param_digest,result_id)
+                                VALUES (1,5,'source-policy',?,?,?)
+                                """,requestId.toString(),winnerDigest,"1");
+                        ledgerInserted.countDown();
+                        await(beforeRecord,"等待主请求插入策略行超时");
+                    });
+                } finally {
+                    winnerCommitted.countDown();
+                }
+            });
+            assertTrue(ledgerInserted.await(10,TimeUnit.SECONDS),"赢家事务应先写入未提交账本行");
+            var racing=new SourceIdentityService(jdbc,access,app,repositories,json,tx,Clock.systemUTC()) {
+                @Override void recordIdempotent(long project,String operation,UUID key,String digest,String resultId) {
+                    beforeRecord.countDown();
+                    await(winnerCommitted,"等待赢家账本行提交超时");
+                    super.recordIdempotent(project,operation,key,digest,resultId);
+                }
+            };
+            try {
+                var policy=racing.updatePolicy(1,8,requestId,1,List.of("refs/heads/main"));
+                return new PolicyRace(policy,null);
+            } catch(BusinessException conflict) {
+                return new PolicyRace(null,conflict);
+            }
+        } finally {
+            beforeRecord.countDown();
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(5,TimeUnit.SECONDS));
+        }
+    }
+
+    private static void await(CountDownLatch latch,String message) {
+        try {
+            if (!latch.await(10,TimeUnit.SECONDS)) throw new IllegalStateException(message);
+        } catch(InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(message,e);
+        }
     }
 
     @Test void idempotentForUpdateResolvesCommittedLedgerRow() {

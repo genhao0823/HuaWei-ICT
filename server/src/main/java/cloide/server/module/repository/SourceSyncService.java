@@ -15,6 +15,7 @@ import java.util.Base64;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.ObjectProvider;
@@ -43,6 +44,7 @@ public class SourceSyncService {
 
     private static final String OPERATION = "source-sync";
     private static final int MAX_ATTEMPTS = 5;
+    private static final Set<String> DISPATCHABLE = Set.of("transferring","verifying","cancelling");
     static final Duration DEADLINE = Duration.ofHours(2);
     private static final Duration GRANT_TTL = Duration.ofMinutes(30);
     private final SourceSyncStore store;
@@ -182,11 +184,16 @@ public class SourceSyncService {
     /** WSS 派发：节点 ready 轮询时取一条 bundle 就绪的同步；超期或取消中的同步改发取消。 */
     public Optional<Dispatch> next(long serverId) {
         return tx.execute(status -> {
-            var next = store.lockNextForNode(serverId);
+            var next = store.peekNextForNode(serverId);
             if (next.isEmpty()) return Optional.<Dispatch>empty();
-            SourceSync sync = next.get();
+            SourceSync hinted = next.get();
+            // 全局锁顺序：project_repository_bindings → source_syncs。先锁绑定行，再按候选 syncId 锁同步行。
+            boolean bindingActive = bindingAllows(hinted);
+            SourceSync sync = store.lockForNode(serverId, hinted.syncId());
+            // 无锁候选到锁定之间可能已被并发操作完结或取消：复核仍处于可派发状态才继续。
+            if (!DISPATCHABLE.contains(sync.status())) return Optional.<Dispatch>empty();
             LocalDateTime now = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
-            if (!bindingAllows(sync)) {
+            if (!bindingActive) {
                 invalidateOpen(sync, "binding_revoked", now);
                 return Optional.of(new Dispatch("source.sync.cancel", Map.of("sync_id", sync.syncId())));
             }
@@ -315,7 +322,7 @@ public class SourceSyncService {
     }
 
     /**
-     * 内容下载校验：每次请求在同一事务内先锁定绑定行再锁定同步行，重查节点凭据
+     * 内容下载校验：每次请求在同一事务内按绑定行 → 同步行 → 授权行的顺序加锁，重查节点凭据
      * （Controller 已认证）、绑定是否仍活动且代次一致、发起人授权是否仍有效、短期授权归属与期限、
      * 以及同步状态是否仍允许下载；任一不满足即拒绝。过期授权即使密钥正确也不可用。
      */
@@ -332,6 +339,8 @@ public class SourceSyncService {
                 outcome.error = ErrorCode.RESOURCE_CONFLICT;
                 return;
             }
+            // 全局锁顺序：project_repository_bindings → source_syncs → source_sync_grants。
+            SourceSync sync = store.lockForNode(serverId, id);
             var grant = store.lockGrantRow(grantId, serverId, id);
             if (grant.isEmpty()
                     || !constantTimeEquals(SourceIdentityService.digest(secret), grant.get().secretHash())
@@ -339,7 +348,6 @@ public class SourceSyncService {
                 outcome.error = ErrorCode.UNAUTHORIZED;
                 return;
             }
-            SourceSync sync = store.lockForNode(serverId, id);
             if (!accessAllows(sync)) {
                 invalidateOpen(sync, "access_revoked", now);
                 outcome.error = ErrorCode.RESOURCE_CONFLICT;
@@ -379,8 +387,8 @@ public class SourceSyncService {
 
     private void invalidateOpen(SourceSync sync, String reason, LocalDateTime now) {
         if (sync.terminal()) return;
-        store.deleteGrantsForSync(sync.syncId());
         store.complete(sync.syncId(), "cancelled", reason, now);
+        store.deleteGrantsForSync(sync.syncId());
     }
 
     /** bundle 就绪后唤醒目标节点；发送失败不影响状态机，节点 ready 轮询会重取。 */

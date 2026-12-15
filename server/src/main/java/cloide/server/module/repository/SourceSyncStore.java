@@ -79,6 +79,14 @@ public class SourceSyncStore {
                 """, ROW, serverId).stream().findFirst();
     }
 
+    /** 节点待派发队列的无锁候选：调用方先锁定绑定行，再按 syncId 锁定同步行。 */
+    Optional<SourceSync> peekNextForNode(long serverId) {
+        return jdbc.query(COLUMNS + """
+                WHERE server_id = ? AND status IN ('transferring','verifying','cancelling')
+                ORDER BY id LIMIT 1
+                """, ROW, serverId).stream().findFirst();
+    }
+
     void status(String syncId, String status, LocalDateTime now) {
         jdbc.update("UPDATE source_syncs SET status = ?, updated_at = ? WHERE sync_id = ?", status, now, syncId);
     }
@@ -110,7 +118,10 @@ public class SourceSyncStore {
      * updated_at 超过时限，避免抢占仍在正常生成中的 preparing。
      */
     void recoverStalePreparing(LocalDateTime staleBefore, LocalDateTime now) {
-        jdbc.update("UPDATE source_syncs SET status = 'queued', updated_at = ? WHERE status = 'preparing' AND updated_at < ? AND deadline > ?",
+        jdbc.update("""
+                UPDATE source_syncs SET status = 'queued', attempts = attempts + 1, updated_at = ?
+                WHERE status = 'preparing' AND updated_at < ? AND deadline > ?
+                """,
                 now, staleBefore, now);
         jdbc.update("UPDATE source_syncs SET status = 'uncertain', updated_at = ? WHERE status = 'preparing' AND updated_at < ? AND deadline <= ?",
                 now, staleBefore, now);
