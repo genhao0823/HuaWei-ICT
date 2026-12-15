@@ -78,6 +78,11 @@ public class RecoveryLedgerService {
 
     public record NodeClaims(long total, boolean truncated, List<NodeClaim> items) {}
 
+    /** 仍处于排空状态的节点；停止排空后表中不再有该行。 */
+    public record Drain(long serverId, long requestedBy, String requestedAt) {}
+
+    public record NodeDrains(long total, boolean truncated, List<Drain> items) {}
+
     /**
      * schemaInstalledAt 是 Flyway 成功记录的 installed_on，按库内 UTC 墙钟写成带 Z 的时间。
      * 它不是备份时刻，也不是停机时长。
@@ -87,7 +92,8 @@ public class RecoveryLedgerService {
 
     public record Ledger(boolean recoveryMode, String coverage, TokenRevocations revokedAgentTokens,
             Bucket runs, Bucket releases, Bucket syncs, Bucket middlewareOperations, Bucket mergeRuns,
-            Bucket codingTasks, Deployments deployments, WorkspaceHolds workspaceHolds, Footprint footprint) {}
+            Bucket codingTasks, Bucket connectionChecks, NodeDrains nodeDrains, Deployments deployments,
+            WorkspaceHolds workspaceHolds, Footprint footprint) {}
 
     public Ledger read() {
         access.requireAdmin();
@@ -105,7 +111,37 @@ public class RecoveryLedgerService {
                         "status IN ('awaiting_confirmation','syncing','queued','dispatched','paused')"),
                 open("project_coding_tasks", "task_id", "repository",
                         "status IN ('queued','running','awaiting_approval','cancelling','uncertain')"),
-                deployments(), workspaceHolds(), footprint());
+                connectionChecks(), nodeDrains(), deployments(), workspaceHolds(), footprint());
+    }
+
+    private Bucket connectionChecks() {
+        String from = " FROM project_connection_checks WHERE status IN ('queued','accepted','uncertain')";
+        long total = jdbc.queryForObject("SELECT COUNT(*)" + from, Long.class);
+        List<Item> rows = jdbc.query("""
+                SELECT check_id AS item_id, project_id, app_server_id AS server_id, status,
+                       CONCAT('dependency ', dependency_id) AS detail
+                """ + from + " ORDER BY created_at, check_id LIMIT " + (PAGE + 1),
+                (rs, row) -> new Item(rs.getString("item_id"), rs.getLong("project_id"),
+                        rs.getLong("server_id"), rs.getString("status"), rs.getString("detail")));
+        boolean truncated = rows.size() > PAGE;
+        if (truncated) {
+            rows = List.copyOf(rows.subList(0, PAGE));
+        }
+        return new Bucket(total, truncated, rows);
+    }
+
+    private NodeDrains nodeDrains() {
+        long total = jdbc.queryForObject("SELECT COUNT(*) FROM server_drains", Long.class);
+        List<Drain> rows = jdbc.query("""
+                SELECT server_id,requested_by,requested_at
+                FROM server_drains ORDER BY requested_at, server_id LIMIT
+                """ + (PAGE + 1), (rs, row) -> new Drain(rs.getLong("server_id"), rs.getLong("requested_by"),
+                installedAt(rs.getObject("requested_at", LocalDateTime.class))));
+        boolean truncated = rows.size() > PAGE;
+        if (truncated) {
+            rows = List.copyOf(rows.subList(0, PAGE));
+        }
+        return new NodeDrains(total, truncated, rows);
     }
 
     private Deployments deployments() {
