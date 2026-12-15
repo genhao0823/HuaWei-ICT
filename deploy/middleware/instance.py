@@ -120,7 +120,7 @@ def initialize(root, service, image, address=None, port=None):
         spec["ports"] = [{"target": PORTS[service], "published": str(port), "host_ip": address}]
     if service == "postgres":
         spec["environment"] = {"POSTGRES_USER": ADMIN, "POSTGRES_DB": VHOST, "POSTGRES_PASSWORD_FILE": "/run/secrets/admin",
-                               "PGDATA": "/var/lib/postgresql/18/docker"}
+                               "POSTGRES_HOST_AUTH_METHOD": "scram-sha-256", "PGDATA": "/var/lib/postgresql/18/docker"}
         # Mount the official PostgreSQL 18 volume root; explicit PGDATA also works for dumps restored on 18.
         spec["volumes"].append("data:/var/lib/postgresql")
         health = ["CMD", "pg_isready", "-q", "-U", ADMIN, "-d", VHOST]
@@ -165,6 +165,7 @@ def up(root, restoring=False):
         raise ValueError("该实例恢复尚未验证，请保留现场并从新的空目录重新执行恢复")
     compose(root, "up", "-d", "--wait", "--wait-timeout", "150")
     if read_json(root / "instance.json")["service"] == "postgres":
+        harden_postgres_auth(root)
         password = (root / "app").read_text(encoding="ascii")
         if not re.fullmatch(r"[a-f0-9]{64}", password):
             raise ValueError("应用凭据格式错误")
@@ -175,6 +176,19 @@ ALTER SCHEMA public OWNER TO {APP};
 """
         execute(root, "psql", "-X", "-v", "ON_ERROR_STOP=1", "-U", ADMIN, "-d", VHOST,
                 input=sql.encode(), stdout=subprocess.DEVNULL)
+
+
+def harden_postgres_auth(root):
+    # 官方镜像默认让回环 host 规则走 trust；保留 local socket 给容器内管理员，
+    # 但要求所有 TCP 连接（包括 127.0.0.1）使用 scram-sha-256，应用账号密码才会被真正校验。
+    script = r"""set -eu
+hba="${PGDATA:?}/pg_hba.conf"
+sed -i -E 's/^(host[[:space:]]+all[[:space:]]+all[[:space:]]+(127\.0\.0\.1\/32|::1\/128)[[:space:]]+)trust([[:space:]]*)$/\1scram-sha-256\4/' "$hba"
+grep -Eq '^host[[:space:]]+all[[:space:]]+all[[:space:]]+all[[:space:]]+scram-sha-256([[:space:]]*)$' "$hba" || printf '\nhost all all all scram-sha-256\n' >> "$hba"
+"""
+    execute(root, "sh", "-ec", script, stdout=subprocess.DEVNULL)
+    execute(root, "psql", "-XAt", "-U", ADMIN, "-d", VHOST, "-c", "SELECT pg_reload_conf()",
+            stdout=subprocess.DEVNULL)
 
 
 def topology(root, path="", method="GET", body=None):

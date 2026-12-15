@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import time
 
-from instance import APP, ADMIN, IMAGES, backup, check, cli, compose, execute, initialize, read_json, redis, restore_new, topology, up
+from instance import APP, ADMIN, IMAGES, auth_check, backup, check, cli, compose, execute, initialize, read_json, redis, restore_new, topology, up
 
 
 def sql(root, statement):
@@ -82,6 +82,25 @@ def verify(root, kind):
         check_messages(root, ["outbox-119", "outbox-119"])
 
 
+def verify_auth(root):
+    """应用账号用正确凭据通过认证，换成同格式的错误凭据必须被拒绝且不泄露密码。"""
+    auth_check(root)
+    original = (root / "app").read_text(encoding="ascii")
+    wrong = ("1" if original == "0" * 64 else "0") * 64
+    try:
+        (root / "app").write_text(wrong, encoding="ascii")
+        try:
+            auth_check(root)
+        except ValueError as error:
+            message = str(error)
+            assert message and wrong not in message and original not in message
+        else:
+            raise AssertionError("错误应用凭据未被拒绝")
+    finally:
+        (root / "app").write_text(original, encoding="ascii")
+    auth_check(root)
+
+
 def cleanup(root):
     if not (root / "compose.json").exists():
         return
@@ -101,6 +120,7 @@ def drill(kind, image):
             initialize(source, kind, image)
             up(source)
             check(source)
+            verify_auth(source)
             seed(source, kind)
             backup(source, archive)
             meta = read_json(archive / "manifest.json")
@@ -108,9 +128,10 @@ def drill(kind, image):
             restore_started = time.monotonic()
             restore_new(archive, target, image, None, None)
             verify(target, kind)
+            verify_auth(target)
             result = {"service": kind, "image": meta["image"], "imageId": meta["imageId"], "bytes": meta["bytes"],
                       "sha256": meta["sha256"], "backupAt": meta["createdAt"], "businessVerified": True,
-                      "restoreSeconds": round(time.monotonic() - restore_started, 2)}
+                      "authCheckVerified": True, "restoreSeconds": round(time.monotonic() - restore_started, 2)}
         finally:
             try:
                 cleanup(target)
