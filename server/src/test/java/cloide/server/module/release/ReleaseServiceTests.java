@@ -48,8 +48,10 @@ class ReleaseServiceTests {
         source.setURL("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V42__project_artifacts_and_releases.sql"),
                 new ClassPathResource("db/migration/V44__project_github_repositories.sql"),
+                new ClassPathResource("db/migration/V48__node_job_capabilities.sql"),
                 new ClassPathResource("db/migration/V50__artifact_build_origin.sql"),
-                new ClassPathResource("db/migration/V58__merge_build_runs.sql")).execute(source);
+                new ClassPathResource("db/migration/V58__merge_build_runs.sql"),
+                new ClassPathResource("db/migration/V68__artifact_source_architecture.sql")).execute(source);
         jdbc = new JdbcTemplate(source);
         jdbc.execute("CREATE TABLE servers(id BIGINT,deleted INTEGER)");
         jdbc.execute("CREATE TABLE project_nodes(project_id BIGINT,server_id BIGINT, environment VARCHAR)");
@@ -94,6 +96,7 @@ class ReleaseServiceTests {
 
     @Test void identicalUploadsPreserveMetadataAndCorruptedObjectsFailClosed() throws Exception {
         var artifact = upload("static");
+        assertNull(artifact.sourceArch());
         assertEquals(artifact, upload("static"));
         assertEquals(1, artifacts.list(1).size());
         try (var read = artifacts.download(1, artifact.id()).getBody().getInputStream()) {
@@ -211,5 +214,50 @@ class ReleaseServiceTests {
         assertEquals("probe uncertain", releases.list(1,"test").getFirst().evidence());
         assertEquals("cancelled", commit(() -> releases.cancel(1,"test",stale.id())).status());
         assertNotEquals(stale.id(), commit(() -> releases.deploy(1,"test",request(a,11))).id());
+    }
+
+    @Test void mismatchedArchitectureLeavesTheRunningVersionInPlace() throws Exception {
+        jdbc.update("INSERT INTO servers VALUES(13,0)");
+        jdbc.update("INSERT INTO project_nodes VALUES(1,13,'test')");
+        putArch(11, "amd64");
+        putArch(13, "arm64");
+        var built = upload("built");
+        jdbc.update("UPDATE project_artifacts SET source_node_id=11, source_arch='amd64' WHERE id=?", built.id());
+        var mismatch = assertThrows(BusinessException.class,
+                () -> commit(() -> releases.deploy(1, "test", request(built, 13))));
+        assertEquals(new ReleaseService.ArchitectureGate("amd64", "arm64", 11L, 13L, "architecture_mismatch"),
+                mismatch.getData());
+        assertTrue(releases.list(1, "test").isEmpty());
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM release_targets", Integer.class));
+
+        var placed = commit(() -> releases.deploy(1, "test", request(built, 11)));
+        assertEquals(1, placed.generation());
+        commit(() -> releases.claim(11, null, null, null));
+        report(11, placed, "healthy");
+
+        var next = upload("next");
+        jdbc.update("UPDATE project_artifacts SET source_node_id=11, source_arch='amd64' WHERE id=?", next.id());
+        var current = commit(() -> releases.deploy(1, "test", request(next, 11)));
+        commit(() -> releases.claim(11, null, null, null));
+        report(11, current, "healthy");
+        putArch(11, "arm64");
+        long generation = jdbc.queryForObject("""
+                SELECT generation FROM release_targets WHERE project_id=1 AND environment='test' AND service='orders'
+                """, Long.class);
+        var blocked = assertThrows(BusinessException.class, () -> commit(() -> releases.rollback(1, "test", current.id(),
+                new ReleaseService.Retry(UUID.randomUUID()))));
+        assertEquals(new ReleaseService.ArchitectureGate("amd64", "arm64", 11L, 11L, "architecture_mismatch"),
+                blocked.getData());
+        assertEquals("healthy", releases.list(1, "test").stream().filter(row -> row.id().equals(current.id()))
+                .findFirst().orElseThrow().status());
+        assertEquals(generation, jdbc.queryForObject("""
+                SELECT generation FROM release_targets WHERE project_id=1 AND environment='test' AND service='orders'
+                """, Long.class));
+    }
+
+    private void putArch(long server, String arch) {
+        jdbc.update("DELETE FROM node_job_capabilities WHERE server_id=?", server);
+        jdbc.update("INSERT INTO node_job_capabilities(server_id,details_json) VALUES (?, ? FORMAT JSON)",
+                server, "{\"os\":\"linux\",\"arch\":\"" + arch + "\",\"cpus\":2}");
     }
 }

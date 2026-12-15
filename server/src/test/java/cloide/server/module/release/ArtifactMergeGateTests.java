@@ -52,8 +52,10 @@ class ArtifactMergeGateTests {
                 new ClassPathResource("db/migration/V39__create_project_runs.sql"),
                 new ClassPathResource("db/migration/V42__project_artifacts_and_releases.sql"),
                 new ClassPathResource("db/migration/V44__project_github_repositories.sql"),
+                new ClassPathResource("db/migration/V48__node_job_capabilities.sql"),
                 new ClassPathResource("db/migration/V50__artifact_build_origin.sql"),
-                new ClassPathResource("db/migration/V58__merge_build_runs.sql")).execute(source);
+                new ClassPathResource("db/migration/V58__merge_build_runs.sql"),
+                new ClassPathResource("db/migration/V68__artifact_source_architecture.sql")).execute(source);
         jdbc = new JdbcTemplate(source);
         jdbc.execute("""
                 CREATE TABLE servers(id BIGINT PRIMARY KEY, deleted INT, agent_token_revoked_at TIMESTAMP NULL);
@@ -149,6 +151,25 @@ class ArtifactMergeGateTests {
         try (var files = Files.list(storage)) {
             assertTrue(files.findAny().isEmpty());
         }
+    }
+
+    @Test
+    void nodeUploadKeepsTheArchitectureReportedAtRegistration() throws Exception {
+        jdbc.update("INSERT INTO node_job_capabilities(server_id,details_json) VALUES (?, ? FORMAT JSON)",
+                11, "{\"os\":\"linux\",\"arch\":\"amd64\",\"cpus\":2}");
+        String job = UUID.randomUUID().toString();
+        jdbc.update("""
+                INSERT INTO project_runs
+                  (job_id, request_id, project_id, created_by, server_id, repository, commit_sha, status, created_at)
+                VALUES (?,?,1,5,11,'orders',?,'succeeded',CURRENT_TIMESTAMP(6))
+                """, job, UUID.randomUUID().toString(), MERGE);
+        byte[] body = "jar".getBytes(StandardCharsets.UTF_8);
+        var stored = artifacts.uploadFromNode(11, job, PROJECT, MERGE, "java-jar", digest(body),
+                new ByteArrayInputStream(body));
+        assertEquals("amd64", stored.sourceArch());
+        jdbc.update("UPDATE node_job_capabilities SET details_json=? FORMAT JSON WHERE server_id=11",
+                "{\"os\":\"linux\",\"arch\":\"arm64\",\"cpus\":2}");
+        assertEquals("amd64", artifacts.list(PROJECT).getFirst().sourceArch());
     }
 
     private ArtifactService.Artifact upload(String commit, String job) {
