@@ -83,6 +83,31 @@ class CodingServiceTests {
         assertEquals(2,service.events(2,id,3).size());
         assertThrows(BusinessException.class,()->service.get(22,id));
     }
+    @Test void cancelKeepsRecordedChangesAndRejectsNewFileEvents() {
+        poll(null);
+        report(1, Map.of("type", "started"));
+        String hash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        UUID approval = UUID.randomUUID();
+        report(2, Map.of("type", "approval", "path", "a.java", "beforeHash", "missing", "afterHash", hash,
+                "approvalId", approval.toString(), "content", ""));
+        commit(() -> service.decide(2, id, new CodingController.Decision(approval, true)));
+        report(3, Map.of("type", "change", "path", "a.java", "beforeHash", "missing", "afterHash", hash, "content", ""));
+        commit(() -> service.cancel(2, id));
+        assertEquals("cancelling", service.get(2, id).status());
+        assertThrows(BusinessException.class, () -> report(4, Map.of("type", "change", "path", "b.java",
+                "beforeHash", "missing", "afterHash", hash, "content", "later")));
+        assertThrows(BusinessException.class, () -> report(4, Map.of("type", "text", "text", "later")));
+        assertThrows(BusinessException.class, () -> report(4, Map.of("type", "patch", "text", "later")));
+        assertThrows(BusinessException.class, () -> report(4, Map.of("type", "finished", "status", "ready_for_review")));
+        assertEquals(4, report(4, Map.of("type", "finished", "status", "cancelled")));
+        assertEquals("cancelled", service.get(2, id).status());
+        var kept = service.events(2, id, 0);
+        assertEquals(4, kept.size());
+        assertEquals("a.java", kept.get(2).event().path("path").asText());
+        assertEquals("", kept.get(2).event().path("content").asText());
+        assertFalse(kept.stream().anyMatch(event -> "later".equals(event.event().path("content").asText())));
+    }
+
     @Test void revokedAndUncertainTasksAreNotRestarted() {
         poll(null); report(1,Map.of("type","started"));
         assertThrows(BusinessException.class,()->commit(()->service.poll(4,new CodingNodeController.Poll(UUID.randomUUID(),2,"orders",id))));

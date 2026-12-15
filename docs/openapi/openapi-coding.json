@@ -397,7 +397,7 @@
     "/api/projects/{projectId}/coding-tasks/{taskId}/cancel": {
       "post": {
         "operationId": "cancelCodingTask",
-        "summary": "取消任务",
+        "summary": "取消任务。已记下的文件改动仍可读取；节点在回执 cancelled 之前不能再追加文件、补丁或文本",
         "security": [
           {
             "UserJWT": []
@@ -548,7 +548,7 @@
     "/api/coding-agent/events": {
       "post": {
         "operationId": "ackCodingEvent",
-        "summary": "持久记录并确认节点事件",
+        "summary": "持久记录并确认节点事件。任务处于 cancelling 时只接受 finished 且 status 为 cancelled",
         "security": [
           {
             "NodeToken": []
