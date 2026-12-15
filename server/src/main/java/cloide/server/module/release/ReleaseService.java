@@ -30,9 +30,15 @@ public class ReleaseService {
     public record Release(String id, long projectId, String environment, String service, long serverId, long generation,
             String action, String artifactId, String sha256, String kind, String previousHealthyId, String rollbackOf,
             String status, String evidence, long requestedBy, LocalDateTime createdAt, LocalDateTime claimedAt,
-            LocalDateTime reportedAt) { }
+            LocalDateTime reportedAt, String migrationPhase) { }
     public record Deploy(@NotNull UUID requestId, @NotNull UUID artifactId, @Positive long serverId,
-            @NotNull @Pattern(regexp="[a-z][a-z0-9-]{0,62}") String service) { }
+            @NotNull @Pattern(regexp="[a-z][a-z0-9-]{0,62}") String service,
+            @Pattern(regexp="none|expand|contract") String migration) {
+        /** 旧调用不声明迁移。缺省不是收缩，避免把普通发布当成不可回退的结构变更。 */
+        public Deploy(UUID requestId, UUID artifactId, long serverId, String service) {
+            this(requestId, artifactId, serverId, service, null);
+        }
+    }
     public record Retry(@NotNull UUID requestId) { }
     public record Receipt(@NotNull @Pattern(regexp="[0-9a-f]{64}") String sha256,
             @NotNull @Pattern(regexp="healthy|failed|uncertain") String status,
@@ -54,6 +60,14 @@ public class ReleaseService {
      * 暂停不撤回已经排队的发布，节点仍可认领并回报。
      */
     public record ReleaseHold(String environment, String service, boolean paused, Long heldBy, LocalDateTime heldAt) { }
+    /**
+     * 兼容窗口是否开着。open 只在最近一次健康的结构声明是 expand 时为真。
+     * 中控不执行迁移 SQL，也不记录备份字节。
+     */
+    public record SchemaWindow(String environment, String service, boolean open, String phase, String releaseId,
+            Long generation) { }
+    /** reason 为 contract_without_expand 或 schema_contracted。 */
+    public record MigrationGate(String environment, String service, String migration, String reason) { }
 
     private static final String SELECT = """
             SELECT r.*, a.sha256, a.kind FROM project_releases r JOIN project_artifacts a
@@ -160,6 +174,14 @@ public class ReleaseService {
         return new ReleaseHold(env, service, true, user, at);
     }
 
+    public SchemaWindow schemaWindow(long project, String env, String service) {
+        access.requireRead(project);
+        if (!Set.of("dev", "test", "prod").contains(env) || !validService(service)) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+        }
+        return currentWindow(project, env, service);
+    }
+
     public List<Event> events(long project, String env, String id) {
         access.requireRead(project);
         scoped(project, env, id);
@@ -172,7 +194,7 @@ public class ReleaseService {
         requireRelease(project, env);
         artifacts.find(project, request.artifactId().toString());
         return create(project, env, request.service(), request.serverId(), request.artifactId().toString(),
-                request.requestId().toString(), null);
+                request.requestId().toString(), null, migrationPhase(request.migration()));
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -182,11 +204,11 @@ public class ReleaseService {
         if (!"healthy".equals(source.status()) || source.previousHealthyId() == null) throw conflict();
         var previous = scoped(project, env, source.previousHealthyId());
         return create(project, env, source.service(), source.serverId(), previous.artifactId(),
-                request.requestId().toString(), id);
+                request.requestId().toString(), id, "none");
     }
 
     private Release create(long project, String env, String service, long server, String artifactId, String requestId,
-            String rollbackOf) {
+            String rollbackOf, String phase) {
         long user = access.principal().id();
         jdbc.update("""
                 INSERT INTO release_targets(project_id,environment,service) VALUES (?,?,?)
@@ -200,7 +222,8 @@ public class ReleaseService {
         if (!existing.isEmpty()) {
             var release = existing.getFirst();
             if (release.serverId() != server || !env.equals(release.environment()) || !service.equals(release.service())
-                    || !artifactId.equals(release.artifactId()) || !Objects.equals(rollbackOf, release.rollbackOf())) throw conflict();
+                    || !artifactId.equals(release.artifactId()) || !Objects.equals(rollbackOf, release.rollbackOf())
+                    || !phase.equals(release.migrationPhase())) throw conflict();
             return release;
         }
         if (!assigned(project, env, server)) throw new BusinessException(ErrorCode.FORBIDDEN);
@@ -220,6 +243,7 @@ public class ReleaseService {
                 AND r.artifact_id=? AND r.status='healthy' AND a.source_node_id IS NOT NULL
                 """, project, service, artifactId) == 0) throw conflict();
         requireNotPaused(project, env, service);
+        requireSchemaOrder(project, env, service, phase, rollbackOf);
         requireCompatibleArchitecture(project, server, artifactId);
         String id = UUID.randomUUID().toString();
         jdbc.update("""
@@ -227,10 +251,10 @@ public class ReleaseService {
                 """, project, env, service);
         jdbc.update("""
                 INSERT INTO project_releases(id,request_id,project_id,environment,service,server_id,generation,action,
-                artifact_id,previous_healthy_id,rollback_of,status,requested_by,created_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,'queued',?,?)
+                artifact_id,previous_healthy_id,rollback_of,status,requested_by,created_at,migration_phase)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,'queued',?,?,?)
                 """, id, requestId, project, env, service, server, generation + 1, rollbackOf == null ? "deploy" : "rollback",
-                artifactId, previousId, rollbackOf, user, now());
+                artifactId, previousId, rollbackOf, user, now(), phase);
         event(id, "queued", "user", user, null);
         return scoped(project, env, id);
     }
@@ -375,6 +399,44 @@ public class ReleaseService {
                 SELECT COUNT(*) FROM users u LEFT JOIN project_members m ON m.project_id=? AND m.user_id=u.id
                 WHERE u.id=? AND u.review_status='approved' AND (u.role='admin' OR (? <> 'prod' AND m.member_role='owner'))
                 """, r.projectId(), r.requestedBy(), r.environment()) > 0;
+    }
+
+    /**
+     * 收缩只能发生在扩展已经健康之后。窗口由最近一次健康的 expand 或 contract 决定，失败的声明不算。
+     * 窗口关上以后，回滚会把应用送回收缩前的制品，因此拒绝并保留当前健康版本。
+     */
+    private void requireSchemaOrder(long project, String env, String service, String phase, String rollbackOf) {
+        var window = currentWindow(project, env, service);
+        if (rollbackOf != null && "contract".equals(window.phase())) {
+            throw new BusinessException(ErrorCode.RESOURCE_CONFLICT,
+                    new MigrationGate(env, service, "none", "schema_contracted"));
+        }
+        if ("contract".equals(phase) && !window.open()) {
+            throw new BusinessException(ErrorCode.RESOURCE_CONFLICT,
+                    new MigrationGate(env, service, "contract", "contract_without_expand"));
+        }
+    }
+
+    private SchemaWindow currentWindow(long project, String env, String service) {
+        record Mark(String id, long generation, String phase) { }
+        var rows = jdbc.query("""
+                SELECT id, generation, migration_phase FROM project_releases
+                WHERE project_id=? AND environment=? AND service=? AND status='healthy'
+                  AND migration_phase IN ('expand','contract')
+                ORDER BY generation DESC LIMIT 1
+                """, (rs, row) -> new Mark(rs.getString("id"), rs.getLong("generation"), rs.getString("migration_phase")),
+                project, env, service);
+        if (rows.isEmpty()) return new SchemaWindow(env, service, false, "none", null, null);
+        var mark = rows.getFirst();
+        return new SchemaWindow(env, service, "expand".equals(mark.phase()), mark.phase(), mark.id(), mark.generation());
+    }
+
+    private static String migrationPhase(String raw) {
+        if (raw == null || raw.isBlank()) return "none";
+        if (!Set.of("none", "expand", "contract").contains(raw)) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+        }
+        return raw;
     }
 
     /** 暂停只拒绝新的代次。同一 requestId 的重放在调用前已经返回。 */
