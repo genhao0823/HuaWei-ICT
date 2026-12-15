@@ -303,6 +303,147 @@ func TestActiveJobCanBeCancelled(t *testing.T) {
 	}
 }
 
+func TestStartIsDurableBeforeTheTestRuns(t *testing.T) {
+	dir, req := t.TempDir(), request()
+	var runs atomic.Int32
+	var block atomic.Bool
+	block.Store(true)
+	var saves atomic.Int32
+	m := openTest(t, dir, func(ctx context.Context, r Request, log func(string)) Result {
+		runs.Add(1)
+		log("unit tests: 1 passed")
+		return Result{r.ID, "succeeded", 0, "ok"}
+	}, func(ctx context.Context, kind string, body any) error {
+		return nil
+	})
+	defer m.Close()
+	m.save = func(dir string, r record) error {
+		if saves.Add(1) > 1 && block.Load() {
+			return errors.New("disk full")
+		}
+		return saveRecord(dir, r)
+	}
+	if err := m.Accept(req); err != nil {
+		t.Fatal(err)
+	}
+	until(t, func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.deferred != nil
+	})
+	if runs.Load() != 0 {
+		t.Fatal("test ran before the start step was durable")
+	}
+	second := Request{"0bb1b0d4-0b11-4d11-9c11-1d11e11f11aa", 1, "orders", strings.Repeat("b", 40),
+		time.Now().UTC().Add(time.Hour).Format(time.RFC3339)}
+	if err := m.Accept(second); err == nil || !strings.Contains(err.Error(), "awaiting durable result") {
+		t.Fatalf("expected rejection while the start step waits, got %v", err)
+	}
+	m.poll()
+	if runs.Load() != 0 {
+		t.Fatal("poll started the test while the disk was still full")
+	}
+	block.Store(false)
+	m.poll()
+	until(t, func() bool {
+		saved, err := readRecord(m.dir, req.ID)
+		return err == nil && saved.Result != nil && saved.Result.Status == "succeeded"
+	})
+	if runs.Load() != 1 {
+		t.Fatalf("test ran %d times", runs.Load())
+	}
+	saved, err := readRecord(m.dir, req.ID)
+	if err != nil || len(saved.Steps) != 2 || saved.Steps[0].Phase != "started" || saved.Steps[1].Phase != "effect" {
+		t.Fatalf("ledger = %+v steps %+v err %v", saved.Result, saved.Steps, err)
+	}
+}
+
+func TestCancelWhileStartWaitsDoesNotRun(t *testing.T) {
+	dir, req := t.TempDir(), request()
+	var runs atomic.Int32
+	var block atomic.Bool
+	block.Store(true)
+	var saves atomic.Int32
+	results := make(chan Result, 2)
+	m := openTest(t, dir, func(ctx context.Context, r Request, log func(string)) Result {
+		runs.Add(1)
+		return Result{r.ID, "succeeded", 0, "ok"}
+	}, func(ctx context.Context, kind string, body any) error {
+		if kind == "job.result" {
+			results <- body.(Result)
+		}
+		return nil
+	})
+	defer m.Close()
+	m.save = func(dir string, r record) error {
+		if saves.Add(1) > 1 && block.Load() {
+			return errors.New("disk full")
+		}
+		return saveRecord(dir, r)
+	}
+	if err := m.Accept(req); err != nil {
+		t.Fatal(err)
+	}
+	until(t, func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.deferred != nil
+	})
+	if err := m.Cancel(req.ID); err == nil {
+		t.Fatal("cancel should report the disk failure and keep the result for retry")
+	}
+	if runs.Load() != 0 {
+		t.Fatal("cancel ran the test")
+	}
+	block.Store(false)
+	m.poll()
+	if got := receive(t, results); got.Status != "cancelled" || runs.Load() != 0 {
+		t.Fatalf("result %+v runs %d", got, runs.Load())
+	}
+}
+
+func TestEffectStepSurvivesADiskFailureOnTheResult(t *testing.T) {
+	dir, req := t.TempDir(), request()
+	var saves atomic.Int32
+	m := openTest(t, dir, func(ctx context.Context, r Request, log func(string)) Result {
+		log("unit tests: 1 passed")
+		return Result{r.ID, "succeeded", 0, "ok"}
+	}, func(ctx context.Context, kind string, body any) error {
+		return nil
+	})
+	defer m.Close()
+	m.save = func(dir string, r record) error {
+		if saves.Add(1) == 3 {
+			return errors.New("disk full")
+		}
+		return saveRecord(dir, r)
+	}
+	if err := m.Accept(req); err != nil {
+		t.Fatal(err)
+	}
+	until(t, func() bool {
+		saved, err := readRecord(m.dir, req.ID)
+		return err == nil && saved.Result != nil
+	})
+	saved, err := readRecord(m.dir, req.ID)
+	if err != nil || saved.Result.Status != "succeeded" || len(saved.Steps) != 2 ||
+		saved.Steps[1].Key != "test" || saved.Steps[1].Phase != "effect" {
+		t.Fatalf("ledger = %+v steps %+v err %v", saved.Result, saved.Steps, err)
+	}
+}
+
+func until(t *testing.T, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if ok() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("timed out")
+}
+
 func TestExecutionRecordsStartAndEffectBeforeTheResult(t *testing.T) {
 	dir, req := t.TempDir(), request()
 	m := openTest(t, dir, func(ctx context.Context, r Request, log func(string)) Result {

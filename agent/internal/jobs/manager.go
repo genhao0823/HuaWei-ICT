@@ -20,21 +20,23 @@ type Send func(context.Context, string, any) error
 var ErrLedgerCorrupt = errors.New("job ledger corrupted")
 
 type Manager struct {
-	dir     string
-	lock    *os.File
-	logger  *slog.Logger
-	execute Execute
-	send    Send
-	timeout time.Duration
-	ctx     context.Context
-	stop    context.CancelFunc
-	wake    chan struct{}
-	wg      sync.WaitGroup
-	mu      sync.Mutex
-	active  string
-	cancel  context.CancelFunc
-	pending map[string]record
-	unsaved *record
+	dir      string
+	lock     *os.File
+	logger   *slog.Logger
+	execute  Execute
+	send     Send
+	timeout  time.Duration
+	ctx      context.Context
+	stop     context.CancelFunc
+	wake     chan struct{}
+	wg       sync.WaitGroup
+	mu       sync.Mutex
+	active   string
+	cancel   context.CancelFunc
+	pending  map[string]record
+	unsaved  *record
+	deferred *Request
+	save     func(dir string, r record) error
 }
 
 func Open(ctx context.Context, base, backend string, server int64, timeout time.Duration, execute Execute, send Send, logger *slog.Logger) (*Manager, error) {
@@ -47,7 +49,7 @@ func Open(ctx context.Context, base, backend string, server int64, timeout time.
 		return nil, fmt.Errorf("lock node job ledger: %w", err)
 	}
 	child, stop := context.WithCancel(ctx)
-	m := &Manager{dir: dir, lock: lock, ctx: child, stop: stop, logger: logger, execute: execute, send: send, timeout: timeout, wake: make(chan struct{}, 1), pending: make(map[string]record)}
+	m := &Manager{dir: dir, lock: lock, ctx: child, stop: stop, logger: logger, execute: execute, send: send, timeout: timeout, wake: make(chan struct{}, 1), pending: make(map[string]record), save: saveRecord}
 	if err = m.recover(); err != nil {
 		stop()
 		lock.Close()
@@ -83,7 +85,7 @@ func (m *Manager) recover() error {
 		}
 		if r.Result == nil {
 			r.Result = &Result{id, "uncertain", -1, "agent restarted before the test result was durably recorded"}
-			if err = saveRecord(m.dir, r); err != nil {
+			if err = m.save(m.dir, r); err != nil {
 				m.logger.Error("job ledger uncertain rewrite failed", "job_id", id, "error", err)
 				corrupt = true
 				continue
@@ -141,13 +143,35 @@ func (m *Manager) emit(kind string, payload any) error {
 func (m *Manager) poll() {
 	m.mu.Lock()
 	if r := m.unsaved; r != nil {
-		if err := saveRecord(m.dir, *r); err != nil {
+		if err := m.save(m.dir, *r); err != nil {
 			m.mu.Unlock()
 			m.logger.Error("job ledger write failed", "error", err)
 			return
 		}
 		m.pending[r.Request.ID] = *r
 		m.unsaved = nil
+	}
+	if m.deferred != nil {
+		req := *m.deferred
+		m.mu.Unlock()
+		if err := m.recordStep(req.ID, Step{Key: "run", Phase: "started", Detail: ""}); err != nil {
+			m.logger.Error("job start pending disk retry", "job_id", req.ID, "error", err)
+			return
+		}
+		m.mu.Lock()
+		if m.deferred == nil || m.deferred.ID != req.ID {
+			m.mu.Unlock()
+			return
+		}
+		m.deferred = nil
+		if deadline, err := time.Parse(time.RFC3339, req.Deadline); err == nil && !time.Now().Before(deadline) {
+			m.mu.Unlock()
+			m.persist(record{Request: req, Result: &Result{req.ID, "cancelled", -1, "dispatch deadline expired"}})
+			return
+		}
+		m.arm(req)
+		m.mu.Unlock()
+		return
 	}
 	results := make([]record, 0, len(m.pending))
 	for _, r := range m.pending {
@@ -200,72 +224,140 @@ func (m *Manager) Accept(req Request) error {
 	case !errors.Is(err, os.ErrNotExist):
 		m.mu.Unlock()
 		return err
-	case m.active != "" || m.unsaved != nil:
+	case m.active != "" || m.unsaved != nil || m.deferred != nil:
 		m.mu.Unlock()
 		return errors.New("another job is running or awaiting durable result")
 	}
 	remaining := time.Until(deadline)
 	if remaining <= 0 {
 		r = record{Request: req, Result: &Result{req.ID, "cancelled", -1, "dispatch deadline expired"}}
-		if err = saveRecord(m.dir, r); err == nil {
+		if err = m.save(m.dir, r); err == nil {
 			m.pending[req.ID] = r
 		}
 		m.mu.Unlock()
 		m.Wake()
 		return err
 	}
-	if err = saveRecord(m.dir, record{Request: req}); err != nil {
+	if err = m.save(m.dir, record{Request: req}); err != nil {
 		m.mu.Unlock()
 		return err
 	}
+	m.arm(req)
+	m.mu.Unlock()
+	return nil
+}
+
+// arm 必须在持有 m.mu 时调用。它占住这个作业，避免解锁到开跑之间再接一笔。
+func (m *Manager) arm(req Request) {
+	deadline, err := time.Parse(time.RFC3339, req.Deadline)
+	if err != nil {
+		return
+	}
+	remaining := time.Until(deadline)
 	ctx, cancel := context.WithTimeout(m.ctx, min(m.timeout, remaining))
+	if existing, readErr := readRecord(m.dir, req.ID); readErr == nil && existing.Result != nil {
+		cancel()
+		return
+	}
 	m.active, m.cancel = req.ID, cancel
 	m.wg.Add(1)
-	m.mu.Unlock()
-	go func() {
-		defer m.wg.Done()
-		defer cancel()
-		if err := m.emit("job.accepted", map[string]string{"job_id": req.ID}); err != nil {
-			m.logger.Debug("job acceptance delivery deferred", "job_id", req.ID)
-		}
-		if err := m.noteStep(req.ID, Step{Key: "run", Phase: "started", Detail: ""}); err != nil {
-			m.logger.Debug("job start step deferred", "job_id", req.ID, "error", err)
-		}
-		seq := 0
-		var noted bool
-		result := m.execute(ctx, req, func(s string) {
-			if !noted {
-				noted = true
-				if err := m.noteStep(req.ID, Step{Key: "test", Phase: "effect", Detail: "output"}); err != nil {
-					m.logger.Debug("job effect step deferred", "job_id", req.ID, "error", err)
-				}
-			}
-			if seq >= 256 {
-				return
-			}
-			seq++
-			if err := m.emit("job.log", map[string]any{"job_id": req.ID, "seq": seq, "text": s}); err != nil {
-				m.logger.Debug("live job log unavailable", "job_id", req.ID)
-			}
-		})
+	go m.run(ctx, cancel, req)
+}
+
+func (m *Manager) run(ctx context.Context, cancel context.CancelFunc, req Request) {
+	defer m.wg.Done()
+	defer cancel()
+	if err := m.recordStep(req.ID, Step{Key: "run", Phase: "started", Detail: ""}); err != nil {
 		m.mu.Lock()
-		m.active, m.cancel = "", nil
-		prior, readErr := readRecord(m.dir, req.ID)
-		var steps []Step
-		if readErr == nil {
-			steps = prior.Steps
+		stillOurs := m.active == req.ID && ctx.Err() == nil
+		if m.active == req.ID {
+			m.active, m.cancel = "", nil
 		}
-		r := record{Request: req, Result: &result, Steps: steps}
-		if err := saveRecord(m.dir, r); err != nil {
-			m.unsaved = &r
-			m.logger.Error("test result pending disk retry", "job_id", req.ID, "error", err)
-		} else {
-			m.pending[req.ID] = r
+		if stillOurs {
+			held := req
+			m.deferred = &held
 		}
 		m.mu.Unlock()
+		if !stillOurs {
+			m.persist(record{Request: req, Result: &Result{req.ID, "cancelled", -1, "cancelled before execution"}})
+			return
+		}
+		m.logger.Error("job start pending disk retry", "job_id", req.ID, "error", err)
 		m.Wake()
-	}()
-	return nil
+		return
+	}
+	if err := m.emit("job.accepted", map[string]string{"job_id": req.ID}); err != nil {
+		m.logger.Debug("job acceptance delivery deferred", "job_id", req.ID)
+	}
+	seq := 0
+	var noted bool
+	var missed *Step
+	result := m.execute(ctx, req, func(s string) {
+		if !noted {
+			noted = true
+			step := Step{Key: "test", Phase: "effect", Detail: "output"}
+			if err := m.recordStep(req.ID, step); err != nil {
+				missed = &step
+				m.logger.Error("job effect step pending disk retry", "job_id", req.ID, "error", err)
+			}
+		}
+		if seq >= 256 {
+			return
+		}
+		seq++
+		if err := m.emit("job.log", map[string]any{"job_id": req.ID, "seq": seq, "text": s}); err != nil {
+			m.logger.Debug("live job log unavailable", "job_id", req.ID)
+		}
+	})
+	m.mu.Lock()
+	m.active, m.cancel = "", nil
+	prior, readErr := readRecord(m.dir, req.ID)
+	var steps []Step
+	if readErr == nil {
+		steps = prior.Steps
+	}
+	if missed != nil && !hasStep(steps, missed.Key) {
+		steps = append(steps, *missed)
+	}
+	saved := record{Request: req, Result: &result, Steps: steps}
+	if err := m.save(m.dir, saved); err != nil {
+		m.unsaved = &saved
+		m.logger.Error("test result pending disk retry", "job_id", req.ID, "error", err)
+	} else {
+		m.pending[req.ID] = saved
+	}
+	m.mu.Unlock()
+	m.Wake()
+}
+
+func hasStep(steps []Step, key string) bool {
+	for _, step := range steps {
+		if step.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) persist(r record) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.unsaved != nil && m.unsaved.Request.ID == r.Request.ID {
+		return
+	}
+	if existing, err := readRecord(m.dir, r.Request.ID); err == nil && existing.Result != nil {
+		return
+	} else if err == nil {
+		r.Steps = existing.Steps
+		r.Request = existing.Request
+	}
+	if err := m.save(m.dir, r); err != nil {
+		m.unsaved = &r
+		m.logger.Error("job ledger write failed", "job_id", r.Request.ID, "error", err)
+	} else {
+		m.pending[r.Request.ID] = r
+	}
+	m.Wake()
 }
 
 func (m *Manager) Cancel(id string) error {
@@ -278,14 +370,28 @@ func (m *Manager) Cancel(id string) error {
 		m.cancel()
 		return nil
 	}
+	if m.unsaved != nil && m.unsaved.Request.ID == id {
+		// 终态已经在内存里，只是磁盘还没写上。取消不能改写成另一份结果。
+		m.Wake()
+		return nil
+	}
+	if m.deferred != nil && m.deferred.ID == id {
+		m.deferred = nil
+	}
 	r, err := readRecord(m.dir, id)
 	if errors.Is(err, os.ErrNotExist) {
 		r = record{Request: Request{ID: id}, Result: &Result{id, "cancelled", -1, "cancelled before execution"}}
-		if err = saveRecord(m.dir, r); err != nil {
+		if err = m.save(m.dir, r); err != nil {
 			return err
 		}
 	} else if err != nil {
 		return err
+	} else if r.Result == nil {
+		r.Result = &Result{id, "cancelled", -1, "cancelled before execution"}
+		if err = m.save(m.dir, r); err != nil {
+			m.unsaved = &r
+			return err
+		}
 	}
 	if r.Result != nil && !r.Acked {
 		m.pending[id] = r
@@ -305,7 +411,7 @@ func (m *Manager) Acknowledge(id string) error {
 		return nil
 	}
 	r.Acked = true
-	if err := saveRecord(m.dir, r); err != nil {
+	if err := m.save(m.dir, r); err != nil {
 		return err
 	}
 	delete(m.pending, id)
@@ -325,8 +431,9 @@ func (m *Manager) replaySteps(saved record) error {
 	return nil
 }
 
-// noteStep 先把步骤写进节点账本，再发给中控。同一键已存在时只重发，不改内容。
-func (m *Manager) noteStep(id string, step Step) error {
+// recordStep 先把步骤写进节点账本。写盘失败时返回错误，调用方不能把它当成已经开始。
+// 发给中控失败只留下日志，重连时会从账本再放一次。同一键已存在时不改内容。
+func (m *Manager) recordStep(id string, step Step) error {
 	m.mu.Lock()
 	saved, err := readRecord(m.dir, id)
 	if err != nil {
@@ -339,11 +446,14 @@ func (m *Manager) noteStep(id string, step Step) error {
 			if existing.Phase != step.Phase || existing.Detail != step.Detail {
 				return errors.New("job step already recorded with different contents")
 			}
-			return m.emit("job.step", stepFrame(id, existing))
+			if err = m.emit("job.step", stepFrame(id, existing)); err != nil {
+				m.logger.Debug("job step delivery deferred", "job_id", id, "error", err)
+			}
+			return nil
 		}
 	}
 	saved.Steps = append(saved.Steps, step)
-	if err = saveRecord(m.dir, saved); err != nil {
+	if err = m.save(m.dir, saved); err != nil {
 		m.mu.Unlock()
 		return err
 	}
@@ -352,5 +462,8 @@ func (m *Manager) noteStep(id string, step Step) error {
 		m.pending[id] = pending
 	}
 	m.mu.Unlock()
-	return m.emit("job.step", stepFrame(id, step))
+	if err = m.emit("job.step", stepFrame(id, step)); err != nil {
+		m.logger.Debug("job step delivery deferred", "job_id", id, "error", err)
+	}
+	return nil
 }
