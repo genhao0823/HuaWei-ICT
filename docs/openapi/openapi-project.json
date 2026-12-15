@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "企业工程项目授权 API",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "description": "创建项目同时登记 dev/test/prod 三个环境。非成员请求私有项目返回 404。节点仅由平台管理员分配，开发测试作业要求实际绑定了 dev 或 test 环境。"
   },
   "security": [
@@ -963,6 +963,123 @@
           }
         }
       }
+    },
+    "/api/projects/{projectId}/member-audit": {
+      "get": {
+        "operationId": "listProjectMemberAudit",
+        "summary": "项目负责人或平台管理员按游标读取项目成员授权变更审计，可按成员过滤",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 100
+            }
+          },
+          {
+            "name": "userId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/MemberAuditEntry"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "游标、分页上限或用户过滤参数无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "需要企业用户身份",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "不是项目负责人或平台管理员",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "项目或目标资源不可见或不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1085,6 +1202,22 @@
               "viewer"
             ]
           }
+        }
+      },
+      "MemberAuditEntry": {
+        "type": "object",
+        "required": ["id", "projectId", "userId", "actorType", "action", "createdAt"],
+        "properties": {
+          "id": { "type": "integer", "format": "int64" },
+          "projectId": { "type": "integer", "format": "int64" },
+          "userId": { "type": "integer", "format": "int64" },
+          "actorId": { "type": "integer", "format": "int64", "nullable": true },
+          "actorType": { "type": "string", "enum": ["user", "oidc"] },
+          "action": { "type": "string", "enum": ["grant", "change_role", "revoke"] },
+          "fromRole": { "type": "string", "nullable": true },
+          "toRole": { "type": "string", "nullable": true },
+          "detail": { "type": "string", "nullable": true },
+          "createdAt": { "type": "string", "format": "date-time" }
         }
       },
       "Error": {

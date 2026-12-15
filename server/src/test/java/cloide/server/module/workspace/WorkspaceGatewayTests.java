@@ -59,6 +59,7 @@ class WorkspaceGatewayTests {
             jdbc.execute("CREATE TABLE users(id BIGINT PRIMARY KEY, role VARCHAR(20), review_status VARCHAR(20))");
             jdbc.execute("CREATE TABLE servers(id BIGINT PRIMARY KEY, deleted INT)");
             new ResourceDatabasePopulator(new ClassPathResource("db/migration/V38__project_members_environments_and_nodes.sql"),
+                    new ClassPathResource("db/migration/V91__project_member_audit.sql"),
                     new ClassPathResource("db/migration/V41__browser_workspaces.sql"),
                     new ClassPathResource("db/migration/V46__workspace_runtime.sql"),
                     new ClassPathResource("db/migration/V44__project_github_repositories.sql"),

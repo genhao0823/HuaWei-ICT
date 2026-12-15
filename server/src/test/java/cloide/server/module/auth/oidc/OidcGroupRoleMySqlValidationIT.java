@@ -62,6 +62,7 @@ class OidcGroupRoleMySqlValidationIT {
 
     private void cleanup() {
         if (jdbc == null) return;
+        jdbc.update("DELETE FROM project_member_audit WHERE project_id=?", PROJECT);
         jdbc.update("DELETE FROM oidc_granted_memberships WHERE user_id=?", USER);
         jdbc.update("DELETE FROM oidc_group_role_mappings WHERE project_id=?", PROJECT);
         jdbc.update("DELETE FROM oidc_account_mappings WHERE user_id=?", USER);
@@ -97,11 +98,19 @@ class OidcGroupRoleMySqlValidationIT {
         accounts.login("sub-mysql-it", List.of("eng"));
         assertEquals("developer", role());
         assertEquals(1, count("SELECT COUNT(*) FROM oidc_granted_memberships WHERE user_id=?", USER));
+        assertEquals(1, count("""
+                SELECT COUNT(*) FROM project_member_audit
+                WHERE project_id=? AND user_id=? AND actor_type='oidc' AND action='grant' AND detail='eng'
+                """, PROJECT, USER));
 
         accounts.removeGroupRole("eng", PROJECT);
         accounts.login("sub-mysql-it", List.of());
         assertEquals(0, count("SELECT COUNT(*) FROM project_members WHERE project_id=? AND user_id=?", PROJECT, USER));
         assertEquals(0, count("SELECT COUNT(*) FROM oidc_granted_memberships WHERE user_id=?", USER));
+        assertEquals(1, count("""
+                SELECT COUNT(*) FROM project_member_audit
+                WHERE project_id=? AND user_id=? AND actor_type='oidc' AND action='revoke' AND from_role='developer'
+                """, PROJECT, USER));
     }
 
     private String primaryKey(String table) {
