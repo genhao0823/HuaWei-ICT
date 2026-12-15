@@ -1386,6 +1386,13 @@
             "maxLength": 64,
             "description": "源节点登记制品时上报的架构，如 amd64、arm64。人工上传和未上报时为 null。之后节点换架构不会改写此值。"
           },
+          "sourceToolchains": {
+            "type": "array",
+            "nullable": true,
+            "maxItems": 32,
+            "items": { "type": "string", "maxLength": 64 },
+            "description": "源节点登记制品时上报的工具链标签，保持当时的顺序。人工上传、未上报、超过 32 个或标签不合法时为 null。空数组表示节点明确上报过、当时没有标签。之后节点更换工具链不会改写此值。"
+          },
           "uploadedBy": {
             "type": "integer",
             "format": "int64"

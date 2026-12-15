@@ -47,6 +47,7 @@ final class AcceptanceFixture {
                 script("V46__workspace_runtime.sql"),
                 script("V50__artifact_build_origin.sql"),
                 script("V68__artifact_source_architecture.sql"),
+                script("V85__artifact_source_toolchains.sql"),
                 script("V69__release_holds.sql"),
                 script("V70__release_migration_phase.sql"),
                 script("V71__service_config_versions.sql"),
