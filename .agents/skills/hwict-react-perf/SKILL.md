@@ -1,11 +1,11 @@
 ---
 name: hwict-react-perf
-description: HuaWei-ICT 前端 React 性能规范。当排查前端卡顿、优化重渲染、做代码拆分与懒加载、评审数据获取模式时自动加载。触发场景：页面卡顿排查、useEffect/依赖数组问题、列表渲染慢、首屏体积优化、请求瀑布流。
+description: Cloide 前端 React 性能规范。当排查前端卡顿、优化重渲染、做代码拆分与懒加载、评审数据获取模式时自动加载。触发场景：页面卡顿排查、useEffect/依赖数组问题、列表渲染慢、首屏体积优化、请求瀑布流。
 when_to_use: 排查前端性能 / 优化重渲染 / 拆包懒加载 / 消除请求瀑布 时
 user-invocable: true
 ---
 
-# HuaWei-ICT React 性能规范
+# Cloide React 性能规范
 
 > 规则精选自 Vercel react-best-practices（MIT）公开规则，自写精简版。
 > 当前规模下先按正常写法开发，出现卡顿再按本 skill 排查；但"消瀑布流"

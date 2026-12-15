@@ -1,11 +1,11 @@
 ---
 name: hwict-shadcn
-description: HuaWei-ICT 前端 shadcn/ui 组件使用规范。当在 web/ 目录下使用 shadcn 组件、组合界面、添加或更新组件时自动加载。触发场景：组合 shadcn 组件、写 Tailwind 类名、添加/更新 src/components/ui 下的组件、表单与弹层类 UI 搭建。
+description: Cloide 前端 shadcn/ui 组件使用规范。当在 web/ 目录下使用 shadcn 组件、组合界面、添加或更新组件时自动加载。触发场景：组合 shadcn 组件、写 Tailwind 类名、添加/更新 src/components/ui 下的组件、表单与弹层类 UI 搭建。
 when_to_use: 使用 / 组合 / 添加 shadcn 组件 时
 user-invocable: true
 ---
 
-# HuaWei-ICT shadcn/ui 组件规范
+# Cloide shadcn/ui 组件规范
 
 > 规则改编自 shadcn/ui 官方 skill（MIT）的公开规则，为自写精简版；
 > CLI 工作流以官方文档为准。

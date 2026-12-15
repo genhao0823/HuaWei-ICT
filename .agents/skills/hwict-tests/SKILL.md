@@ -1,11 +1,11 @@
 ---
 name: hwict-tests
-description: HuaWei-ICT 稳定测试规范。当在本仓库创建、修改或审查测试代码或测试基础设施时自动加载。触发场景：编写 JUnit/Vitest 测试、处理并发/定时器/轮询/子进程测试、排查偶发失败或挂起的测试。
+description: Cloide 稳定测试规范。当在本仓库创建、修改或审查测试代码或测试基础设施时自动加载。触发场景：编写 JUnit/Vitest 测试、处理并发/定时器/轮询/子进程测试、排查偶发失败或挂起的测试。
 when_to_use: 编写 / 修改 / 审查测试代码 时
 user-invocable: true
 ---
 
-# HuaWei-ICT 稳定测试规范
+# Cloide 稳定测试规范
 
 本 Skill 的目标是让坏测试在本地带诊断地失败，而不是偶发通过、挂起或在
 别人机器上才失败。适用于后端 Java/JUnit 5 与前端 Vitest 测试。

@@ -143,7 +143,7 @@ docker compose up -d
 ## 决策看板
 
 架构决策笔记在合入 `main` 后自动发布为网页看板：
-<https://genhao0823.github.io/HuaWei-ICT/>
+<https://genhao0823.github.io/cloide/>
 
 Pages 已上线（2026-10-28，Source = GitHub Actions）；最近一次部署 run
 `40691217782` 成功，设置与排障见 `docs/ops-manual/repo-setup.md`。

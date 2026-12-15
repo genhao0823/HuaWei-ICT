@@ -1,11 +1,11 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "HuaWei-ICT API",
-    "description": "HuaWei-ICT 后端 REST 契约模板。新增模块时复制本文件为 openapi-{模块名}.json，再补 paths 与按需的 schema。",
+    "title": "Cloide API",
+    "description": "Cloide 后端 REST 契约模板。新增模块时复制本文件为 openapi-{模块名}.json，再补 paths 与按需的 schema。",
     "version": "0.1.0",
     "contact": {
-      "name": "HuaWei-ICT Team"
+      "name": "Cloide Team"
     }
   },
   "servers": [

@@ -10,7 +10,7 @@
 | 可见性 | public | 赛题入围后需开源，内容按可公开标准写 |
 | 默认分支 | main | |
 | License | MIT（已提交到 preview，合并 main 后 GitHub 识别） | 此前 API 显示 `license: null` |
-| GitHub Pages | 已上线（2026-10-28） | Source = GitHub Actions；`https://genhao0823.github.io/HuaWei-ICT/` 可访问 |
+| GitHub Pages | 已上线（2026-10-28） | Source = GitHub Actions；`https://genhao0823.github.io/cloide/` 可访问 |
 | main 分支保护 | 已启用 | PR + 1 approve + Code Owner review + 六个状态检查；禁止强推与删除 |
 | preview 分支保护 | 已启用 | PR + 六个状态检查；0 approval，队长可直接合并自己的 PR |
 | Actions | 已启用（allowed_actions=all） | |
@@ -24,7 +24,7 @@
 
 - **Pages**：Source 设为 **GitHub Actions**。合入 `main` 会触发
   `deploy-agent-notes-board.yml`，看板地址
-  `https://genhao0823.github.io/HuaWei-ICT/`；2026-10-28 首次部署成功
+  `https://genhao0823.github.io/cloide/`；2026-10-28 首次部署成功
   （run `40691217782`），站点 `status` 仍可能为 null，以页面可达为准。
 - **main 保护**：Require a pull request before merging（1 个 approve）、
   Require review from Code Owners、Require status checks（`Verify Agent Notes`、

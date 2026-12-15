@@ -1,13 +1,13 @@
 ---
 name: hwict-notes
-description: HuaWei-ICT 决策笔记规范。当在 HuaWei-ICT 项目中创建、迁移、更新或审查 .agents/notes 架构决策笔记时自动加载。触发场景：记录架构取舍、归档被否方案、更新已有决策笔记、提交前校验笔记格式。
+description: Cloide 决策笔记规范。当在 Cloide 项目中创建、迁移、更新或审查 .agents/notes 架构决策笔记时自动加载。触发场景：记录架构取舍、归档被否方案、更新已有决策笔记、提交前校验笔记格式。
 when_to_use: 创建 / 更新 / 校验决策笔记 时
 user-invocable: true
 ---
 
-# HuaWei-ICT 决策笔记规范
+# Cloide 决策笔记规范
 
-本 Skill 负责维护 `.agents/notes/`（仓库内）。这里是 HuaWei-ICT 架构决策、
+本 Skill 负责维护 `.agents/notes/`（仓库内）。这里是 Cloide 架构决策、
 工程取舍、被否方案和历史约束的记录位置。
 
 > 本规范改编自 Lithe-IDEA 项目的 agent-notes skill。

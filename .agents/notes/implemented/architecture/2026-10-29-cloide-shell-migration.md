@@ -37,7 +37,7 @@ Kotlin 2.0.21 全部沿用旧项目。仓库目标基线（Boot 4.1.2 等）保�
 - **文档**：只迁 `OpenApi-SuMon`、`Protocol-SuMon`、`Use-manual`；在
   `docs/tech-summary/` 下新写架构与数据库设计文档；历史日志、计划、
   缺陷档案、面试材料、部署交接不迁。旧 `项目需求与规范.md` 不搬、不引用。
-- **git**：不复制旧 `.git`，顶层 `HuaWei-ICT` 是唯一仓库；旧 `.gitignore` /
+- **git**：不复制旧 `.git`，顶层 `cloide` 是唯一仓库；旧 `.gitignore` /
   `.gitattributes` / `.editorconfig` 只合并缺失规则，不整文件覆盖。
 - **规范层**：`hwict-dev` 登记 `agent/`、`android/` 与验证命令；`hwict-git`
   增加 `agent`、`android` scope；`hwict-java` 主包改 `cloide.server` 并登记

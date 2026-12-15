@@ -1,11 +1,11 @@
 ---
 name: hwict-mysql
-description: HuaWei-ICT MySQL 规范。当在 HuaWei-ICT 项目 server/ 目录下进行数据库设计或编写 SQL 时自动加载。触发场景：数据库表设计、编写 SQL 语句、索引设计、Flyway 迁移脚本。
+description: Cloide MySQL 规范。当在 Cloide 项目 server/ 目录下进行数据库设计或编写 SQL 时自动加载。触发场景：数据库表设计、编写 SQL 语句、索引设计、Flyway 迁移脚本。
 when_to_use: 设计数据库表 / 编写 SQL / 设计索引 / 编写 Flyway 迁移 时
 user-invocable: true
 ---
 
-# HuaWei-ICT MySQL 规范
+# Cloide MySQL 规范
 
 ## 1. 建表规范
 

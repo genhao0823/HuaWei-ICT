@@ -24,7 +24,7 @@ const isForce = args.includes("--force") || args.includes("-f");
 const isMetadataOnly = args.includes("--metadata-only");
 const cleanArgs = args.filter((arg) => !arg.startsWith("--") && !arg.startsWith("-"));
 
-const DEFAULT_TITLE = "HuaWei-ICT 工程决策看板";
+const DEFAULT_TITLE = "Cloide 工程决策看板";
 
 function usage() {
     console.error(
@@ -56,7 +56,7 @@ function checkTargetSafety(targetPath) {
             existing.includes('generator" content="agent-notes-board"') ||
             existing.includes('id="brand-project-title"');
         if (!isBoard) {
-            console.error(`目标文件已存在且不是 HuaWei-ICT Agent Notes 看板：${targetPath}`);
+            console.error(`目标文件已存在且不是 Cloide Agent Notes 看板：${targetPath}`);
             console.error("请指定其他输出路径，或传入 --force 确认覆盖。");
             process.exit(1);
         }
