@@ -1,5 +1,6 @@
 package cloide.server.config;
 
+import cloide.server.security.CredentialKeyRing;
 import java.util.Base64;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
@@ -36,5 +37,20 @@ public class AesGcmKeyConfig {
             throw new IllegalStateException("AES-GCM key must decode to exactly 32 bytes");
         }
         return new SecretKeySpec(keyBytes, AES_ALGORITHM);
+    }
+
+    /**
+     * 构建并校验多版本 AES-256-GCM 密钥环；任何 keyId 或密钥格式错误都会在启动阶段 fail-fast。
+     *
+     * @param appProperties 应用配置
+     * @return 凭据密钥环
+     */
+    @Bean
+    public CredentialKeyRing credentialKeyRing(AppProperties appProperties) {
+        AppProperties.Security security = appProperties.getSecurity();
+        return new CredentialKeyRing(
+                security.getAesGcmKeyId(),
+                security.getAesGcmKey(),
+                security.getAesGcmPreviousKeys());
     }
 }

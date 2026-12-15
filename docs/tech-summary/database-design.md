@@ -105,6 +105,7 @@
 | V107 | cluster_instances | 每中控 JVM 的实例登记与心跳：实例 UUID、启动/心跳/停止 UTC 时间。实例 UUID 与连接归属和派发租约持有者一致，用于多实例故障核对 |
 | V108 | cluster_instance_evictions | 管理员清理已停止/心跳过期中控实例遗留连接归属与派发租约的幂等只追加审计，记录删除行数，不保存 Token 或会话 |
 | V109 | alert_notifications.event_type | 排程时冻结的通知类型（triggered/resolved），避免告警恢复后重试触发通知错发恢复文案；历史行默认 triggered |
+| V110 | credential_key_reencryptions | 企业凭据主密钥多版本轮换的存量重加密只追加审计。按 `(actor_id, request_id)` 幂等，记录目标密钥 ID、四张表重写/已为当前密钥计数与 UTC 时间，不保存密钥、明文凭据或密文原文 |
 
 ## 3. 关键约束与幂等
 
@@ -142,6 +143,7 @@
 | `project_artifacts`（仅未被引用的过期制品） | 项目设置的天数，未设置不清理 | 每天 03:15 按摘要锁清理制品行并在无共享引用时删除字节 |
 
 > `JWT_SECRET` 与 `AES_GCM_KEY` 必须纳入备份；丢失后 SSH 凭据等密文不可解密。
+> 多版本轮换时，`AES_GCM_KEY_ID` 与 `cloide.security.aes-gcm-previous-keys` 中的旧密钥必须保留到管理员完成存量重加密并确认待重加密计数归零，之后才能从运行配置移除旧密钥。
 
 ## 5. 迁移与变更规则
 

@@ -10,7 +10,9 @@ import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.validation.annotation.Validated;
 
@@ -227,6 +229,12 @@ public class AppProperties {
         @NotBlank(message = "AES-GCM key must not be blank")
         private String aesGcmKey;
 
+        // 当前用于加密新密文的活动密钥 ID；历史旧密钥只用于解密存量密文，格式与校验由 CredentialKeyRing 严格检查。
+        private String aesGcmKeyId = "v1";
+
+        // 历史旧密钥映射（keyId -> Base64 32 字节密钥），仅用于解密存量旧密文；默认空 Map。
+        private Map<String, String> aesGcmPreviousKeys = new LinkedHashMap<>();
+
         /**
          * 获取 AES-256-GCM 加密密钥。
          *
@@ -243,6 +251,43 @@ public class AppProperties {
          */
         public void setAesGcmKey(String aesGcmKey) {
             this.aesGcmKey = aesGcmKey;
+        }
+
+        /**
+         * 获取当前用于加密新密文的活动 AES-GCM 密钥 ID。
+         *
+         * @return 活动密钥 ID
+         */
+        public String getAesGcmKeyId() {
+            return aesGcmKeyId;
+        }
+
+        /**
+         * 设置当前用于加密新密文的活动 AES-GCM 密钥 ID。
+         *
+         * @param aesGcmKeyId 活动密钥 ID
+         */
+        public void setAesGcmKeyId(String aesGcmKeyId) {
+            this.aesGcmKeyId = aesGcmKeyId;
+        }
+
+        /**
+         * 获取历史旧密钥映射。
+         *
+         * @return keyId 到 Base64 AES-256 密钥的映射
+         */
+        public Map<String, String> getAesGcmPreviousKeys() {
+            return aesGcmPreviousKeys;
+        }
+
+        /**
+         * 设置历史旧密钥映射。
+         *
+         * @param aesGcmPreviousKeys keyId 到 Base64 AES-256 密钥的映射
+         */
+        public void setAesGcmPreviousKeys(Map<String, String> aesGcmPreviousKeys) {
+            this.aesGcmPreviousKeys = aesGcmPreviousKeys == null
+                    ? new LinkedHashMap<>() : new LinkedHashMap<>(aesGcmPreviousKeys);
         }
 
         // JWT 黑名单查询在 Redis 故障时的语义（2026-09-14 安全评审决策一）：
