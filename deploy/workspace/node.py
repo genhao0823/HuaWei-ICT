@@ -120,6 +120,99 @@ class Instance:
         self.proc=None
 
 
+# Host-side checkout only. Repo hooks, fsmonitor, and the manager environment stay out.
+GIT_ENV={"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","LC_ALL":"C","GIT_TERMINAL_PROMPT":"0",
+         "GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null","GIT_CONFIG_SYSTEM":"/dev/null"}
+
+
+def git_bytes(repo, args):
+    command=["git","--no-optional-locks","-C",str(repo),
+             "-c","core.hooksPath=/dev/null","-c","core.fsmonitor=","-c","core.sshCommand=false",
+             "-c","protocol.allow=never",*args]
+    try:
+        proc=subprocess.Popen(command,env=GIT_ENV,stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+    except OSError:
+        return None
+    timed_out={"value":False}
+    def expire():
+        timed_out["value"]=True
+        proc.kill()
+    timer=threading.Timer(5,expire)
+    timer.start()
+    try:
+        raw=proc.stdout.read(262145)
+        code=proc.wait()
+    finally:
+        timer.cancel()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        proc.stdout.close()
+    truncated=len(raw)>262144
+    if timed_out["value"] and not truncated:
+        return None
+    if truncated:
+        return raw[:262144],True
+    if code!=0:
+        return None
+    return raw,False
+
+
+def parse_status(raw, truncated):
+    parts=raw.split(b"\0")
+    if parts and parts[-1]==b"":
+        parts.pop()
+    elif truncated and parts:
+        parts.pop()
+    changed=[]
+    untracked_paths=[]
+    untracked=0
+    clean=True
+    index=0
+    while index<len(parts):
+        entry=parts[index]
+        index+=1
+        if len(entry)<3 or entry[2:3]!=b" ":
+            clean=False
+            continue
+        kind=entry[:2]
+        path=entry[3:]
+        if kind[:1] in (b"R",b"C") or kind[1:2] in (b"R",b"C"):
+            if index>=len(parts):
+                clean=False
+                break
+            index+=1
+        text=path.decode("utf-8","surrogateescape")
+        if kind==b"??":
+            untracked+=1
+            if len(untracked_paths)<32:
+                untracked_paths.append(text[:256])
+        else:
+            clean=False
+            if len(changed)<32:
+                changed.append(text[:256])
+    if truncated:
+        clean=False
+    return clean,untracked,(changed+untracked_paths)[:32]
+
+
+def working_tree(repo, generation):
+    if type(generation) is not int or generation<1 or not repo.is_dir():
+        return None
+    head=git_bytes(repo,["rev-parse","--verify","HEAD"])
+    if head is None or head[1]:
+        return None
+    sha=head[0].decode().strip()
+    if not re.fullmatch(r"[0-9a-f]{40}",sha):
+        return None
+    status=git_bytes(repo,["status","--porcelain=v1","-z","--untracked-files=all","--ignore-submodules=dirty"])
+    if status is None:
+        return None
+    clean,untracked,dirty=parse_status(status[0],status[1])
+    return {"generation":generation,"headSha":sha,"clean":clean,"untrackedCount":untracked,"dirtyPaths":dirty}
+
+
 def supervise(config):
     control=Control(config)
     instance=Instance(config)
@@ -154,6 +247,9 @@ def supervise(config):
                                     break
                     state="running" if instance.ready() else "failed"
                 control.call("observations",{"generation":generation,"state":state})
+                tree=working_tree(instance.repo,generation)
+                if tree is not None:
+                    control.call("working-tree",tree)
             except error.HTTPError as failure:
                 if failure.code in (401,403,404):
                     instance.stop()
