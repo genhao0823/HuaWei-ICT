@@ -11,7 +11,9 @@ import lombok.Data;
  * 映射 V21 创建的 alert_notifications 表：一次告警每个通知渠道一行。
  *
  * <p>status 为 pending（待发送/待重试）/ sent（已送达）/ failed（达重试上限放弃）。
- * attempts 记录已尝试次数；next_attempt_at 为 null 表示不再重试。</p>
+ * attempts 记录已尝试次数；next_attempt_at 为 null 表示不再重试。
+ * event_type 在排程时冻结触发/恢复语义（triggered/resolved），避免记录恢复后重试
+ * 触发通知时错发成恢复文案。</p>
  */
 @Data
 @TableName("alert_notifications")
@@ -23,6 +25,9 @@ public class AlertNotificationEntity {
     private Long alertRecordId;
     // 通知渠道: email/dingtalk/webhook。
     private String channel;
+    // 通知类型: triggered/resolved（排程时按告警记录状态冻结）。
+    @TableField("event_type")
+    private String eventType;
     // 投递状态: pending/sent/failed。
     private String status;
     // 已尝试次数。

@@ -3,12 +3,14 @@ package cloide.server.module.alert.consume;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.sql.Connection;
 import java.sql.Statement;
 import java.time.LocalDateTime;
 import org.apache.ibatis.datasource.pooled.PooledDataSource;
+import org.apache.ibatis.exceptions.PersistenceException;
 import org.apache.ibatis.io.Resources;
 import org.apache.ibatis.mapping.Environment;
 import org.apache.ibatis.session.Configuration;
@@ -148,6 +150,57 @@ class ConsumeRecordMapperMybatisTests {
 
             assertTrue(mapper.existsConsumed("alert-evaluator", "event-1"));
         }
+    }
+
+    /** insertConsumed 是纯 INSERT：首次回填主键，重复认领撞唯一键失败且不覆盖原行。 */
+    @Test
+    void insertConsumedShouldFailOnDuplicateKey() throws Exception {
+        try (SqlSession session = sqlSessionFactory.openSession(true)) {
+            ConsumeRecordMapper mapper = session.getMapper(ConsumeRecordMapper.class);
+            ConsumeRecordEntity first = newRecord();
+            assertEquals(1, mapper.insertConsumed(first));
+            assertNotNull(first.getId());
+
+            org.junit.jupiter.api.Assertions.assertThrows(PersistenceException.class,
+                    () -> mapper.insertConsumed(newRecord()));
+            try (var rows = session.getConnection().createStatement().executeQuery(
+                    "SELECT COUNT(*) FROM message_consume_records")) {
+                rows.next();
+                assertEquals(1, rows.getInt(1));
+            }
+        }
+    }
+
+    /** failed -> consumed 原子接管：只翻 failed 行，成功后再次接管影响 0 行。 */
+    @Test
+    void claimFailedAsConsumedShouldTakeOverFailedRowAtomically() throws Exception {
+        LocalDateTime consumedAt = LocalDateTime.of(2026, 8, 16, 12, 30, 0);
+        try (SqlSession session = sqlSessionFactory.openSession(true)) {
+            ConsumeRecordMapper mapper = session.getMapper(ConsumeRecordMapper.class);
+            mapper.upsertFailed("alert-evaluator", "event-1", 3, "evaluation failed");
+            assertFalse(mapper.existsConsumed("alert-evaluator", "event-1"));
+            assertThrowsDuplicateOnInsert(mapper);
+
+            assertEquals(1, mapper.claimFailedAsConsumed("alert-evaluator", "event-1", consumedAt));
+            assertTrue(mapper.existsConsumed("alert-evaluator", "event-1"));
+            assertEquals(0, mapper.claimFailedAsConsumed("alert-evaluator", "event-1", consumedAt));
+            assertEquals(0, mapper.claimFailedAsConsumed("alert-evaluator", "event-missing", consumedAt));
+
+            try (var rows = session.getConnection().createStatement().executeQuery(
+                    "SELECT status, attempts, last_error, consumed_at FROM message_consume_records"
+                            + " WHERE consumer='alert-evaluator' AND event_id='event-1'")) {
+                rows.next();
+                assertEquals("consumed", rows.getString(1));
+                assertEquals(0, rows.getInt(2));
+                assertNull(rows.getObject(3));
+                assertEquals(consumedAt, rows.getObject(4, LocalDateTime.class));
+            }
+        }
+    }
+
+    private void assertThrowsDuplicateOnInsert(ConsumeRecordMapper mapper) {
+        org.junit.jupiter.api.Assertions.assertThrows(PersistenceException.class,
+                () -> mapper.insertConsumed(newRecord()));
     }
 
     /** 聚合查询应按消费者分组并按 created_at 窗口过滤（MVP-14 失败率统计）。 */

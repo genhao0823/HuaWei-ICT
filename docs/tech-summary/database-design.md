@@ -27,7 +27,7 @@
 | 告警 | `alert_rules` | 告警规则（指标、操作符、阈值、等级、通知渠道），软删除 |
 | 告警 | `alert_records` | 告警触发/恢复记录，按服务器/状态/时间窗口查询 |
 | 告警 | `alert_states` | 规则 × 服务器当前状态机，防重复触发 |
-| 告警 | `alert_notifications` | 每个通知渠道的投递记录与重试状态 |
+| 告警 | `alert_notifications` | 每个通知渠道的投递记录、冻结通知类型（triggered/resolved）与重试状态 |
 | 可靠消息 | `message_outbox` | 事务内事件（指标/告警），发布状态与重试 |
 | 可靠消息 | `message_consume_records` | 消费幂等记录（consumer + event_id） |
 | 终端 | `terminal_sessions` | 终端会话生命周期、用户与 open message 关联 |
@@ -104,6 +104,7 @@
 | V106 | agent_token_audit_events | Agent Token 注册/轮换/撤销的只追加审计。只记录节点、动作、操作者和 UTC 时间，不保存 Token、摘要或宽限截止 |
 | V107 | cluster_instances | 每中控 JVM 的实例登记与心跳：实例 UUID、启动/心跳/停止 UTC 时间。实例 UUID 与连接归属和派发租约持有者一致，用于多实例故障核对 |
 | V108 | cluster_instance_evictions | 管理员清理已停止/心跳过期中控实例遗留连接归属与派发租约的幂等只追加审计，记录删除行数，不保存 Token 或会话 |
+| V109 | alert_notifications.event_type | 排程时冻结的通知类型（triggered/resolved），避免告警恢复后重试触发通知错发恢复文案；历史行默认 triggered |
 
 ## 3. 关键约束与幂等
 

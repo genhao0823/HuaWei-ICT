@@ -5,8 +5,10 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import cloide.server.module.alert.entity.AlertNotificationEntity;
 import cloide.server.module.alert.entity.AlertRecordEntity;
@@ -14,11 +16,14 @@ import cloide.server.module.alert.entity.AlertRuleEntity;
 import cloide.server.module.alert.mapper.AlertNotificationMapper;
 import cloide.server.module.alert.mapper.AlertRecordMapper;
 import cloide.server.module.alert.mapper.AlertRuleMapper;
+import cloide.server.module.alert.vo.AlertRecordVo;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 /** 验证通知重试调度器：到期重试、规则失效置 failed、记录缺失置 failed。 */
 class NotificationRetrySchedulerTests {
@@ -47,6 +52,8 @@ class NotificationRetrySchedulerTests {
         record.setId(10L);
         record.setRuleId(20L);
         record.setServerId(7L);
+        record.setNotifiedAt(LocalDateTime.of(2026, 8, 4, 23, 0));
+        record.setNotifyChannels("email");
         return record;
     }
 
@@ -66,7 +73,11 @@ class NotificationRetrySchedulerTests {
 
         scheduler.retryPendingNotifications();
 
-        verify(notificationService).retry(any(), any(), any());
+        ArgumentCaptor<AlertRecordVo> recordCaptor = ArgumentCaptor.forClass(AlertRecordVo.class);
+        verify(notificationService).retry(any(), any(), recordCaptor.capture());
+        assertEquals(LocalDateTime.of(2026, 8, 4, 23, 0).atOffset(ZoneOffset.UTC),
+                recordCaptor.getValue().getNotifiedAt());
+        assertEquals("email", recordCaptor.getValue().getNotifyChannels());
     }
 
     @Test

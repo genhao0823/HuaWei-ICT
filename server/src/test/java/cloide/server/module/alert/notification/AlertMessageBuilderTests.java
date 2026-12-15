@@ -51,6 +51,23 @@ class AlertMessageBuilderTests {
         assertFalse(resolvedText.contains("超过阈值"));
     }
 
+    /** 冻结的 event_type 优先于记录当前状态：恢复后的记录仍按 triggered 渲染告警文案。 */
+    @Test
+    void frozenEventTypeOverridesRecordStatus() {
+        AlertRecordVo resolvedRecord = resolved;
+        assertTrue(AlertMessageBuilder.subject(rule, resolvedRecord, "triggered").startsWith("[告警]"));
+        assertTrue(AlertMessageBuilder.body(rule, resolvedRecord, "triggered").contains("当前值"));
+        assertFalse(AlertMessageBuilder.body(rule, resolvedRecord, "triggered").contains("告警已恢复"));
+        assertTrue(AlertMessageBuilder.dingtalkText(rule, resolvedRecord, "triggered")
+                .startsWith("【cloide-shell 告警】"));
+
+        AlertRecordVo triggeredRecord = triggered;
+        assertTrue(AlertMessageBuilder.subject(rule, triggeredRecord, "resolved").startsWith("[恢复]"));
+        assertTrue(AlertMessageBuilder.body(rule, triggeredRecord, "resolved").contains("告警已恢复"));
+        assertTrue(AlertMessageBuilder.dingtalkText(rule, triggeredRecord, "resolved")
+                .startsWith("【cloide-shell 恢复】"));
+    }
+
     private AlertRuleEntity rule() {
         AlertRuleEntity rule = new AlertRuleEntity();
         rule.setId(1L);

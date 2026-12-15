@@ -9,8 +9,9 @@ import org.apache.ibatis.annotations.Param;
 /**
  * 消费幂等记录数据访问，维护消费者对事件的去重与失败留痕。
  *
- * <p>两条写入均采用 upsert（consumer+event_id 唯一键）：成功消费把已有 failed
- * 行翻转回 consumed（DLQ 重放成功的完整生命周期）；失败留痕把已有行翻转为 failed。
+ * <p>消费成功认领使用纯 INSERT + 唯一键（consumer+event_id）由数据库裁决，只有赢家
+ * 能继续执行副作用；已有 failed 行由条件 UPDATE 原子翻转回 consumed（DLQ 重放成功的
+ * 完整生命周期）。旧消费者仍可使用 upsertConsumed；失败留痕把已有行翻转为 failed。
  * 幂等查询仅认 consumed——failed 行不阻塞 DLQ 重放重试。</p>
  */
 @Mapper
@@ -18,6 +19,17 @@ public interface ConsumeRecordMapper {
 
     /** 成功消费 upsert：插入 consumed 行；已存在（failed/consumed）则翻转为 consumed，回写主键。 */
     int upsertConsumed(@Param("record") ConsumeRecordEntity record);
+
+    /** 成功消费原子认领：纯 INSERT，撞唯一键时抛出 DuplicateKeyException 由调用方处理。 */
+    int insertConsumed(@Param("record") ConsumeRecordEntity record);
+
+    /**
+     * 把已有 failed 行原子认领为 consumed。
+     *
+     * @return 受影响行数；0 表示该事件已被消费或已不存在
+     */
+    int claimFailedAsConsumed(@Param("consumer") String consumer, @Param("eventId") String eventId,
+            @Param("consumedAt") LocalDateTime consumedAt);
 
     /** 查询该消费者是否已成功消费过该事件（仅 status=consumed 视为幂等命中）。 */
     boolean existsConsumed(@Param("consumer") String consumer, @Param("eventId") String eventId);

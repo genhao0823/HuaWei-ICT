@@ -3,7 +3,7 @@
  *
  * 验证链：
  *   管理 API 注入 3 条非法 alert.resolved 信封 → 消费拒绝进 DLQ
- *   → GET /api/system/rabbitmq/queues 快照：6 队列、DLQ 计数 +3、与管理 API 交叉一致
+ *   → GET /api/system/rabbitmq/queues 快照：8 队列、DLQ 计数 +3、与管理 API 交叉一致
  *   → GET /api/system/rabbitmq/consumers：alert-resolved-notifier 出现耗时采样
  *   → 二次探测后快照 checked_at 前进（调度器真实运行）
  *
@@ -13,7 +13,7 @@
  *
  * 检查项：
  *   P0 准备：管理员登录、一条带 webhook 渠道的告警规则、一条 resolved 记录
- *   C1 队列快照：6 个冻结队列 + business/dead_letter 类型 + DLQ 计数与管理 API 交叉一致
+ *   C1 队列快照：8 个冻结队列（4 业务 + 4 死信）+ business/dead_letter 类型 + DLQ 计数与管理 API 交叉一致
  *   C2 消费统计端点结构：200 + data 数组（含失败率字段口径）
  *   C3 注入 3 条坏信封：resolved.dlq 快照 +3、alert-resolved-notifier 耗时采样 >=3
  *   C4 二次探测：快照 checked_at 前进（探测调度真实运行；阈值告警路径由单测覆盖）
@@ -147,16 +147,16 @@ mysqlScalar(`INSERT INTO alert_records (rule_id, server_id, metric, current_valu
 const recordId = mysqlScalar(`SELECT id FROM alert_records WHERE message='mvp14-${suffix}' LIMIT 1`)
 check('P0', Number(recordId) > 0, `resolved 记录就绪（record_id=${recordId}）`)
 
-// ---- C1 队列快照：6 个冻结队列 + 类型 + 与管理 API 交叉一致 ----
+// ---- C1 队列快照：8 个冻结队列（4 业务 + 4 死信）+ 类型 + 与管理 API 交叉一致 ----
 const queuesBefore = await waitForCondition(async () => {
   const response = await api('/api/system/rabbitmq/queues', { token: adminToken })
-  return response.status === 200 && Array.isArray(response.body?.data) && response.body.data.length === 6
+  return response.status === 200 && Array.isArray(response.body?.data) && response.body.data.length === 8
     ? response.body.data : null
-}, '队列快照就绪（6 队列）')
-check('C1', queuesBefore.length === 6, `快照含 6 个冻结队列`)
+}, '队列快照就绪（8 队列）')
+check('C1', queuesBefore.length === 8, `快照含 8 个冻结队列`)
 const business = queuesBefore.filter((queue) => queue.type === 'business').length
 const deadLetter = queuesBefore.filter((queue) => queue.type === 'dead_letter').length
-check('C1', business === 3 && deadLetter === 3, `类型划分 3 business + 3 dead_letter`)
+check('C1', business === 4 && deadLetter === 4, `类型划分 4 business + 4 dead_letter`)
 
 const dlqSnapshot = queuesBefore.find((queue) => queue.queue === DLQ)
 const dlqManagement = await queueMessages(DLQ)
