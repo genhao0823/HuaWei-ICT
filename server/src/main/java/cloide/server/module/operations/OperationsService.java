@@ -330,8 +330,10 @@ public class OperationsService {
                 .getBytes(java.nio.charset.StandardCharsets.US_ASCII));
         String result = switch (req.action()) {
             case "repair" -> {
+                // 编码任务只看见这段提示。发布编号不说明是站点还是消费者，链接从记下的投递方式抄，空的旧行按 http。
+                String link = change.delivery() == null || change.delivery().isBlank() ? "http" : change.delivery();
                 String prompt = "调查告警 " + alertId + "（" + detail.alert.metric + "），核实与发布 " + source
-                        + " 的关系，为确认的缺陷添加回归测试并提出修复。操作者说明：" + reason;
+                        + "（投递方式 " + link + "）的关系，为确认的缺陷添加回归测试并提出修复。操作者说明：" + reason;
                 yield coding.create(project,new CodingController.Create(childRequest,req.buildNode(),change.repository,
                         change.commitSha,prompt,"build",false,null)).taskId();
             }

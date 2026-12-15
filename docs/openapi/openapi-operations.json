@@ -360,7 +360,7 @@
       "post": {
         "operationId": "acceptProjectAlertDiagnosis",
         "summary": "接受草案并建立冻结发布上的修复任务或回滚",
-        "description": "只执行草案里已经写下的动作和发布。修复要另给开发节点。回滚要项目负责人。只观察的草案不能接受。同一告警已经接受过一份草案时，这一次保持 drafted，不再建立修复任务或回滚。直接调用处置接口不受这一次限制。",
+        "description": "只执行草案里已经写下的动作和发布。修复要另给开发节点。回滚要项目负责人。只观察的草案不能接受。同一告警已经接受过一份草案时，这一次保持 drafted，不再建立修复任务或回滚。直接调用处置接口不受这一次限制。修复任务的提示写明草案所冻结发布的投递方式，未记下时按 http。",
         "requestBody": {
           "required": true,
           "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AlertDiagnosisDecision" } } }
