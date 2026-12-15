@@ -101,6 +101,7 @@
 | V103 | artifact_digest_locks | 制品摘要跨进程上传/清理租约。按 SHA-256 主键保存持有者和 UTC 到期时间，释放后删除，过期可接管 |
 | V104 | project_connection_auth_checks | 中间件节点验证依赖实例应用账号的检查记录。按 `(project_id, actor_id, request_id)` 幂等，保存检查节点/实例/类型、排队到终态、可空认证结果与有界失败说明；不保存凭据 |
 | V105 | project_connection_auth_checks 索引 | 新增 `(status, created_at, check_id)` 索引，支持恢复账本读取尚未收敛的应用账号认证检查 |
+| V106 | agent_token_audit_events | Agent Token 注册/轮换/撤销的只追加审计。只记录节点、动作、操作者和 UTC 时间，不保存 Token、摘要或宽限截止 |
 
 ## 3. 关键约束与幂等
 
