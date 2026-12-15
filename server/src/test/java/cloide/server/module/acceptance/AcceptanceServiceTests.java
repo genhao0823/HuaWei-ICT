@@ -344,6 +344,56 @@ class AcceptanceServiceTests {
     }
 
     @Test
+    void consumerHealthyDoesNotCloseTheSiteGap() {
+        fx.completeChain("template");
+        fx.jdbc.update("UPDATE project_releases SET delivery='consumer' WHERE id=?", fx.testReleaseId);
+        login(DEVELOPER);
+        var evidence = service.create(A, request(UUID.randomUUID(), fx.mergeRunId, "只发布了消费者")).evidence();
+        assertEquals("consumer", deliveryOf(evidence, "test"));
+        assertEquals("http", deliveryOf(evidence, "prod"));
+        assertEquals(List.of("test_release_missing"), evidence.gaps());
+    }
+
+    @Test
+    void failedConsumerStaysBesideTheHealthySite() {
+        fx.completeChain("template");
+        fx.jdbc.update("""
+                INSERT INTO project_releases
+                  (id,request_id,project_id,environment,service,server_id,generation,action,artifact_id,status,
+                   evidence,requested_by,created_at,delivery)
+                VALUES (?,?,50,'test','orders',13,2,'deploy',?,'failed','signed',1,CURRENT_TIMESTAMP(6),'consumer')
+                """, UUID.randomUUID().toString(), UUID.randomUUID().toString(), fx.artifactId);
+        login(DEVELOPER);
+        var evidence = service.create(A, request(UUID.randomUUID(), fx.mergeRunId, "消费者没有起来")).evidence();
+        assertEquals("http", deliveryOf(evidence, "test"));
+        assertEquals(List.of("test_consumer_release_missing"), evidence.gaps());
+    }
+
+    @Test
+    void evidenceFrozenBeforeDeliveryStillReads() {
+        fx.completeChain("template");
+        login(DEVELOPER);
+        var created = service.create(A, request(UUID.randomUUID(), fx.mergeRunId, "旧冻结证据没有投递方式"));
+        assertEquals("http", deliveryOf(created.evidence(), "test"));
+        login(OWNER);
+        var signed = service.signOff(A, created.id(), new AcceptanceController.SignOff("accepted", null));
+        String stored = fx.jdbc.queryForObject(
+                "SELECT evidence_json FROM project_acceptance_records WHERE id=?", String.class, created.id());
+        String legacy = stored.replace(",\"delivery\":\"http\"", "");
+        assertFalse(legacy.contains("delivery"));
+        fx.jdbc.update("UPDATE project_acceptance_records SET evidence_json=? WHERE id=?", legacy, created.id());
+        var reread = service.read(A, created.id());
+        assertNull(reread.evidence().releases().getFirst().delivery());
+        assertEquals(signed.evidenceSha256(), reread.evidenceSha256());
+        assertEquals(List.of(), reread.evidence().gaps());
+    }
+
+    private static String deliveryOf(AcceptanceService.Evidence evidence, String environment) {
+        return evidence.releases().stream().filter(release -> environment.equals(release.environment()))
+                .map(AcceptanceService.ReleaseEvidence::delivery).findFirst().orElseThrow();
+    }
+
+    @Test
     void listPagesNewestFirstWithAStableCursor() {
         // 5 条记录，其中 3 条同一时刻：同刻按 id 倒序，翻页不重不漏。
         String[] ids = {"00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002",
