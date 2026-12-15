@@ -245,6 +245,9 @@ cloide:
     cleanup-max-batches-per-run: ${SSH_TEST_HISTORY_CLEANUP_MAX_BATCHES_PER_RUN:100}
   security:
     aes-gcm-key: ${AES_GCM_KEY:}
+    # 当前用于加密新密文的活动密钥 ID（默认 v1）；历史旧密钥通过
+    # cloide.security.aes-gcm-previous-keys.<keyId>（keyId -> Base64 32 字节）配置，仅用于解密存量密文。
+    aes-gcm-key-id: ${AES_GCM_KEY_ID:v1}
     project-isolation: ${PROJECT_ISOLATION_ENABLED:false}
     # JWT 黑名单故障语义（2026-09-14 安全评审决策一）：fail_closed（默认）在 Redis 故障时
     # 拒绝带 Token 的请求并返回 503/50302；fail_open 按可用性优先放行（已登出 Token 在故障

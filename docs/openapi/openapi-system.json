@@ -538,6 +538,106 @@
           "403": { "$ref": "#/components/responses/Forbidden" }
         }
       }
+    },
+    "/api/admin/credential-keys/status": {
+      "get": {
+        "tags": ["system"],
+        "summary": "统计四张密文表中尚未使用活动密钥加密的存量行数",
+        "description": "平台管理员只读查看当前活动密钥 ID、按字母排序的历史旧密钥 ID，以及 servers、ai_user_provider_configs、project_model_gateways、auth_bootstrap_state 四张表中仍未以 activeKeyId 为前缀加密的行数。servers 任意一列密文待重加密计为 1 台；空值与已使用活动密钥的行不计入 totalPending。不返回密钥材料、明文凭据或密文原文。",
+        "operationId": "getCredentialKeyRotationStatus",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "待重加密统计",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/CredentialKeyRotationStatus" }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      }
+    },
+    "/api/admin/credential-keys/reencrypt": {
+      "post": {
+        "tags": ["system"],
+        "summary": "在单事务内把四张表的存量密文重加密到活动密钥",
+        "description": "平台管理员用活动密钥 ID 重加密 servers（ssh_password / ssh_private_key / ssh_private_key_passphrase）、ai_user_provider_configs、project_model_gateways、auth_bootstrap_state 的存量密文，按固定表顺序加行锁并写入不含密钥、明文或密文的审计。同一管理员与 requestId 幂等重放返回原审计记录。任意密文无法用当前密钥环解密（缺少旧密钥或密文损坏）时返回 409 且整笔事务回滚，不产生半轮换状态。",
+        "operationId": "reencryptCredentialKeys",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CredentialKeyReencryptRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "重加密完成或幂等重放返回原审计记录",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/CredentialKeyReencryption" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "requestId 缺失或无效" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "409": { "description": "存量密文无法解密（reason=credential_decrypt_failed，整笔事务回滚）或幂等冲突" }
+        }
+      }
+    },
+    "/api/admin/credential-keys/reencryptions": {
+      "get": {
+        "tags": ["system"],
+        "summary": "列出最近的凭据主密钥重加密审计记录",
+        "description": "平台管理员按 id 倒序查看最近 50 条重加密审计，只含重加密 UUID、发起人、目标密钥 ID、四张表重写行数、已为当前密钥的非空密文字段/行数和 UTC 完成时间；不返回密钥、明文凭据或密文。",
+        "operationId": "listCredentialKeyReencryptions",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "重加密审计记录",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/CredentialKeyReencryption" }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      }
     }
   },
   "components": {
@@ -1146,6 +1246,63 @@
             "description": "连接池密码配置是否与重载前不同；不表示数据库账号已改密"
           },
           "rotatedAt": { "type": "string", "format": "date-time", "description": "UTC 重载并核验时间" }
+        }
+      },
+      "CredentialKeyRotationStatus": {
+        "type": "object",
+        "required": [
+          "activeKeyId",
+          "previousKeyIds",
+          "serversPending",
+          "aiConfigsPending",
+          "modelGatewaysPending",
+          "bootstrapPending",
+          "totalPending"
+        ],
+        "properties": {
+          "activeKeyId": { "type": "string", "description": "当前用于加密新密文的活动密钥 ID；不返回密钥材料" },
+          "previousKeyIds": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "按字母排序的历史旧密钥 ID 列表，仅用于解密存量密文"
+          },
+          "serversPending": { "type": "integer", "format": "int64", "description": "任意一列密文待重加密的服务器行数" },
+          "aiConfigsPending": { "type": "integer", "format": "int64", "description": "用户 AI 配置 api_key_ciphertext 待重加密行数" },
+          "modelGatewaysPending": { "type": "integer", "format": "int64", "description": "项目模型网关 api_key_ciphertext 待重加密行数" },
+          "bootstrapPending": { "type": "integer", "format": "int64", "description": "首管理员初始化令牌非空且待重加密行数" },
+          "totalPending": { "type": "integer", "format": "int64", "description": "四张表待重加密行数合计" }
+        }
+      },
+      "CredentialKeyReencryptRequest": {
+        "type": "object",
+        "required": ["requestId"],
+        "properties": {
+          "requestId": { "type": "string", "format": "uuid", "description": "同一管理员下的幂等请求号" }
+        }
+      },
+      "CredentialKeyReencryption": {
+        "type": "object",
+        "required": [
+          "reencryptionId",
+          "actorId",
+          "targetKeyId",
+          "serversReencrypted",
+          "aiConfigsReencrypted",
+          "modelGatewaysReencrypted",
+          "bootstrapReencrypted",
+          "alreadyCurrent",
+          "executedAt"
+        ],
+        "properties": {
+          "reencryptionId": { "type": "string", "format": "uuid", "description": "重加密批次 UUID" },
+          "actorId": { "type": "integer", "format": "int64", "description": "发起重加密的平台管理员 ID" },
+          "targetKeyId": { "type": "string", "description": "本次重加密使用的活动密钥 ID" },
+          "serversReencrypted": { "type": "integer", "format": "int64", "description": "本次实际改写的服务器行数" },
+          "aiConfigsReencrypted": { "type": "integer", "format": "int64", "description": "本次实际改写的用户 AI 配置行数" },
+          "modelGatewaysReencrypted": { "type": "integer", "format": "int64", "description": "本次实际改写的项目模型网关行数" },
+          "bootstrapReencrypted": { "type": "integer", "format": "int64", "description": "本次实际改写的首管理员初始化令牌行数" },
+          "alreadyCurrent": { "type": "integer", "format": "int64", "description": "本次检查中无需改写、已使用目标活动密钥的非空密文字段/行数" },
+          "executedAt": { "type": "string", "format": "date-time", "description": "UTC 重加密完成时间" }
         }
       }
     },

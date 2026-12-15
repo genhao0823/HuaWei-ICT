@@ -2,16 +2,20 @@ package cloide.server.security;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.List;
+import java.util.Map;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 /**
  * 验证凭据 AES-GCM 信封、随机 IV、AAD 绑定和篡改检测规则。
@@ -23,6 +27,15 @@ class CredentialCipherTests {
     private static final String CREDENTIAL_TYPE = "ssh_password";
 
     private static final String PLAINTEXT = "credential-test-value";
+
+    private static final String V1_KEY_BASE64 =
+            "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
+
+    private static final String V2_KEY_BASE64 = Base64.getEncoder().encodeToString(
+            "fedcba9876543210fedcba9876543210".getBytes(StandardCharsets.UTF_8));
+
+    private static final String INVALID_VERSION_MESSAGE =
+            "Credential envelope version is invalid";
 
     private CredentialCipher credentialCipher;
 
@@ -168,5 +181,84 @@ class CredentialCipherTests {
         assertEquals("project-model-key", credentialCipher.decryptForProject(7L, envelope));
         assertThrows(IllegalStateException.class, () -> credentialCipher.decryptForProject(8L, envelope));
         assertThrows(IllegalStateException.class, () -> credentialCipher.decryptForUser(7L, envelope));
+    }
+
+    /** 旧单密钥构造器仍以 v1 为活动密钥且没有历史密钥。 */
+    @Test
+    void legacyConstructorShouldKeepV1Compatibility() {
+        assertEquals("v1", credentialCipher.activeKeyId());
+        assertEquals(List.of(), credentialCipher.previousKeyIds());
+        assertFalse(credentialCipher.needsReencryption(credentialCipher.encrypt(
+                SERVER_ID, CREDENTIAL_TYPE, PLAINTEXT)));
+        assertTrue(credentialCipher.needsReencryption("v0:payload"));
+        assertFalse(credentialCipher.needsReencryption(" "));
+    }
+
+    /** 切换到 v2 并把 v1 放进 previousKeys 后，旧密文仍可读、新写入用 v2、未知 keyId 被拒。 */
+    @Test
+    void multiVersionKeyRingShouldDecryptOldEnvelopesAndEncryptWithActiveKey() {
+        String serverV1 = credentialCipher.encrypt(SERVER_ID, CREDENTIAL_TYPE, PLAINTEXT);
+        String userV1 = credentialCipher.encryptForUser(7L, "user-api-key");
+        String projectV1 = credentialCipher.encryptForProject(8L, "project-api-key");
+        String bootstrapV1 = credentialCipher.encryptForBootstrap("bootstrap-token");
+        CredentialCipher rotated = new CredentialCipher(new CredentialKeyRing(
+                "v2", V2_KEY_BASE64, Map.of("v1", V1_KEY_BASE64)));
+
+        assertEquals("v2", rotated.activeKeyId());
+        assertEquals(List.of("v1"), rotated.previousKeyIds());
+        assertEquals(PLAINTEXT, rotated.decrypt(SERVER_ID, CREDENTIAL_TYPE, serverV1));
+        assertArrayEquals(PLAINTEXT.toCharArray(),
+                rotated.decryptToCharArray(SERVER_ID, CREDENTIAL_TYPE, serverV1));
+        assertEquals("user-api-key", rotated.decryptForUser(7L, userV1));
+        assertEquals("project-api-key", rotated.decryptForProject(8L, projectV1));
+        assertEquals("bootstrap-token", rotated.decryptForBootstrap(bootstrapV1));
+
+        String serverV2 = rotated.encrypt(SERVER_ID, CREDENTIAL_TYPE, PLAINTEXT);
+        String userV2 = rotated.encryptForUser(7L, "user-api-key");
+        String projectV2 = rotated.encryptForProject(8L, "project-api-key");
+        String bootstrapV2 = rotated.encryptForBootstrap("bootstrap-token");
+        assertTrue(serverV2.startsWith("v2:"));
+        assertTrue(userV2.startsWith("v2:"));
+        assertTrue(projectV2.startsWith("v2:"));
+        assertTrue(bootstrapV2.startsWith("v2:"));
+        assertEquals(PLAINTEXT, rotated.decrypt(SERVER_ID, CREDENTIAL_TYPE, serverV2));
+        assertTrue(rotated.needsReencryption(serverV1));
+        assertFalse(rotated.needsReencryption(serverV2));
+
+        CredentialCipher onlyV2 = new CredentialCipher(CredentialKeyRing.single(
+                "v2", new SecretKeySpec("fedcba9876543210fedcba9876543210"
+                        .getBytes(StandardCharsets.UTF_8), "AES")));
+        assertThrows(IllegalArgumentException.class,
+                () -> onlyV2.decrypt(SERVER_ID, CREDENTIAL_TYPE, serverV1));
+        assertEquals(PLAINTEXT, onlyV2.decrypt(SERVER_ID, CREDENTIAL_TYPE, serverV2));
+    }
+
+    /** 修复 U29：全部五条解密路径对缺失、错误或未知版本前缀一律抛出版本非法。 */
+    @Test
+    void allDecryptPathsShouldRejectMissingWrongOrUnknownVersionPrefix() {
+        String validEnvelope = credentialCipher.encrypt(SERVER_ID, CREDENTIAL_TYPE, PLAINTEXT);
+        String payloadOnly = validEnvelope.substring("v1:".length());
+        List<String> invalidEnvelopes = List.of(
+                payloadOnly,
+                "v1",
+                ":payload",
+                "v0:" + payloadOnly,
+                "v2:" + payloadOnly,
+                "V1:" + payloadOnly,
+                "v1x:" + payloadOnly);
+
+        for (String envelope : invalidEnvelopes) {
+            assertVersionInvalid(() -> credentialCipher.decrypt(SERVER_ID, CREDENTIAL_TYPE, envelope));
+            assertVersionInvalid(() -> credentialCipher.decryptToCharArray(
+                    SERVER_ID, CREDENTIAL_TYPE, envelope));
+            assertVersionInvalid(() -> credentialCipher.decryptForUser(7L, envelope));
+            assertVersionInvalid(() -> credentialCipher.decryptForProject(8L, envelope));
+            assertVersionInvalid(() -> credentialCipher.decryptForBootstrap(envelope));
+        }
+    }
+
+    private static void assertVersionInvalid(Executable executable) {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, executable);
+        assertEquals(INVALID_VERSION_MESSAGE, error.getMessage());
     }
 }
