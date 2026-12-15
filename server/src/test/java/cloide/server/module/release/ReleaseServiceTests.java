@@ -278,8 +278,10 @@ class ReleaseServiceTests {
         var queued = commit(() -> releases.deploy(1, "test", request(first, 11)));
         var waiting = version(11);
         assertNull(waiting.activeReleaseId());
+        assertNull(waiting.consumerReleaseId());
         assertEquals(queued.id(), waiting.inflightReleaseId());
         assertEquals("queued", waiting.inflightStatus());
+        assertEquals("http", waiting.inflightDelivery());
         assertNull(version(13).inflightReleaseId());
         assertNull(releases.nodeVersions(2, "test", "orders").nodes().getFirst().inflightReleaseId());
 
@@ -538,6 +540,50 @@ class ReleaseServiceTests {
         assertEquals("rollback", rolled.action());
         assertEquals(first.id(), rolled.artifactId());
         assertEquals(3, rolled.generation());
+    }
+
+    @Test void httpAndConsumerEachKeepTheNewestHealthyRelease() throws Exception {
+        var site = upload("java-jar", "site-jar");
+        var http = commit(() -> releases.deploy(1, "test", request(site, 11)));
+        commit(() -> releases.claim(11, null, null, null));
+        report(11, http, "healthy");
+
+        var worker = upload("java-jar", "worker-jar");
+        var consumer = commit(() -> releases.deploy(1, "test", new ReleaseService.Deploy(UUID.randomUUID(),
+                UUID.fromString(worker.id()), 11L, "orders", null, null, "consumer")));
+        commit(() -> releases.claim(11, null, null, null));
+        var switching = version(11);
+        assertEquals(http.id(), switching.activeReleaseId());
+        assertEquals(site.sha256(), switching.activeSha256());
+        assertNull(switching.consumerReleaseId());
+        assertEquals(consumer.id(), switching.inflightReleaseId());
+        assertEquals("applying", switching.inflightStatus());
+        assertEquals("consumer", switching.inflightDelivery());
+        report(11, consumer, "healthy");
+
+        var serving = version(11);
+        assertEquals(http.id(), serving.activeReleaseId());
+        assertEquals(1L, serving.activeGeneration());
+        assertEquals("deploy", serving.activeAction());
+        assertEquals(consumer.id(), serving.consumerReleaseId());
+        assertEquals(2L, serving.consumerGeneration());
+        assertEquals(worker.id(), serving.consumerArtifactId());
+        assertEquals(worker.sha256(), serving.consumerSha256());
+        assertEquals("deploy", serving.consumerAction());
+        assertNull(serving.inflightReleaseId());
+        assertNull(serving.inflightDelivery());
+        assertEquals(List.of(11L), releases.nodeVersions(1, "test", "orders").nodes().stream()
+                .map(ReleaseService.NodeVersion::serverId).toList());
+
+        var broken = upload("java-jar", "worker-bad");
+        var failed = commit(() -> releases.deploy(1, "test", new ReleaseService.Deploy(UUID.randomUUID(),
+                UUID.fromString(broken.id()), 11L, "orders", null, null, "consumer")));
+        commit(() -> releases.claim(11, null, null, null));
+        report(11, failed, "failed");
+        var kept = version(11);
+        assertEquals(http.id(), kept.activeReleaseId());
+        assertEquals(consumer.id(), kept.consumerReleaseId());
+        assertNull(kept.inflightReleaseId());
     }
 
     @Test void configListStopsAtThirtyTwo() {

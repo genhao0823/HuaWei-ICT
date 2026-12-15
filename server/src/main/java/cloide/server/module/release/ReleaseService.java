@@ -60,12 +60,15 @@ public class ReleaseService {
     public record ArchitectureGate(String artifactArch, String targetArch, Long sourceNodeId, long targetServerId,
             String reason) { }
     /**
-     * 当前分配节点上，该服务仍在对外服务的健康发布，以及尚未终态的候选。
-     * 活动版本取 healthy 中代次最大的一行；更早的 healthy 仍留在发布历史里，但不算正在服务。
+     * 当前分配节点上，该服务两条链接各自仍在对外服务的健康发布，以及尚未终态的候选。
+     * active* 是 http 里代次最大的 healthy，对应站点活动链接。consumer* 是 consumer 里代次最大的 healthy。
+     * 一条链接上的新健康代次不抹掉另一条链接仍在服务的版本。更早的同链接 healthy 留在历史里。
+     * 候选仍是该服务唯一的 queued、applying 或 uncertain，inflightDelivery 标明它要切换哪一条链接。
      */
     public record NodeVersion(long serverId, String service, String activeReleaseId, Long activeGeneration,
             String activeArtifactId, String activeSha256, String activeAction, String inflightReleaseId,
-            String inflightStatus) { }
+            String inflightStatus, String inflightDelivery, String consumerReleaseId, Long consumerGeneration,
+            String consumerArtifactId, String consumerSha256, String consumerAction) { }
     public record NodeVersions(List<NodeVersion> nodes, boolean truncated) { }
     /**
      * 某环境某服务是否暂停新的发布和回滚。未暂停时 heldBy 与 heldAt 为空。
@@ -141,13 +144,17 @@ public class ReleaseService {
         args.add(env);
         args.add(service);
         args.addAll(servers);
-        record Hit(String id, long generation, String artifactId, String sha256, String action, String status) { }
+        record Hit(String id, long generation, String artifactId, String sha256, String action, String status,
+                String delivery) { }
         var hits = new HashMap<Long, Hit[]>();
         jdbc.query("""
-                SELECT server_id, id, generation, artifact_id, sha256, action, status FROM (
-                    SELECT r.server_id, r.id, r.generation, r.artifact_id, a.sha256, r.action, r.status,
+                SELECT server_id, id, generation, artifact_id, sha256, action, status, delivery FROM (
+                    SELECT r.server_id, r.id, r.generation, r.artifact_id, a.sha256, r.action, r.status, r.delivery,
                            ROW_NUMBER() OVER (
-                               PARTITION BY r.server_id, CASE WHEN r.status='healthy' THEN 0 ELSE 1 END
+                               PARTITION BY r.server_id, CASE
+                                   WHEN r.status='healthy' AND r.delivery='consumer' THEN 2
+                                   WHEN r.status='healthy' THEN 0
+                                   ELSE 1 END
                                ORDER BY r.generation DESC, r.id DESC
                            ) AS rn
                     FROM project_releases r
@@ -157,21 +164,26 @@ public class ReleaseService {
                 ) AS ranked WHERE rn=1
                 """.formatted(marks), (rs, row) -> {
             var hit = new Hit(rs.getString("id"), rs.getLong("generation"), rs.getString("artifact_id"),
-                    rs.getString("sha256"), rs.getString("action"), rs.getString("status"));
-            hits.computeIfAbsent(rs.getLong("server_id"), key -> new Hit[2])
-                    ["healthy".equals(hit.status()) ? 0 : 1] = hit;
+                    rs.getString("sha256"), rs.getString("action"), rs.getString("status"), rs.getString("delivery"));
+            int slot = !"healthy".equals(hit.status()) ? 1 : "consumer".equals(hit.delivery()) ? 2 : 0;
+            hits.computeIfAbsent(rs.getLong("server_id"), key -> new Hit[3])[slot] = hit;
             return hit;
         }, args.toArray());
         var nodes = new ArrayList<NodeVersion>();
         for (long server : servers) {
-            Hit[] pair = hits.getOrDefault(server, new Hit[2]);
-            Hit active = pair[0];
-            Hit inflight = pair[1];
+            Hit[] slots = hits.getOrDefault(server, new Hit[3]);
+            Hit active = slots[0];
+            Hit inflight = slots[1];
+            Hit consumer = slots[2];
             nodes.add(new NodeVersion(server, service,
                     active == null ? null : active.id(), active == null ? null : active.generation(),
                     active == null ? null : active.artifactId(), active == null ? null : active.sha256(),
                     active == null ? null : active.action(),
-                    inflight == null ? null : inflight.id(), inflight == null ? null : inflight.status()));
+                    inflight == null ? null : inflight.id(), inflight == null ? null : inflight.status(),
+                    inflight == null ? null : inflight.delivery(),
+                    consumer == null ? null : consumer.id(), consumer == null ? null : consumer.generation(),
+                    consumer == null ? null : consumer.artifactId(), consumer == null ? null : consumer.sha256(),
+                    consumer == null ? null : consumer.action()));
         }
         return new NodeVersions(List.copyOf(nodes), truncated);
     }
