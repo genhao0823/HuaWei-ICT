@@ -19,6 +19,10 @@
     {
       "name": "rabbitmq-monitor",
       "description": "RabbitMQ runtime monitoring snapshots (ROLE_ADMIN only)"
+    },
+    {
+      "name": "recovery",
+      "description": "Control-plane recovery ledger (ROLE_ADMIN only)"
     }
   ],
   "paths": {
@@ -301,6 +305,52 @@
           }
         }
       }
+    },
+    "/api/system/recovery-ledger": {
+      "get": {
+        "tags": [
+          "recovery"
+        ],
+        "summary": "Read the database ledger before leaving recovery mode",
+        "description": "Platform administrators read unfinished runs, releases, source syncs, middleware operations, merge runs, coding tasks, and revoked agent token server ids from this database. The response does not include logs, prompts, evidence bodies, or token secrets. Redis sessions and changes that happened on the source after the backup are absent. Reading this ledger does not resume dispatch.",
+        "operationId": "getRecoveryLedger",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XCorrelationId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Bounded ledger from the current database",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/XRequestId"
+              },
+              "X-Correlation-ID": {
+                "$ref": "#/components/headers/XCorrelationId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryLedgerResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -571,6 +621,85 @@
           },
           "error": {
             "type": "boolean"
+          }
+        }
+      },
+      "RecoveryLedgerResponse": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": { "type": "integer", "format": "int32", "example": 0 },
+          "message": { "type": "string", "example": "success" },
+          "data": { "$ref": "#/components/schemas/RecoveryLedger" }
+        }
+      },
+      "RecoveryLedger": {
+        "type": "object",
+        "required": [
+          "recoveryMode",
+          "coverage",
+          "revokedAgentTokens",
+          "runs",
+          "releases",
+          "syncs",
+          "middlewareOperations",
+          "mergeRuns",
+          "codingTasks"
+        ],
+        "properties": {
+          "recoveryMode": {
+            "type": "boolean",
+            "description": "True when ENGINEERING_RECOVERY_MODE is on for this process."
+          },
+          "coverage": {
+            "type": "string",
+            "description": "database_only means this response is the current database, not Redis or the source host after the backup."
+          },
+          "revokedAgentTokens": { "$ref": "#/components/schemas/RevokedAgentTokens" },
+          "runs": { "$ref": "#/components/schemas/RecoveryBucket" },
+          "releases": { "$ref": "#/components/schemas/RecoveryBucket" },
+          "syncs": { "$ref": "#/components/schemas/RecoveryBucket" },
+          "middlewareOperations": { "$ref": "#/components/schemas/RecoveryBucket" },
+          "mergeRuns": { "$ref": "#/components/schemas/RecoveryBucket" },
+          "codingTasks": { "$ref": "#/components/schemas/RecoveryBucket" }
+        }
+      },
+      "RevokedAgentTokens": {
+        "type": "object",
+        "required": ["total", "truncated", "serverIds"],
+        "properties": {
+          "total": { "type": "integer", "format": "int64" },
+          "truncated": { "type": "boolean" },
+          "serverIds": {
+            "type": "array",
+            "items": { "type": "integer", "format": "int64" }
+          }
+        }
+      },
+      "RecoveryBucket": {
+        "type": "object",
+        "required": ["total", "truncated", "items"],
+        "properties": {
+          "total": { "type": "integer", "format": "int64" },
+          "truncated": { "type": "boolean" },
+          "items": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/RecoveryItem" }
+          }
+        }
+      },
+      "RecoveryItem": {
+        "type": "object",
+        "required": ["id", "projectId", "serverId", "status"],
+        "properties": {
+          "id": { "type": "string" },
+          "projectId": { "type": "integer", "format": "int64" },
+          "serverId": { "type": "integer", "format": "int64" },
+          "status": { "type": "string" },
+          "detail": {
+            "type": "string",
+            "nullable": true,
+            "description": "A short non-secret field: commit, environment and service, action, pause reason, or repository alias."
           }
         }
       }
