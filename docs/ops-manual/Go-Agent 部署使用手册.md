@@ -37,18 +37,18 @@ curl -i https://SERVER_IP_OR_DOMAIN/api/health
 ### 方式 A：Makefile 交叉编译（推荐，Windows / 任意机均可）
 
 ```bash
-# 在 agent/ 目录执行
-make build-linux
+# 在 agent/ 目录执行；VERSION 写入心跳 agent_version 和启动日志
+make build-linux VERSION=1.0.0
 # 产物: bin/cloide-agent-linux-amd64（静态二进制,CGO_ENABLED=0）
 ```
 
 等价命令：
 
 ```bash
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o bin/cloide-agent-linux-amd64 ./cmd/cloide-agent
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "-X main.version=1.0.0" -o bin/cloide-agent-linux-amd64 ./cmd/cloide-agent
 ```
 
-> 产物为静态链接 ELF，不依赖目标机 glibc 版本，可直接丢到任意 Linux x86_64 运行。
+> 产物为静态链接 ELF，不依赖目标机 glibc 版本，可直接丢到任意 Linux x86_64 运行。滚动升级批次的 `targetVersion` 应使用与构建注入相同的版本字符串。
 
 ### 方式 B：目标机原生编译
 
@@ -56,7 +56,7 @@ GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o bin/cloide-agent-linux-amd64 .
 
 ```bash
 cd agent
-go build -o bin/cloide-agent ./cmd/cloide-agent
+go build -ldflags "-X main.version=1.0.0" -o bin/cloide-agent ./cmd/cloide-agent
 ```
 
 ## 四、预建 server 与发放 Agent Token

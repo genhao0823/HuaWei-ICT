@@ -187,6 +187,11 @@ public interface ServerMapper extends BaseMapper<ServerEntity> {
             @Param("serverId") Long serverId,
             @Param("heartbeatAt") LocalDateTime heartbeatAt);
 
+    /** 记录 Agent 心跳上报的构建版本；版本未变化时不改行。 */
+    int updateAgentVersion(
+            @Param("serverId") Long serverId,
+            @Param("agentVersion") String agentVersion);
+
     /** 更新 Agent 心跳上报的投递遥测统计；统计缺失字段时保持原值。 */
     int updateDeliveryStats(
             @Param("serverId") Long serverId,

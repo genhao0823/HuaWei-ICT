@@ -24,6 +24,9 @@ import (
 	"cloide/agent/internal/wsclient"
 )
 
+// version 由发布构建通过 -ldflags "-X main.version=..." 注入；未注入时为 dev。
+var version = "dev"
+
 // main 加载配置并运行 Agent，配置错误或连接运行异常时以非零状态退出。
 func main() {
 	cfg, err := config.Load()
@@ -34,6 +37,7 @@ func main() {
 
 	logger := newLogger(cfg.LogLevel)
 	logger.Info("cloide agent starting",
+		"version", version,
 		"backend_url", cfg.BackendURL,
 		"server_id", cfg.ServerID,
 		"collect_interval", cfg.CollectIntervalSeconds,
@@ -121,7 +125,8 @@ func main() {
 	client.SetHeartbeatStatsProvider(func() wsclient.HeartbeatPayload {
 		stats := metricsBuffer.Stats()
 		return wsclient.NewHeartbeatPayloadWithDeliveryStats(stats.PendingCount, stats.PendingBytes,
-			stats.OldestCollectedAt, stats.DropCount, stats.DeadLetterCount, stats.DeadLetterBytes)
+			stats.OldestCollectedAt, stats.DropCount, stats.DeadLetterCount, stats.DeadLetterBytes).
+			WithAgentVersion(version)
 	})
 	client.SetAuthenticatedHandler(func() {
 		metricsReporter.HandleAuthenticated()

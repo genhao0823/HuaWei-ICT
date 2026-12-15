@@ -3,6 +3,7 @@ package wsclient
 import (
 	"encoding/json"
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -44,6 +45,24 @@ func TestNewHeartbeatMessage(t *testing.T) {
 	}
 	if msg.Timestamp == "" {
 		t.Error("timestamp is empty")
+	}
+}
+
+// TestHeartbeatPayloadAgentVersion 验证空版本被省略，显式版本进入 JSON。
+func TestHeartbeatPayloadAgentVersion(t *testing.T) {
+	empty, err := json.Marshal(HeartbeatPayload{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(empty), "agent_version") {
+		t.Fatalf("empty heartbeat payload should omit agent_version: %s", empty)
+	}
+	withVersion, err := json.Marshal(HeartbeatPayload{}.WithAgentVersion("v1.2.3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(withVersion), `"agent_version":"v1.2.3"`) {
+		t.Fatalf("heartbeat payload missing agent_version: %s", withVersion)
 	}
 }
 

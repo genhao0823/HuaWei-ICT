@@ -286,7 +286,7 @@ func TestHeartbeatIncludesDeliveryStats(t *testing.T) {
 	client := newTestClient(server.URL, 1, 100*time.Millisecond)
 	oldest := "2026-08-03T00:00:00Z"
 	client.SetHeartbeatStatsProvider(func() HeartbeatPayload {
-		return NewHeartbeatPayloadWithDeliveryStats(3, 456, oldest, 2, 1, 789)
+		return NewHeartbeatPayloadWithDeliveryStats(3, 456, oldest, 2, 1, 789).WithAgentVersion("v1.2.3")
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -316,6 +316,9 @@ func TestHeartbeatIncludesDeliveryStats(t *testing.T) {
 	if stats.DropCount == nil || *stats.DropCount != 2 || stats.DeadLetterCount == nil || *stats.DeadLetterCount != 1 ||
 		stats.DeadLetterBytes == nil || *stats.DeadLetterBytes != 789 {
 		t.Fatalf("heartbeat delivery stats = %+v, want drop 2 / dead-letter 1/789", stats)
+	}
+	if stats.AgentVersion != "v1.2.3" {
+		t.Fatalf("heartbeat agent version = %q, want v1.2.3", stats.AgentVersion)
 	}
 
 	cancel()

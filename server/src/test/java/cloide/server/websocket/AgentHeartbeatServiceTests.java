@@ -131,11 +131,12 @@ class AgentHeartbeatServiceTests {
         AgentHeartbeatService service = new AgentHeartbeatServiceImpl(serverMapper, registry, null, clock, relay);
 
         service.heartbeat(session, new AgentHeartbeatPayload(3L, 456L,
-                OffsetDateTime.parse("2026-08-03T00:00:00Z"), 2L, 1L, 789L));
+                OffsetDateTime.parse("2026-08-03T00:00:00Z"), 2L, 1L, 789L, "v1.2.3"));
 
         verify(serverMapper).updateDeliveryStats(SERVER_ID,
                 LocalDateTime.ofInstant(Instant.parse("2026-08-03T00:00:00Z"), ZoneOffset.UTC),
                 3L, 456L, 2L, 1L, 789L);
+        verify(serverMapper).updateAgentVersion(SERVER_ID, "v1.2.3");
     }
 
     /** 验证心跳未携带投递遥测时不触发统计更新。 */
@@ -153,9 +154,34 @@ class AgentHeartbeatServiceTests {
         TerminalRelayLifecycleService relay = mock(TerminalRelayLifecycleService.class);
         AgentHeartbeatService service = new AgentHeartbeatServiceImpl(serverMapper, registry, null, clock, relay);
 
-        service.heartbeat(session, new AgentHeartbeatPayload(null, null, null, null, null, null));
+        service.heartbeat(session, new AgentHeartbeatPayload(null, null, null, null, null, null, null));
 
         verify(serverMapper, never()).updateDeliveryStats(any(), any(), any(), any(), any(), any(), any());
+        verify(serverMapper, never()).updateAgentVersion(any(), any());
+    }
+
+    /** 验证只携带版本的心跳更新版本但不覆盖投递统计，非法版本被忽略。 */
+    @Test
+    void shouldPersistValidAgentVersionWithoutDeliveryStats() {
+        Clock clock = Clock.fixed(HEARTBEAT_AT, ZoneOffset.UTC);
+        ServerMapper serverMapper = mock(ServerMapper.class);
+        AgentConnectionRegistry registry = mock(AgentConnectionRegistry.class);
+        LocalDateTime heartbeatAt = LocalDateTime.ofInstant(HEARTBEAT_AT, ZoneOffset.UTC);
+        when(serverMapper.markAgentOnlineAndHeartbeat(SERVER_ID, heartbeatAt)).thenReturn(1);
+        WebSocketSession socket = mock(WebSocketSession.class);
+        when(socket.getId()).thenReturn("version-session");
+        AgentWebSocketSession session = new AgentWebSocketSession(socket, clock);
+        session.authenticate(SERVER_ID, heartbeatAt);
+        TerminalRelayLifecycleService relay = mock(TerminalRelayLifecycleService.class);
+        AgentHeartbeatService service = new AgentHeartbeatServiceImpl(serverMapper, registry, null, clock, relay);
+
+        service.heartbeat(session, new AgentHeartbeatPayload(null, null, null, null, null, null, "v1.0.0"));
+
+        verify(serverMapper, never()).updateDeliveryStats(any(), any(), any(), any(), any(), any(), any());
+        verify(serverMapper).updateAgentVersion(SERVER_ID, "v1.0.0");
+
+        service.heartbeat(session, new AgentHeartbeatPayload(null, null, null, null, null, null, "bad version!"));
+        verify(serverMapper, never()).updateAgentVersion(SERVER_ID, "bad version!");
     }
 
     /** 提供测试可推进的 UTC Clock。 */

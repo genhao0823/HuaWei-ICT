@@ -6,7 +6,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import cloide.server.common.BusinessException;
+import cloide.server.common.ErrorCode;
 import cloide.server.module.project.service.ProjectAccess;
+import cloide.server.module.server.mapper.ServerMapper;
 import cloide.server.security.AuthenticatedUser;
 import java.time.Clock;
 import java.time.Instant;
@@ -32,6 +35,8 @@ class RollingUpgradeMySqlValidationIT {
     private static final long ADMIN = 990109L, N1 = 990106L, N2 = 990107L;
     @Autowired
     private JdbcTemplate jdbc;
+    @Autowired
+    private ServerMapper serverMapper;
     private RollingUpgradeService upgrades;
 
     @BeforeEach
@@ -77,6 +82,20 @@ class RollingUpgradeMySqlValidationIT {
     }
 
     @Test
+    void v99StoresAgentVersionOnServers() {
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '99' AND success = 1", Integer.class));
+        assertEquals("varchar(64)", jdbc.queryForObject("""
+                SELECT column_type FROM information_schema.columns
+                WHERE table_schema = DATABASE() AND table_name = 'servers' AND column_name = 'agent_version'
+                """, String.class));
+        assertEquals("YES", jdbc.queryForObject("""
+                SELECT is_nullable FROM information_schema.columns
+                WHERE table_schema = DATABASE() AND table_name = 'servers' AND column_name = 'agent_version'
+                """, String.class));
+    }
+
+    @Test
     void rolloutSequentiallyDrainsAdvancesAndCancelsOnMySql() {
         var request = UUID.randomUUID();
         var created = upgrades.create(request, List.of(N1, N2), "v2");
@@ -87,9 +106,15 @@ class RollingUpgradeMySqlValidationIT {
         assertFalse(drainActive(N2));
         assertEquals(created, upgrades.create(request, List.of(N1, N2), "v2"));
 
+        assertEquals(ErrorCode.RESOURCE_CONFLICT, org.junit.jupiter.api.Assertions.assertThrows(
+                BusinessException.class, () -> upgrades.advance(UUID.fromString(created.id()))).getErrorCode());
+        assertEquals(1, serverMapper.updateAgentVersion(N1, "v2"));
+        assertEquals(0, serverMapper.updateAgentVersion(N1, "v2"));
+        assertEquals(1, serverMapper.updateAgentVersion(N2, "v2"));
         var moved = upgrades.advance(UUID.fromString(created.id()));
         assertEquals("upgraded", moved.nodes().getFirst().status());
         assertEquals("draining", moved.nodes().get(1).status());
+        assertEquals("v2", moved.nodes().getFirst().agentVersion());
         assertFalse(drainActive(N1));
         assertTrue(drainActive(N2));
 

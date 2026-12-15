@@ -68,17 +68,23 @@ public class AgentHeartbeatServiceImpl implements AgentHeartbeatService {
         }
     }
 
-    /** 处理已认证 Agent 心跳，并持久化心跳携带的投递遥测统计。 */
+    /** 处理已认证 Agent 心跳，并持久化心跳携带的投递遥测统计与构建版本。 */
     public void heartbeat(AgentWebSocketSession session, AgentHeartbeatPayload deliveryStats) {
         heartbeat(session);
-        if (deliveryStats == null || !deliveryStats.hasDeliveryStats()) {
+        if (deliveryStats == null) {
             return;
         }
-        // 遥测统计是附属数据：更新失败不打断心跳，也不误报心跳目标不可用。
-        serverMapper.updateDeliveryStats(session.serverId(),
-                toUtcLocalDateTime(deliveryStats.oldestCollectedAt()),
-                deliveryStats.pendingCount(), deliveryStats.pendingBytes(), deliveryStats.dropCount(),
-                deliveryStats.deadLetterCount(), deliveryStats.deadLetterBytes());
+        if (deliveryStats.hasDeliveryStats()) {
+            // 遥测统计是附属数据：更新失败不打断心跳，也不误报心跳目标不可用。
+            serverMapper.updateDeliveryStats(session.serverId(),
+                    toUtcLocalDateTime(deliveryStats.oldestCollectedAt()),
+                    deliveryStats.pendingCount(), deliveryStats.pendingBytes(), deliveryStats.dropCount(),
+                    deliveryStats.deadLetterCount(), deliveryStats.deadLetterBytes());
+        }
+        String version = deliveryStats.agentVersion();
+        if (version != null && version.matches("[A-Za-z0-9][A-Za-z0-9._+-]{0,63}")) {
+            serverMapper.updateAgentVersion(session.serverId(), version);
+        }
     }
 
     /** 将 UTC 时刻转换为数据库存储的 LocalDateTime。 */

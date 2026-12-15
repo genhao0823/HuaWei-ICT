@@ -49,7 +49,7 @@ class RollingUpgradeServiceTests {
                 new ClassPathResource("db/migration/V95__server_upgrade_rollouts.sql")).execute(db);
         jdbc = new JdbcTemplate(db);
         jdbc.execute("""
-                CREATE TABLE servers(id BIGINT PRIMARY KEY, deleted INT);
+                CREATE TABLE servers(id BIGINT PRIMARY KEY, deleted INT, agent_version VARCHAR(64));
                 CREATE TABLE project_releases(server_id BIGINT, status VARCHAR(20));
                 CREATE TABLE project_runs(server_id BIGINT, status VARCHAR(20));
                 CREATE TABLE project_coding_tasks(server_id BIGINT, status VARCHAR(24));
@@ -57,7 +57,7 @@ class RollingUpgradeServiceTests {
                 CREATE TABLE source_syncs(server_id BIGINT, status VARCHAR(20));
                 CREATE TABLE project_connection_checks(app_server_id BIGINT, status VARCHAR(20));
                 """);
-        jdbc.update("INSERT INTO servers VALUES (11,0),(12,0),(13,0),(99,1)");
+        jdbc.update("INSERT INTO servers VALUES (11,0,NULL),(12,0,NULL),(13,0,NULL),(99,1,NULL)");
         for (long id : List.of(11L, 12L, 13L)) {
             when(servers.existsActive(id)).thenReturn(true);
         }
@@ -89,9 +89,21 @@ class RollingUpgradeServiceTests {
         assertEquals("node_busy", gate.reason());
 
         jdbc.update("DELETE FROM project_runs");
+        var mismatch = assertThrows(BusinessException.class,
+                () -> commit(() -> upgrades.advance(rolloutId(rollout.id()))));
+        assertEquals(ErrorCode.RESOURCE_CONFLICT, mismatch.getErrorCode());
+        var versionGate = assertInstanceOf(RollingUpgradeService.NodeVersion.class, mismatch.getData());
+        assertEquals(11L, versionGate.serverId());
+        assertEquals("v2.0.0", versionGate.expectedVersion());
+        assertNull(versionGate.actualVersion());
+        assertEquals("node_version_mismatch", versionGate.reason());
+        assertTrue(ServerDrains.active(jdbc, 11));
+
+        jdbc.update("UPDATE servers SET agent_version='v2.0.0' WHERE id IN (11,12,13)");
         var moved = commit(() -> upgrades.advance(rolloutId(rollout.id())));
         assertEquals(List.of("upgraded", "draining", "pending"),
                 moved.nodes().stream().map(RollingUpgradeService.Node::status).toList());
+        assertEquals("v2.0.0", moved.nodes().getFirst().agentVersion());
         assertFalse(ServerDrains.active(jdbc, 11));
         assertTrue(ServerDrains.active(jdbc, 12));
         assertNull(moved.nodes().getFirst().inflight());
