@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "项目服务拓扑与告警处置 API",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "description": "告警触发时冻结项目归属。近时变化只表示同节点相关。人工核实的因果关系、修复工单及回滚记录带发起人和证据。"
   },
   "security": [
@@ -11,6 +11,100 @@
     }
   ],
   "paths": {
+    "/api/projects/{projectId}/observation-retention": {
+      "parameters": [
+        {
+          "name": "projectId",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "integer", "format": "int64" }
+        }
+      ],
+      "get": {
+        "operationId": "getProjectObservationRetention",
+        "summary": "读取项目运行观测保留策略；没有设置时 retentionDays 为空",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/ObservationRetention" }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "身份无效" },
+          "403": { "description": "权限不足" },
+          "404": { "description": "项目不存在或当前用户无权访问" }
+        }
+      },
+      "put": {
+        "operationId": "setProjectObservationRetention",
+        "summary": "设置项目运行观测保留天数，只清理过期 project_runtime_observations，不触碰已冻结的诊断摘录",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ObservationRetentionUpdate" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/ObservationRetention" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "保留天数不在 1 到 3650 之间" },
+          "401": { "description": "身份无效" },
+          "403": { "description": "不是项目负责人或平台管理员" },
+          "404": { "description": "项目不存在或当前用户无权访问" }
+        }
+      },
+      "delete": {
+        "operationId": "clearProjectObservationRetention",
+        "summary": "清除项目运行观测保留策略，表示不自动清理",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/ObservationRetention" }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "身份无效" },
+          "403": { "description": "不是项目负责人或平台管理员" },
+          "404": { "description": "项目不存在或当前用户无权访问" }
+        }
+      }
+    },
     "/api/projects/{projectId}/operations/topology": {
       "parameters": [
         {
@@ -1135,6 +1229,29 @@
           "outcome": { "type": "string", "nullable": true },
           "lastError": { "type": "string", "nullable": true },
           "finishedAt": { "type": "string", "nullable": true }
+        }
+      },
+      "ObservationRetention": {
+        "type": "object",
+        "required": ["projectId"],
+        "properties": {
+          "projectId": { "type": "integer", "format": "int64" },
+          "retentionDays": {
+            "type": "integer",
+            "nullable": true,
+            "minimum": 1,
+            "maximum": 3650,
+            "description": "运行观测保留天数；未设置或已清除时为空，表示不自动清理"
+          },
+          "updatedBy": { "type": "integer", "format": "int64", "nullable": true },
+          "updatedAt": { "type": "string", "format": "date-time", "nullable": true }
+        }
+      },
+      "ObservationRetentionUpdate": {
+        "type": "object",
+        "required": ["retentionDays"],
+        "properties": {
+          "retentionDays": { "type": "integer", "minimum": 1, "maximum": 3650 }
         }
       },
       "Detail": {

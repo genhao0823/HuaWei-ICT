@@ -119,6 +119,9 @@ cloide:
   run-logs:
     # 按项目设置的保留天数定期清理过期终态作业日志分段；没有设置策略的项目不清理。
     cleanup-cron: ${CLOIDE_RUN_LOG_RETENTION_CLEANUP_CRON:0 30 3 * * ?}
+  observations:
+    # 按项目设置的保留天数定期清理过期运行观测；没有设置策略的项目不清理，已冻结诊断摘录不受影响。
+    cleanup-cron: ${CLOIDE_OBSERVATION_RETENTION_CLEANUP_CRON:0 45 3 * * ?}
   # 发布收敛（后端审计 #06）：applying 超过时限由扫描转为 uncertain，节点补报可覆盖，人工核实后可作废。
   release:
     applying-timeout-minutes: ${RELEASE_APPLYING_TIMEOUT_MINUTES:30}
