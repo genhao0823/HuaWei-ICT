@@ -47,7 +47,8 @@ class ArtifactRetentionServiceTests {
                 new ClassPathResource("db/migration/V68__artifact_source_architecture.sql"),
                 new ClassPathResource("db/migration/V85__artifact_source_toolchains.sql"),
                 new ClassPathResource("db/migration/V86__release_authorizations.sql"),
-                new ClassPathResource("db/migration/V89__project_artifact_retention.sql")).execute(db);
+                new ClassPathResource("db/migration/V89__project_artifact_retention.sql"),
+                new ClassPathResource("db/migration/V103__artifact_digest_locks.sql")).execute(db);
         jdbc = new JdbcTemplate(db);
         files = new ArtifactFiles(storage.toString(), 1024);
         retentions = new ArtifactRetentionService(jdbc, access, files, clock);

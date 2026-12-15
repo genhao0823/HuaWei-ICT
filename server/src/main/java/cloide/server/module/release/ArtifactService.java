@@ -51,7 +51,7 @@ public class ArtifactService {
         var run = runs.read(project, runId);
         if (!"succeeded".equals(run.status())) throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
         requireCurrentMerge(project, run.jobId(), run.commitSha());
-        return ArtifactBlobLocks.call(sha, () -> {
+        return ArtifactBlobLocks.call(jdbc, clock, sha, () -> {
             long bytes = files.put(sha, contents);
             access.requireDeveloper(project);
             jdbc.update("""
@@ -79,7 +79,7 @@ public class ArtifactService {
         // 工具链里有坏标签或 JSON 损坏时按未上报，不拦已经构建完的制品。
         String arch = reportedArch(node);
         String toolchains = reportedToolchains(node);
-        return ArtifactBlobLocks.call(sha, () -> {
+        return ArtifactBlobLocks.call(jdbc, clock, sha, () -> {
             long bytes=files.put(sha,contents);
             jdbc.update("""
                     INSERT INTO project_artifacts(id,project_id,run_id,repository,commit_sha,kind,sha256,byte_count,uploaded_by,created_at,source_node_id,source_arch,source_toolchains)

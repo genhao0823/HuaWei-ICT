@@ -62,7 +62,8 @@ class ReleaseServiceTests {
                 new ClassPathResource("db/migration/V78__project_service_dependencies.sql"),
                 new ClassPathResource("db/migration/V79__project_connection_checks.sql"),
                 new ClassPathResource("db/migration/V97__connection_check_dns_hostname.sql"),
-                new ClassPathResource("db/migration/V87__server_drains.sql")).execute(source);
+                new ClassPathResource("db/migration/V87__server_drains.sql"),
+                new ClassPathResource("db/migration/V103__artifact_digest_locks.sql")).execute(source);
         jdbc = new JdbcTemplate(source);
         jdbc.execute("CREATE TABLE servers(id BIGINT,deleted INTEGER)");
         jdbc.execute("CREATE TABLE project_nodes(project_id BIGINT,server_id BIGINT, environment VARCHAR)");
