@@ -24,6 +24,12 @@ public class ReleaseController {
         return ApiResponse.success(releases.deploy(projectId, environment, body));
     }
 
+    @PostMapping("/authorizations")
+    public ApiResponse<ReleaseService.Authorization> authorize(@PathVariable long projectId,
+            @PathVariable String environment, @Valid @RequestBody ReleaseService.Authorize body) {
+        return ApiResponse.success(releases.authorize(projectId, environment, body));
+    }
+
     @PostMapping("/{releaseId}/rollback")
     public ApiResponse<ReleaseService.Release> rollback(@PathVariable long projectId, @PathVariable String environment,
             @PathVariable UUID releaseId, @Valid @RequestBody ReleaseService.Retry body) {
