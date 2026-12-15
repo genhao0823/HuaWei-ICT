@@ -101,6 +101,7 @@ class MergeBuildMySqlValidationIT {
         jdbcTemplate.update("DELETE FROM project_merge_runs WHERE project_id = ?", PROJECT);
         jdbcTemplate.update("DELETE FROM project_merge_build_policies WHERE project_id = ?", PROJECT);
         jdbcTemplate.update("DELETE FROM project_runs WHERE project_id = ?", PROJECT);
+        jdbcTemplate.update("DELETE FROM project_nodes WHERE server_id = ?", NODE);
         jdbcTemplate.update("DELETE FROM project_github_pulls WHERE remote_id = ?", REMOTE);
         jdbcTemplate.update("DELETE FROM project_repository_bindings WHERE remote_id = ?", REMOTE);
     }
@@ -337,6 +338,8 @@ class MergeBuildMySqlValidationIT {
     }
 
     private void seedFixtures() {
+        jdbcTemplate.update(
+                "INSERT INTO project_nodes (server_id, project_id, environment) VALUES (?,?, 'test')", NODE, PROJECT);
         jdbcTemplate.update("""
                 INSERT INTO project_repository_bindings
                   (project_id,remote_id,owner_name,repo_name,default_branch,installation_id,generation,active,linked_by,linked_at)

@@ -186,7 +186,7 @@ class ArtifactMergeGateTests {
 
     private static ProjectRun run(String job, String commit, String status) {
         return new ProjectRun(job, PROJECT, 11, 5, "orders", commit, null, status,
-                "succeeded".equals(status) ? 0 : 1, "", null, null, 1, "", null);
+                "succeeded".equals(status) ? 0 : 1, "", null, null, 1, "", null, null);
     }
 
     private void insertPull(long project, String base, String head) {

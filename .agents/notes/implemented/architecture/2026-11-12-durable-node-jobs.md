@@ -26,7 +26,9 @@
 
 新作业在创建时冻结协议版本、参数摘要和截止时间。协议版本当前是 1，以后升级协议不回写历史作业。参数摘要是目标节点、仓库、提交和快照的 SHA-256，请求号不参与，因为请求号只用来识别同一次请求。截止时间是创建时刻加 30 分钟。扫描和派发看这个时刻。只改 `created_at` 不会让作业提前过期。V74 之前的作业没有截止时间，仍按创建时间加 30 分钟。节点的 `job.execute` 不增加字段，避免升级前已经接单的作业在重发时被节点当成另一份参数。
 
-同一节点的派发权每次只给一个中控实例，租约 30 秒。持有者每次派发都续期。其它实例在到期前不能发出或重发。到期后接管的实例重发原来的作业，不另开一次。超时扫描不看这张租约，持有者停掉以后，过期的排队作业仍会被取消。作业本身没有环境字段，所以这次没有把测试作业按环境串起来。同一环境同一服务的发布串行仍在发布代次上。
+同一节点的派发权每次只给一个中控实例，租约 30 秒。持有者每次派发都续期。其它实例在到期前不能发出或重发。到期后接管的实例重发原来的作业，不另开一次。超时扫描不看这张租约，持有者停掉以后，过期的排队作业仍会被取消。
+
+测试作业在创建时从节点分配冻结环境。同一项目的同一环境同时只派发一笔未终态作业，较早的先派发；另一个环境可以同时跑。节点后来改派到别的环境，不改变这笔作业排在哪条队列。`job.execute` 不增加字段，节点仍按原来的仓库、提交和截止时间执行。迁移前没有环境的作业不参加这条队列，仍只按自己的节点排队。同一环境同一服务的发布串行仍在发布代次上。
 
 ### 不要这样做
 
@@ -49,6 +51,8 @@
 状态事件没有写入 `message_outbox`。那张出箱表投递的是指标，没有作业消费者。写进去会变成无人接收、反复重试的消息。节点仍用 `job.ready` 来取作业，丢失的进程内唤醒由下一轮取作业补上。环境级串行化仍不在这条事件里。
 
 用一把全局锁让所有节点排队会把不相关的节点也卡住。租约按节点分，一个节点的派发权不影响另一个节点。租约不替代作业行锁：行锁避免同一行被两个事务同时改，租约避免两个中控实例同时对一个节点发出作业。
+
+第二笔作业直接拒绝，同一环境就不能排队。一个节点本来就允许排上多笔、一次只派发最早的。环境也按这个办法。把环境写进 `job.execute` 会让已经接单的节点把重发当成另一份参数，所以环境只留在中控。
 
 ## 后果
 
@@ -75,6 +79,8 @@ cd server && ./mvnw test -Dtest='ProjectRunServiceTests'
 2026-12-15 00:23（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=ProjectRunServiceTests,ProjectPermissionMatrixTests,MergeBuildTests,ProjectRunBaselineTests,SourceBaselineGateTests,MergeRunReconcilerTests,ReleaseProvenanceTests,ReleaseServiceTests,ArtifactMergeGateTests test`，74 项通过。新作业的协议版本是 1，参数摘要是 64 位，同一参数的另一个请求号得到同一摘要。只把创建时间拨回 3 小时而截止时间仍在将来时，扫描不取消。把截止时间拨到 1 分钟前，扫描取消并写下 `deadline_exceeded`。见[作业冻结参数](../../../../docs/plans/20261214-作业冻结参数.md)。同一次核对里 OpenAPI 20 份、决策笔记 30 篇、文档链接 227 篇通过。隔离 MySQL 未跑。节点执行帧没有改。
 
 2026-12-15 00:27（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=ProjectRunServiceTests,ProjectPermissionMatrixTests,MergeBuildTests,ProjectRunBaselineTests,SourceBaselineGateTests,MergeRunReconcilerTests,ReleaseProvenanceTests test`，57 项通过。一个实例派发之后，另一个实例在 30 秒内拿不到这节点的作业。过了 31 秒，后者重发同一作业，派发事件仍是一条。见[节点派发租约](../../../../docs/plans/20261214-节点派发租约.md)。隔离 MySQL 未跑。两台中控进程的真实切换尚未演练。
+
+2026-12-15 00:56（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=ProjectRunServiceTests,ProjectRunBaselineTests,SourceBaselineGateTests,MergeBuildTests,MergeRunReconcilerTests,ReleaseServiceTests,ArtifactMergeGateTests,ProjectPermissionMatrixTests test`，69 项通过。同一环境的后一笔作业在前一笔结束前不被派发，另一个环境的作业可以同时派发。没有环境的旧作业不挡住新作业。派发帧里没有环境。见[环境级作业串行](../../../../docs/plans/20261215-环境级作业串行.md)。同一次核对里 OpenAPI 20 份（作业契约 7 个端点）、决策笔记 30 篇、文档链接检查 233 篇通过。隔离 MySQL 未跑。
 
 在隔离 MySQL 上验证 V64 的列定义，以及扫描与派发撞上同一行时扫描不会取消已派发的作业：
 

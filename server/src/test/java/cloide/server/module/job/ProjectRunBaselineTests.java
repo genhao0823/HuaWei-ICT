@@ -50,8 +50,14 @@ class ProjectRunBaselineTests {
                 new ClassPathResource("db/migration/V64__project_runs_cancel_reason.sql"),
                 new ClassPathResource("db/migration/V73__project_run_events.sql"),
                 new ClassPathResource("db/migration/V74__project_run_frozen_request.sql"),
-                new ClassPathResource("db/migration/V75__node_dispatch_leases.sql")).execute(db);
+                new ClassPathResource("db/migration/V75__node_dispatch_leases.sql"),
+                new ClassPathResource("db/migration/V76__project_run_environment.sql")).execute(db);
         jdbc = new JdbcTemplate(db);
+        jdbc.execute("""
+                CREATE TABLE project_nodes (
+                  server_id BIGINT PRIMARY KEY, project_id BIGINT NOT NULL, environment VARCHAR(20) NOT NULL)
+                """);
+        jdbc.update("INSERT INTO project_nodes VALUES (?,?, 'test')", NODE, PROJECT);
         tx = new TransactionTemplate(new DataSourceTransactionManager(db));
         service = new ProjectRunService(new ProjectRunStore(jdbc), access,
                 new SourceBaselineService(jdbc, access, new SourceSyncStore(jdbc)), clock,

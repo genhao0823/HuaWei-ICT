@@ -60,6 +60,7 @@ class MergeBuildTests {
                 new ClassPathResource("db/migration/V73__project_run_events.sql"),
                 new ClassPathResource("db/migration/V74__project_run_frozen_request.sql"),
                 new ClassPathResource("db/migration/V75__node_dispatch_leases.sql"),
+                new ClassPathResource("db/migration/V76__project_run_environment.sql"),
                 new ClassPathResource("db/migration/V58__merge_build_runs.sql")).execute(db);
         jdbc = new JdbcTemplate(db);
         tx = new TransactionTemplate(new DataSourceTransactionManager(db));
@@ -75,6 +76,11 @@ class MergeBuildTests {
         runs.attachMergeBuilds(mergeFactory.getBeanProvider(MergeBuildService.class));
         when(access.principal()).thenReturn(new AuthenticatedUser(ADMIN, "operator", "admin", "approved", null, null));
         when(access.canRun(EXECUTOR, PROJECT, NODE)).thenReturn(true);
+        jdbc.execute("""
+                CREATE TABLE project_nodes (
+                  server_id BIGINT PRIMARY KEY, project_id BIGINT NOT NULL, environment VARCHAR(20) NOT NULL)
+                """);
+        jdbc.update("INSERT INTO project_nodes VALUES (?,?, 'test')", NODE, PROJECT);
         when(repositories.activeBinding(PROJECT, REMOTE))
                 .thenReturn(new RepositoryService.ActiveBinding(PROJECT, REMOTE, "acme", "orders", "main", 17, 1));
         jdbc.update("""
