@@ -12,7 +12,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.*;
+import java.security.interfaces.RSAPrivateCrtKey;
 import java.security.spec.PKCS8EncodedKeySpec;
+import java.security.spec.RSAPublicKeySpec;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -30,32 +32,57 @@ public class GitHubApp {
     private final ObjectMapper json;
     private final Clock clock;
     private final URI origin;
-    private final String appId, keyFile, webhookSecret, owner, template;
+    private final String appId, keyFile, webhookSecret, webhookSecretFile, previousWebhookSecretFile, owner, template;
     private final long installation;
     /** 读响应体的总时限，从收到响应头算起。 */
     private final Duration readTimeout;
+
+    public record Credentials(boolean appConfigured, boolean privateKeyReadable, String privateKeyFingerprint,
+            boolean webhookSecretReady, List<String> webhookSecretSources) {}
 
     // 有两个构造器时必须显式标出注入用的那个，否则 Spring 找不到默认构造器。
     @Autowired
     public GitHubApp(ObjectMapper json, Clock clock, @Value("${cloide.github.api:https://api.github.com}") URI origin,
             @Value("${cloide.github.app-id:}") String appId, @Value("${cloide.github.private-key-file:}") String keyFile,
             @Value("${cloide.github.installation-id:0}") long installation, @Value("${cloide.github.owner:}") String owner,
-            @Value("${cloide.github.template:}") String template, @Value("${cloide.github.webhook-secret:}") String webhookSecret) {
-        this(json, clock, origin, appId, keyFile, installation, owner, template, webhookSecret, Duration.ofSeconds(15));
+            @Value("${cloide.github.template:}") String template, @Value("${cloide.github.webhook-secret:}") String webhookSecret,
+            @Value("${cloide.github.webhook-secret-file:}") String webhookSecretFile,
+            @Value("${cloide.github.previous-webhook-secret-file:}") String previousWebhookSecretFile) {
+        this(json, clock, origin, appId, keyFile, installation, owner, template, webhookSecret,
+                webhookSecretFile, previousWebhookSecretFile, Duration.ofSeconds(15));
+    }
+
+    /** 兼容既有测试构造：不配置 webhook 密钥文件。 */
+    GitHubApp(ObjectMapper json, Clock clock, URI origin, String appId, String keyFile, long installation,
+            String owner, String template, String webhookSecret) {
+        this(json, clock, origin, appId, keyFile, installation, owner, template, webhookSecret,
+                "", "", Duration.ofSeconds(15));
     }
 
     /** 测试用：可缩短读响应体的时限。 */
     GitHubApp(ObjectMapper json, Clock clock, URI origin, String appId, String keyFile, long installation,
             String owner, String template, String webhookSecret, Duration readTimeout) {
+        this(json, clock, origin, appId, keyFile, installation, owner, template, webhookSecret,
+                "", "", readTimeout);
+    }
+
+    /** 测试用：允许配置 webhook 密钥文件与轮换宽限文件。 */
+    GitHubApp(ObjectMapper json, Clock clock, URI origin, String appId, String keyFile, long installation,
+            String owner, String template, String webhookSecret, String webhookSecretFile,
+            String previousWebhookSecretFile, Duration readTimeout) {
         boolean local = "http".equals(origin.getScheme()) && "127.0.0.1".equals(origin.getHost());
         if ((!local && !"https".equals(origin.getScheme())) || origin.getHost() == null
                 || origin.getUserInfo()!=null || origin.getQuery()!=null || origin.getFragment()!=null) {
             throw new IllegalArgumentException("GitHub API must be a trusted HTTPS origin or loopback test service");
         }
-        this.json=json; this.clock=clock; this.origin=origin; this.appId=appId; this.keyFile=keyFile;
-        this.installation=installation; this.owner=owner; this.template=template; this.webhookSecret=webhookSecret;
+        this.json=json; this.clock=clock; this.origin=origin; this.appId=blank(appId); this.keyFile=blank(keyFile);
+        this.installation=installation; this.owner=owner; this.template=template;
+        this.webhookSecret=blank(webhookSecret); this.webhookSecretFile=blank(webhookSecretFile);
+        this.previousWebhookSecretFile=blank(previousWebhookSecretFile);
         this.readTimeout=Objects.requireNonNull(readTimeout);
     }
+
+    private static String blank(String value) { return value == null ? "" : value; }
 
     long installation() { return installation; }
     String owner() { return checkedName(owner); }
@@ -79,17 +106,77 @@ public class GitHubApp {
         if (token.isBlank()) throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
         return token;
     }
-    private String jwt() {
+    private record ParsedKey(PrivateKey key, String fingerprint) {}
+
+    private ParsedKey readPrivateKey() throws IOException, GeneralSecurityException, IllegalArgumentException {
+        if (keyFile.isBlank()) throw new GeneralSecurityException("missing key file");
+        String pem = Files.readString(Path.of(keyFile)).strip();
+        if (!pem.startsWith("-----BEGIN PRIVATE KEY-----") || !pem.contains("-----END PRIVATE KEY-----")) {
+            throw new GeneralSecurityException("expected PKCS8");
+        }
+        byte[] der = Base64.getMimeDecoder().decode(pem.replace("-----BEGIN PRIVATE KEY-----","").replace("-----END PRIVATE KEY-----",""));
+        var key = KeyFactory.getInstance("RSA").generatePrivate(new PKCS8EncodedKeySpec(der));
+        String fingerprint = null;
+        if (key instanceof RSAPrivateCrtKey rsa) {
+            PublicKey pub = KeyFactory.getInstance("RSA").generatePublic(
+                    new RSAPublicKeySpec(rsa.getModulus(), rsa.getPublicExponent()));
+            fingerprint = sha(pub.getEncoded());
+        }
+        return new ParsedKey(key, fingerprint);
+    }
+
+    String jwt() {
         try {
-            String pem = Files.readString(Path.of(keyFile)).strip();
-            if (!pem.startsWith("-----BEGIN PRIVATE KEY-----")) throw new GeneralSecurityException("expected PKCS8");
-            byte[] der = Base64.getMimeDecoder().decode(pem.replace("-----BEGIN PRIVATE KEY-----","").replace("-----END PRIVATE KEY-----",""));
-            var key = KeyFactory.getInstance("RSA").generatePrivate(new PKCS8EncodedKeySpec(der));
+            var parsed = readPrivateKey();
             Instant now = clock.instant();
             return Jwts.builder().issuer(appId).issuedAt(Date.from(now.minusSeconds(60)))
-                    .expiration(Date.from(now.plusSeconds(480))).signWith(key,Jwts.SIG.RS256).compact();
+                    .expiration(Date.from(now.plusSeconds(480))).signWith(parsed.key(),Jwts.SIG.RS256).compact();
         } catch (IOException | GeneralSecurityException | IllegalArgumentException e) {
             throw new BusinessException(ErrorCode.GITHUB_APP_NOT_CONFIGURED);
+        }
+    }
+
+    /** 只读核验当前文件材料，返回非敏感指纹和来源标记，不返回私钥或 webhook 密钥。 */
+    Credentials inspectCredentials() {
+        boolean appConfigured = installation > 0 && !appId.isBlank() && !keyFile.isBlank();
+        boolean readable = false;
+        String fingerprint = null;
+        if (!keyFile.isBlank()) {
+            try {
+                fingerprint = readPrivateKey().fingerprint();
+                readable = true;
+            } catch (IOException | GeneralSecurityException | IllegalArgumentException ignored) {
+                // 不可读或不是 PKCS#8 RSA 私钥时保持 readable=false，由管理员从核验结果发现。
+            }
+        }
+        var sources = webhookSecretSources();
+        List<String> labels = sources.stream().map(SecretSource::source).toList();
+        return new Credentials(appConfigured, readable, fingerprint, !labels.isEmpty(), labels);
+    }
+
+    private record SecretSource(String source, String secret) {}
+
+    private List<SecretSource> webhookSecretSources() {
+        List<SecretSource> sources = new ArrayList<>();
+        if (!webhookSecret.isBlank()) {
+            sources.add(new SecretSource("config", webhookSecret));
+        }
+        addSecretFile(sources, "file", webhookSecretFile);
+        addSecretFile(sources, "previous-file", previousWebhookSecretFile);
+        return List.copyOf(sources);
+    }
+
+    private static void addSecretFile(List<SecretSource> sources, String source, String path) {
+        if (path.isBlank()) {
+            return;
+        }
+        try {
+            String secret = Files.readString(Path.of(path)).strip();
+            if (!secret.isEmpty()) {
+                sources.add(new SecretSource(source, secret));
+            }
+        } catch (IOException | RuntimeException ignored) {
+            // 文件不可读时不参与验签；管理员核验的来源列表会反映实际可用的密钥。
         }
     }
     JsonNode call(String method,String path,String token,Object body,int... accepted) {
@@ -273,13 +360,19 @@ public class GitHubApp {
     }
 
     void verify(byte[] bytes,String signature) {
-        if (webhookSecret.isBlank() || signature==null || !signature.matches("sha256=[a-f0-9]{64}")) {
+        List<SecretSource> sources = webhookSecretSources();
+        if (sources.isEmpty() || signature==null || !signature.matches("sha256=[a-f0-9]{64}")) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED);
         }
         try {
-            Mac mac=Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(webhookSecret.getBytes(StandardCharsets.UTF_8),"HmacSHA256"));
-            if (!MessageDigest.isEqual(HexFormat.of().parseHex(signature.substring(7)),mac.doFinal(bytes))) {
+            byte[] expected = HexFormat.of().parseHex(signature.substring(7));
+            boolean matched = false;
+            for (SecretSource source : sources) {
+                Mac mac=Mac.getInstance("HmacSHA256");
+                mac.init(new SecretKeySpec(source.secret().getBytes(StandardCharsets.UTF_8),"HmacSHA256"));
+                matched |= MessageDigest.isEqual(expected, mac.doFinal(bytes));
+            }
+            if (!matched) {
                 throw new BusinessException(ErrorCode.UNAUTHORIZED);
             }
         } catch (GeneralSecurityException impossible) { throw new IllegalStateException(impossible); }

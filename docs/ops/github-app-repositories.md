@@ -15,8 +15,16 @@
 | `cloide.github.owner` | 允许创建和导入的 GitHub 组织名 |
 | `cloide.github.private-key-file` | 中控可读的 PKCS#8 PEM 绝对路径 |
 | `cloide.github.template` | 企业维护并设为 template repository 的 `组织名/仓库名` |
-| `cloide.github.webhook-secret` | 与 GitHub 配置对应的秘密 |
+| `cloide.github.webhook-secret` | 与 GitHub 配置对应的秘密或旧配置兼容入口；建议改用文件属性 |
+| `cloide.github.webhook-secret-file` | 当前 webhook 秘密文件绝对路径，每次验签重新读取，便于热轮换 |
+| `cloide.github.previous-webhook-secret-file` | 可选，轮换宽限期的旧 webhook 秘密文件绝对路径；切换完成后删除文件或清空配置 |
 | `cloide.github.api` | 默认为 `https://api.github.com`。GitHub Enterprise Server 可填 HTTPS API 地址及其 `/api/v3` 路径 |
+
+### 凭据热轮换与核验
+
+- 私钥文件每次签发安装令牌的短时 JWT 时重新读取；原子替换可读的 PKCS#8 RSA 私钥文件后，下一次 GitHub 调用使用新私钥，不需要重启中控。
+- webhook 验签每次读取 `webhook-secret-file` 和 `previous-webhook-secret-file`，并与旧 `webhook-secret` 兼容入口中的任一非空秘密匹配即通过。轮换时先原子写入新的当前秘密文件，把旧秘密放入 `previous-webhook-secret-file`，在 GitHub App 设置更新 secret，确认新投递通过后删除旧文件。缺失或不可读的文件不参与验签，不会记录文件内容。
+- 平台管理员可调用 `POST /api/admin/github-app/credentials/check`（请求体带 `requestId`，幂等）核验当前服务能读取的私钥和 webhook 秘密来源，并将核验写入只追加账本；返回私钥推导的 RSA 公钥 SPKI SHA-256 指纹、`appConfigured`、`privateKeyReadable`、`webhookSecretReady` 和可用来源 `config`/`file`/`previous-file`。`GET /api/admin/github-app/credentials/checks` 按时间倒序查看最近 50 条。接口不接收也不返回私钥或秘密值。
 
 ## 新建与导入
 
