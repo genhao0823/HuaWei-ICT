@@ -2,6 +2,7 @@ package cloide.server.module.terminal.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
@@ -28,6 +29,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DuplicateKeyException;
 
 /** 验证终端会话创建授权、幂等、会话配额和超时元数据收口。 */
 @ExtendWith(MockitoExtension.class)
@@ -67,9 +69,61 @@ class TerminalSessionServiceTests {
     void openSessionShouldBeIdempotentByUserAndMessage() {
         TerminalSessionEntity existing = new TerminalSessionEntity();
         existing.setSessionId("4b9e2c30-1d0e-49ea-a4d7-05e5b41a4d9e");
+        existing.setServerId(2L);
         when(sessionMapper.selectByUserIdAndOpenMessageId(1L, "message-id")).thenReturn(existing);
 
         assertEquals(existing, service.openSession(1L, 2L, "message-id"));
+    }
+
+    /** 同一 open 消息换服务器不得返回另一台服务器的旧会话。 */
+    @Test
+    void openSessionSameMessageOnDifferentServerShouldConflict() {
+        TerminalSessionEntity existing = new TerminalSessionEntity();
+        existing.setSessionId("4b9e2c30-1d0e-49ea-a4d7-05e5b41a4d9e");
+        existing.setServerId(2L);
+        when(sessionMapper.selectByUserIdAndOpenMessageId(1L, "message-id")).thenReturn(existing);
+
+        assertError(ErrorCode.TERMINAL_SESSION_STATE_CONFLICT,
+                () -> service.openSession(1L, 3L, "message-id"));
+    }
+
+    /** 并发撞唯一键后回查同服务器会话时幂等返回，不再抛 500。 */
+    @Test
+    void openSessionDuplicateKeyShouldReturnExistingSameServerSession() {
+        TerminalSessionEntity raced = new TerminalSessionEntity();
+        raced.setSessionId("4b9e2c30-1d0e-49ea-a4d7-05e5b41a4d9e");
+        raced.setServerId(2L);
+        when(userService.isApprovedUser(1L)).thenReturn(true);
+        when(serverService.existsActive(2L)).thenReturn(true);
+        when(serverService.isAgentOnline(2L)).thenReturn(true);
+        stubNoActiveSessions();
+        when(sessionMapper.selectByUserIdAndOpenMessageId(1L, "message-id")).thenReturn(null);
+        when(sessionMapper.selectByUserIdAndOpenMessageIdForUpdate(1L, "message-id")).thenReturn(raced);
+        when(sessionMapper.insertSession(any())).thenThrow(new DuplicateKeyException("duplicate"));
+
+        assertEquals(raced, service.openSession(1L, 2L, "message-id"));
+        verify(sessionMapper).selectByUserIdAndOpenMessageIdForUpdate(1L, "message-id");
+    }
+
+    /** 并发撞唯一键后回查发现已有会话属于另一台服务器时返回状态冲突。 */
+    @Test
+    void openSessionDuplicateKeyOnDifferentServerShouldConflict() {
+        TerminalSessionEntity raced = new TerminalSessionEntity();
+        raced.setSessionId("4b9e2c30-1d0e-49ea-a4d7-05e5b41a4d9e");
+        raced.setServerId(2L);
+        when(userService.isApprovedUser(1L)).thenReturn(true);
+        when(serverService.existsActive(3L)).thenReturn(true);
+        when(serverService.isAgentOnline(3L)).thenReturn(true);
+        when(sessionMapper.selectActiveByUserId(1L)).thenReturn(List.of());
+        when(sessionMapper.selectActiveByServerId(3L)).thenReturn(List.of());
+        when(sessionMapper.selectAllActive()).thenReturn(List.of());
+        when(sessionMapper.selectByUserIdAndOpenMessageId(1L, "message-id")).thenReturn(null);
+        when(sessionMapper.selectByUserIdAndOpenMessageIdForUpdate(1L, "message-id")).thenReturn(raced);
+        when(sessionMapper.insertSession(any())).thenThrow(new DuplicateKeyException("duplicate"));
+
+        assertError(ErrorCode.TERMINAL_SESSION_STATE_CONFLICT,
+                () -> service.openSession(1L, 3L, "message-id"));
+        verify(sessionMapper).selectByUserIdAndOpenMessageIdForUpdate(1L, "message-id");
     }
 
     /** 非 approved 用户不可获得 root 终端。 */
@@ -106,6 +160,66 @@ class TerminalSessionServiceTests {
 
         assertError(ErrorCode.TERMINAL_SESSION_LIMIT_REACHED,
                 () -> service.openSession(1L, 2L, "message-id"));
+    }
+
+    /** 已有活跃会话的操作者不受“操作用户数上限”误拒，可继续开未超单用户上限的会话。 */
+    @Test
+    void openSessionShouldAllowExistingOperatorWhenOperatingUserLimitReached() {
+        AppProperties properties = new AppProperties();
+        properties.getTerminal().setMaxOperatingUsers(1);
+        service = new TerminalSessionServiceImpl(sessionMapper, userService, serverService, properties, CLOCK);
+        when(userService.isApprovedUser(1L)).thenReturn(true);
+        when(serverService.existsActive(2L)).thenReturn(true);
+        when(serverService.isAgentOnline(2L)).thenReturn(true);
+        TerminalSessionEntity existing = new TerminalSessionEntity();
+        existing.setSessionId("existing");
+        existing.setServerId(2L);
+        when(sessionMapper.selectActiveByUserId(1L)).thenReturn(List.of(existing));
+        when(sessionMapper.selectActiveByServerId(2L)).thenReturn(List.of(existing));
+        when(sessionMapper.selectAllActive()).thenReturn(List.of(existing));
+
+        TerminalSessionEntity created = service.openSession(1L, 2L, "second-message");
+
+        assertEquals(2L, created.getServerId());
+        verify(sessionMapper).insertSession(any());
+    }
+
+    /** 新操作者在达到操作用户数上限时仍必须被拒绝。 */
+    @Test
+    void openSessionShouldRejectNewOperatorWhenOperatingUserLimitReached() {
+        AppProperties properties = new AppProperties();
+        properties.getTerminal().setMaxOperatingUsers(1);
+        service = new TerminalSessionServiceImpl(sessionMapper, userService, serverService, properties, CLOCK);
+        when(userService.isApprovedUser(1L)).thenReturn(true);
+        when(serverService.existsActive(2L)).thenReturn(true);
+        when(serverService.isAgentOnline(2L)).thenReturn(true);
+        when(sessionMapper.selectActiveByUserId(1L)).thenReturn(List.of());
+        when(sessionMapper.selectActiveByServerId(2L)).thenReturn(List.of());
+        when(sessionMapper.countActiveUsers()).thenReturn(1);
+
+        assertError(ErrorCode.TERMINAL_SESSION_LIMIT_REACHED,
+                () -> service.openSession(1L, 2L, "message-id"));
+    }
+
+    /** 打开失败关闭只命中 opening 会话，原因按列上限截断并回退空值。 */
+    @Test
+    void closeOpeningSessionOnErrorShouldNormalizeReasonAndUseClock() {
+        when(sessionMapper.closeOpeningSession(eq("opening-session"), eq("error"),
+                eq("x".repeat(128)), eq(LocalDateTime.now(CLOCK)))).thenReturn(1);
+        when(sessionMapper.closeOpeningSession(eq("blank-reason"), eq("error"),
+                eq("agent_open_error"), eq(LocalDateTime.now(CLOCK)))).thenReturn(1);
+
+        assertTrue(service.closeOpeningSessionOnError("opening-session", "x".repeat(200)));
+        assertTrue(service.closeOpeningSessionOnError("blank-reason", "   "));
+    }
+
+    /** 非 opening 会话（已打开）不因 terminal.error 被关闭。 */
+    @Test
+    void closeOpeningSessionOnErrorShouldReturnFalseWhenMapperUpdatesNothing() {
+        when(sessionMapper.closeOpeningSession(eq("open-session"), eq("error"),
+                eq("agent_open_error"), eq(LocalDateTime.now(CLOCK)))).thenReturn(0);
+
+        org.junit.jupiter.api.Assertions.assertFalse(service.closeOpeningSessionOnError("open-session", null));
     }
 
     /** 空闲或超过最大时长的活动会话必须持久化为 timeout。 */

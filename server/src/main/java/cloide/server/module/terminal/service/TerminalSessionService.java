@@ -20,6 +20,9 @@ public interface TerminalSessionService {
     /** 关闭会话，重复关闭保持幂等。 */
     void closeSession(String sessionId, String status, String reason);
 
+    /** 仅关闭仍处于 opening 的会话并返回是否真正关闭，用于打开失败后释放配额。 */
+    boolean closeOpeningSessionOnError(String sessionId, String reason);
+
     /** 关闭空闲或超过最大生命周期的会话。 */
     void closeExpiredSessions();
 }

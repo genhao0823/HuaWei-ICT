@@ -12,6 +12,7 @@ import cloide.server.module.server.mapper.ServerMapper;
 import cloide.server.module.server.vo.ServerStatusVo;
 import cloide.server.module.server.vo.ServerVo;
 import cloide.server.security.CredentialCipher;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
@@ -37,7 +38,8 @@ public class ServerServiceImpl implements ServerService {
     private static final String PASSPHRASE_CREDENTIAL_TYPE = "ssh_private_key_passphrase";
     private static final String AGENT_STATUS_ONLINE = "online";
     private static final int MAX_PASSWORD_LENGTH = 1024;
-    private static final int MAX_PRIVATE_KEY_LENGTH = 65535;
+    private static final int MAX_PRIVATE_KEY_LENGTH = 32768;
+    private static final int MAX_PRIVATE_KEY_BYTES = 32768;
     private static final int MAX_PASSPHRASE_LENGTH = 1024;
     private static final int MAX_KEYWORD_LENGTH = 100;
     private static final int MAX_PAGE_SIZE = 100;
@@ -346,7 +348,8 @@ public class ServerServiceImpl implements ServerService {
     /** 校验凭据明文最大长度，防止绕过 Controller 校验直接调用 Service。 */
     private void validateCredentialLengths(String password, String privateKey, String passphrase) {
         if (password != null && password.length() > MAX_PASSWORD_LENGTH
-                || privateKey != null && privateKey.length() > MAX_PRIVATE_KEY_LENGTH
+                || privateKey != null && (privateKey.length() > MAX_PRIVATE_KEY_LENGTH
+                        || privateKey.getBytes(StandardCharsets.UTF_8).length > MAX_PRIVATE_KEY_BYTES)
                 || passphrase != null && passphrase.length() > MAX_PASSPHRASE_LENGTH) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
         }

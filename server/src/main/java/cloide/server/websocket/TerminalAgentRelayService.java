@@ -69,6 +69,11 @@ public class TerminalAgentRelayService {
         } else if (TerminalMessageType.TERMINAL_CLOSED.value().equals(message.type())) {
             lifecycleService.closeBinding(binding, TerminalSessionStatus.CLOSED.value(),
                     message.payload().path("reason").asText());
+        } else if (TerminalMessageType.TERMINAL_ERROR.value().equals(message.type())) {
+            // 打开期失败必须关闭 opening 僵尸会话并释放绑定/限流桶；已是 open 的会话只刷新活动时间。
+            if (!lifecycleService.closeOpeningBindingOnError(binding, terminalErrorReason(message))) {
+                terminalSessionService.touchSession(sessionId);
+            }
         } else {
             terminalSessionService.touchSession(sessionId);
         }
@@ -84,6 +89,15 @@ public class TerminalAgentRelayService {
         } catch (IOException exception) {
             terminateNormally(binding.monitorSession());
         }
+    }
+
+    /** 提取终端错误原因，优先使用稳定错误码，缺失时回退消息文本（由服务层截断）。 */
+    private String terminalErrorReason(TerminalMessage message) {
+        var code = message.payload().path("code");
+        if (code.canConvertToInt() && code.asInt() > 0) {
+            return "error_" + code.asInt();
+        }
+        return message.payload().path("message").asText("");
     }
 
     /** 统一处理已关闭或普通 I/O 失败导致的浏览器会话收口。 */

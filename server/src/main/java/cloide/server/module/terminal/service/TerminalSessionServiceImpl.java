@@ -14,6 +14,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -22,6 +23,9 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 /** 实现终端元数据的创建、状态转换和单 JVM 会话额度控制。 */
 @Service
 public class TerminalSessionServiceImpl implements TerminalSessionService {
+    private static final int MAX_CLOSE_REASON_LENGTH = 128;
+    private static final String DEFAULT_OPEN_ERROR_REASON = "agent_open_error";
+
     private final TerminalSessionMapper sessionMapper;
     // users/servers 表数据所有权分别在 auth/server 模块，校验统一走 Service 契约。
     private final UserService userService;
@@ -62,6 +66,9 @@ public class TerminalSessionServiceImpl implements TerminalSessionService {
     private TerminalSessionEntity openSessionUnderQuotaLock(Long userId, Long serverId, String openMessageId) {
         TerminalSessionEntity existing = sessionMapper.selectByUserIdAndOpenMessageId(userId, openMessageId);
         if (existing != null) {
+            if (!serverId.equals(existing.getServerId())) {
+                throw new BusinessException(ErrorCode.TERMINAL_SESSION_STATE_CONFLICT);
+            }
             return existing;
         }
         if (!userService.isApprovedUser(userId)) {
@@ -82,8 +89,20 @@ public class TerminalSessionServiceImpl implements TerminalSessionService {
         session.setServerId(serverId);
         session.setStatus(TerminalSessionStatus.OPENING.value());
         session.setLastActivityAt(now);
-        sessionMapper.insertSession(session);
-        return session;
+        try {
+            sessionMapper.insertSession(session);
+            return session;
+        } catch (DuplicateKeyException exception) {
+            // 多实例或并发窗口内已有同用户同 open 消息写入：回查后按同服务器幂等、
+            // 跨服务器冲突收敛，不把唯一键异常暴露为 500。
+            // 本方法处于事务内且此前普通 SELECT 已建立 REPEATABLE READ 一致性读视图，
+            // 必须用 FOR UPDATE 当前读才能看到并发赢家刚提交的会话行。
+            TerminalSessionEntity raced = sessionMapper.selectByUserIdAndOpenMessageIdForUpdate(userId, openMessageId);
+            if (raced != null && serverId.equals(raced.getServerId())) {
+                return raced;
+            }
+            throw new BusinessException(ErrorCode.TERMINAL_SESSION_STATE_CONFLICT, exception);
+        }
     }
 
     private void registerQuotaUnlock(ReentrantLock globalLock, ReentrantLock quotaLock) {
@@ -143,6 +162,25 @@ public class TerminalSessionServiceImpl implements TerminalSessionService {
 
     /** {@inheritDoc} */
     @Override
+    public boolean closeOpeningSessionOnError(String sessionId, String reason) {
+        String normalizedReason = normalizeCloseReason(reason);
+        return sessionMapper.closeOpeningSession(sessionId, TerminalSessionStatus.ERROR.value(), normalizedReason,
+                LocalDateTime.now(clock)) > 0;
+    }
+
+    /** 规范化打开失败原因：空值回退固定原因，按字符截断到 close_reason 列上限。 */
+    private String normalizeCloseReason(String reason) {
+        if (reason == null || reason.isBlank()) {
+            return DEFAULT_OPEN_ERROR_REASON;
+        }
+        if (reason.codePointCount(0, reason.length()) <= MAX_CLOSE_REASON_LENGTH) {
+            return reason;
+        }
+        return reason.substring(0, reason.offsetByCodePoints(0, MAX_CLOSE_REASON_LENGTH));
+    }
+
+    /** {@inheritDoc} */
+    @Override
     public void closeExpiredSessions() {
         LocalDateTime now = LocalDateTime.now(clock);
         LocalDateTime idleDeadline = now.minus(properties.getTerminal().getIdleTimeoutMinutes(), ChronoUnit.MINUTES);
@@ -161,7 +199,8 @@ public class TerminalSessionServiceImpl implements TerminalSessionService {
         int serverCount = sessionMapper.selectActiveByServerId(serverId).size();
         if (userCount >= properties.getTerminal().getMaxSessionsPerUser()
                 || serverCount >= properties.getTerminal().getMaxSessionsPerServer()
-                || sessionMapper.countActiveUsers() >= properties.getTerminal().getMaxOperatingUsers()
+                || userCount == 0 && sessionMapper.countActiveUsers()
+                        >= properties.getTerminal().getMaxOperatingUsers()
                 || sessionMapper.selectAllActive().size() >= properties.getTerminal().getMaxSessions()) {
             throw new BusinessException(ErrorCode.TERMINAL_SESSION_LIMIT_REACHED);
         }

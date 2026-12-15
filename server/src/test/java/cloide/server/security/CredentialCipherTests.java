@@ -149,6 +149,18 @@ class CredentialCipherTests {
                 () -> credentialCipher.decryptToCharArray(SERVER_ID + 1, CREDENTIAL_TYPE, envelope));
     }
 
+    /** 32768 字节私钥加密后的 v1 信封仍远小于 MySQL TEXT 的 65535 字节容量。 */
+    @Test
+    void maxPrivateKeyEnvelopeShouldFitTextColumnCapacity() {
+        String privateKey = "k".repeat(32768);
+
+        String envelope = credentialCipher.encrypt(SERVER_ID, "ssh_private_key", privateKey);
+
+        assertEquals(43731, envelope.length());
+        assertTrue(envelope.length() <= 65535);
+        assertEquals(privateKey, credentialCipher.decrypt(SERVER_ID, "ssh_private_key", envelope));
+    }
+
     @Test
     void projectEnvelopeIsIsolatedFromUserAndOtherProjects() {
         String envelope = credentialCipher.encryptForProject(7L, "project-model-key");

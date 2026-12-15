@@ -4,6 +4,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import cloide.server.config.AppProperties;
 import java.net.InetAddress;
@@ -14,6 +20,11 @@ import java.security.MessageDigest;
 import java.security.PublicKey;
 import java.util.Base64;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import net.schmizz.sshj.common.Buffer;
 import org.junit.jupiter.api.Test;
 
@@ -112,6 +123,7 @@ class SshConnectionTesterTests {
                 () -> tester.verifyHostKey(HOST, port, "SHA256:unused"));
 
         assertEquals(SshConnectionException.Category.CONNECTION_FAILED, exception.getCategory());
+        assertEquals(1, tester.availableConnectionPermits());
     }
 
     /** 验证整体连接超时取消仍分类为 TIMEOUT。 */
@@ -128,6 +140,98 @@ class SshConnectionTesterTests {
         }
     }
 
+    /** 任务尚未启动即超时取消时必须归还许可，且取消后的任务不得再执行 SSH 解析。 */
+    @Test
+    void timeoutBeforeTaskStartsShouldReleasePermitWithoutStartingTask() throws Exception {
+        AppProperties properties = new AppProperties();
+        properties.getSsh().setConnectTimeoutSeconds(1);
+        properties.getSsh().setSocketTimeoutSeconds(1);
+        properties.getSsh().setTotalTimeoutSeconds(1);
+        properties.getSsh().setMaxConcurrentConnections(1);
+        SshOutboundPolicy policy = mock(SshOutboundPolicy.class);
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
+                new LinkedBlockingQueue<>());
+        CountDownLatch workerOccupied = new CountDownLatch(1);
+        CountDownLatch releaseWorker = new CountDownLatch(1);
+        SshConnectionTester tester = new SshConnectionTester(policy, properties, executor);
+        try {
+            executor.submit(() -> {
+                workerOccupied.countDown();
+                try {
+                    releaseWorker.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException exception) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            assertTrue(workerOccupied.await(5, TimeUnit.SECONDS));
+
+            SshConnectionException exception = assertThrows(SshConnectionException.class,
+                    () -> tester.verifyHostKey(HOST, 2223, "SHA256:unused"));
+
+            assertEquals(SshConnectionException.Category.TIMEOUT, exception.getCategory());
+            assertEquals(1, tester.availableConnectionPermits());
+        } finally {
+            releaseWorker.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+            tester.close();
+        }
+
+        // 任务在启动前已被取消：阻塞 Worker 释放后也不应进入 connect 的地址解析。
+        verify(policy, never()).resolveAndValidate(anyString(), anyInt());
+        assertEquals(1, tester.availableConnectionPermits());
+    }
+
+    /** 正在运行的任务超时被取消后，许可必须在任务完成清理时恰好归还一次。 */
+    @Test
+    void timeoutWhileTaskRunningShouldReleasePermitAfterTaskCleanup() throws Exception {
+        AppProperties properties = new AppProperties();
+        properties.getSsh().setConnectTimeoutSeconds(1);
+        properties.getSsh().setSocketTimeoutSeconds(1);
+        properties.getSsh().setTotalTimeoutSeconds(1);
+        properties.getSsh().setMaxConcurrentConnections(1);
+        CountDownLatch holdTask = new CountDownLatch(1);
+        CountDownLatch enteredTask = new CountDownLatch(1);
+        AtomicBoolean interrupted = new AtomicBoolean(false);
+        SshOutboundPolicy policy = mock(SshOutboundPolicy.class);
+        when(policy.resolveAndValidate(anyString(), anyInt())).thenAnswer(invocation -> {
+            enteredTask.countDown();
+            try {
+                holdTask.await();
+            } catch (InterruptedException exception) {
+                interrupted.set(true);
+                Thread.currentThread().interrupt();
+                throw new SshConnectionException(SshConnectionException.Category.TIMEOUT, exception);
+            }
+            throw new IllegalStateException("task was not cancelled");
+        });
+        CountDownLatch taskFinished = new CountDownLatch(1);
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
+                new LinkedBlockingQueue<>()) {
+            @Override
+            protected void afterExecute(Runnable runnable, Throwable throwable) {
+                super.afterExecute(runnable, throwable);
+                taskFinished.countDown();
+            }
+        };
+        SshConnectionTester tester = new SshConnectionTester(policy, properties, executor);
+        try {
+            SshConnectionException exception = assertThrows(SshConnectionException.class,
+                    () -> tester.verifyHostKey(HOST, 2223, "SHA256:unused"));
+
+            assertEquals(SshConnectionException.Category.TIMEOUT, exception.getCategory());
+            assertTrue(enteredTask.await(5, TimeUnit.SECONDS));
+            assertTrue(taskFinished.await(5, TimeUnit.SECONDS));
+            assertTrue(interrupted.get());
+            assertEquals(1, tester.availableConnectionPermits());
+        } finally {
+            holdTask.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+            tester.close();
+        }
+    }
+
     /** 使用指定超时参数和允许端口构造不依赖 Spring 上下文的连接测试器。 */
     private SshConnectionTester connectionTester(int allowedPort, int connectTimeoutSeconds,
             int socketTimeoutSeconds, int totalTimeoutSeconds) {
@@ -137,6 +241,7 @@ class SshConnectionTesterTests {
         properties.getSsh().setConnectTimeoutSeconds(connectTimeoutSeconds);
         properties.getSsh().setSocketTimeoutSeconds(socketTimeoutSeconds);
         properties.getSsh().setTotalTimeoutSeconds(totalTimeoutSeconds);
+        properties.getSsh().setMaxConcurrentConnections(1);
         return new SshConnectionTester(new SshOutboundPolicy(properties), properties);
     }
 

@@ -67,9 +67,9 @@ public class CreateServerRequest {
 
     @JsonProperty("ssh_private_key")
     // 限制 SSH 私钥长度，具体认证方式组合由 Service 校验。
-    @Size(max = 65535)
+    @Size(max = 32768)
     @ToString.Exclude
-    @Schema(description = "私钥认证凭据，永不返回或记录", writeOnly = true, maxLength = 65535)
+    @Schema(description = "私钥认证凭据，永不返回或记录", writeOnly = true, maxLength = 32768)
     private String sshPrivateKey;
 
     @JsonProperty("ssh_private_key_passphrase")

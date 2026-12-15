@@ -16,6 +16,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
@@ -30,6 +31,7 @@ import net.schmizz.sshj.userauth.password.PasswordFinder;
 import net.schmizz.sshj.userauth.password.PasswordUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /**
@@ -45,7 +47,7 @@ public class SshConnectionTester implements AutoCloseable {
     private final int socketTimeoutMillis;
     private final long totalTimeoutSeconds;
     private final Semaphore connectionPermits;
-    private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+    private final ExecutorService executor;
 
     /**
      * 使用类型化配置建立 SSH 超时和并发限制。
@@ -53,13 +55,20 @@ public class SshConnectionTester implements AutoCloseable {
      * @param outboundPolicy 出站访问策略
      * @param appProperties 应用配置
      */
+    @Autowired
     public SshConnectionTester(SshOutboundPolicy outboundPolicy, AppProperties appProperties) {
+        this(outboundPolicy, appProperties, Executors.newVirtualThreadPerTaskExecutor());
+    }
+
+    /** 包级构造器允许测试注入确定性的任务执行器，验证取消与许可归还边界。 */
+    SshConnectionTester(SshOutboundPolicy outboundPolicy, AppProperties appProperties, ExecutorService executor) {
         this.outboundPolicy = outboundPolicy;
         AppProperties.Ssh ssh = appProperties.getSsh();
         this.connectTimeoutMillis = Math.toIntExact(Duration.ofSeconds(ssh.getConnectTimeoutSeconds()).toMillis());
         this.socketTimeoutMillis = Math.toIntExact(Duration.ofSeconds(ssh.getSocketTimeoutSeconds()).toMillis());
         this.totalTimeoutSeconds = ssh.getTotalTimeoutSeconds();
         this.connectionPermits = new Semaphore(ssh.getMaxConcurrentConnections());
+        this.executor = executor;
     }
 
     /**
@@ -158,6 +167,11 @@ public class SshConnectionTester implements AutoCloseable {
         executor.shutdownNow();
     }
 
+    /** 返回当前可用 SSH 并发许可数，供同包回归测试断言许可无泄漏。 */
+    int availableConnectionPermits() {
+        return connectionPermits.availablePermits();
+    }
+
     /**
      * 在整体超时和并发限制内执行一次 SSH 操作。
      *
@@ -175,18 +189,29 @@ public class SshConnectionTester implements AutoCloseable {
         }
         AtomicReference<SSHClient> activeClient = new AtomicReference<>();
         AtomicBoolean cancelled = new AtomicBoolean(false);
+        // 三态保证“未启动即取消”的许可只由超时/中断分支释放；已启动任务由 finally 释放。
+        AtomicInteger taskState = new AtomicInteger(0);
+        AtomicBoolean permitReleased = new AtomicBoolean(false);
+        Runnable releasePermitOnce = () -> {
+            if (permitReleased.compareAndSet(false, true)) {
+                connectionPermits.release();
+            }
+        };
         Future<SshHostKeyObservation> future;
         try {
             future = executor.submit(() -> {
+                if (!taskState.compareAndSet(0, 1)) {
+                    return null;
+                }
                 try {
                     return connect(host, port, expectedFingerprint, expectedAlgorithm, operation, activeClient,
                             cancelled);
                 } finally {
-                    connectionPermits.release();
+                    releasePermitOnce.run();
                 }
             });
         } catch (RuntimeException exception) {
-            connectionPermits.release();
+            releasePermitOnce.run();
             throw exception;
         }
         try {
@@ -195,12 +220,18 @@ public class SshConnectionTester implements AutoCloseable {
             cancelled.set(true);
             future.cancel(true);
             closeQuietly(activeClient.get());
+            if (taskState.compareAndSet(0, 2)) {
+                releasePermitOnce.run();
+            }
             throw new SshConnectionException(SshConnectionException.Category.TIMEOUT, exception);
         } catch (InterruptedException exception) {
             cancelled.set(true);
             Thread.currentThread().interrupt();
             future.cancel(true);
             closeQuietly(activeClient.get());
+            if (taskState.compareAndSet(0, 2)) {
+                releasePermitOnce.run();
+            }
             throw new SshConnectionException(SshConnectionException.Category.CONNECTION_FAILED, exception);
         } catch (ExecutionException exception) {
             Throwable cause = exception.getCause();

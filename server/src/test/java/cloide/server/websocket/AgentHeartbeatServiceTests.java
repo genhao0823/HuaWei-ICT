@@ -1,5 +1,7 @@
 package cloide.server.websocket;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -182,6 +184,57 @@ class AgentHeartbeatServiceTests {
 
         service.heartbeat(session, new AgentHeartbeatPayload(null, null, null, null, null, null, "bad version!"));
         verify(serverMapper, never()).updateAgentVersion(SERVER_ID, "bad version!");
+    }
+
+    /** 遥测统计写入异常不得打断心跳，同一次心跳仍继续更新版本并刷新会话心跳。 */
+    @Test
+    void deliveryStatsFailureShouldNotInterruptHeartbeat() {
+        Clock clock = Clock.fixed(HEARTBEAT_AT, ZoneOffset.UTC);
+        ServerMapper serverMapper = mock(ServerMapper.class);
+        AgentConnectionRegistry registry = mock(AgentConnectionRegistry.class);
+        LocalDateTime heartbeatAt = LocalDateTime.ofInstant(HEARTBEAT_AT, ZoneOffset.UTC);
+        when(serverMapper.markAgentOnlineAndHeartbeat(SERVER_ID, heartbeatAt)).thenReturn(1);
+        when(serverMapper.updateDeliveryStats(SERVER_ID,
+                LocalDateTime.ofInstant(Instant.parse("2026-08-03T00:00:00Z"), ZoneOffset.UTC),
+                3L, 456L, 2L, 1L, 789L)).thenThrow(new IllegalStateException("stats write failed"));
+        WebSocketSession socket = mock(WebSocketSession.class);
+        when(socket.getId()).thenReturn("stats-failure-session");
+        AgentWebSocketSession session = new AgentWebSocketSession(socket, clock);
+        session.authenticate(SERVER_ID, heartbeatAt);
+        TerminalRelayLifecycleService relay = mock(TerminalRelayLifecycleService.class);
+        AgentHeartbeatService service = new AgentHeartbeatServiceImpl(serverMapper, registry, null, clock, relay);
+
+        assertDoesNotThrow(() -> service.heartbeat(session, new AgentHeartbeatPayload(3L, 456L,
+                OffsetDateTime.parse("2026-08-03T00:00:00Z"), 2L, 1L, 789L, "v1.2.3")));
+
+        assertEquals(heartbeatAt, session.lastHeartbeatAt());
+        verify(serverMapper).updateAgentVersion(SERVER_ID, "v1.2.3");
+    }
+
+    /** 版本写入异常不得打断心跳，同一次心跳的遥测统计仍正常落库。 */
+    @Test
+    void agentVersionFailureShouldNotInterruptHeartbeat() {
+        Clock clock = Clock.fixed(HEARTBEAT_AT, ZoneOffset.UTC);
+        ServerMapper serverMapper = mock(ServerMapper.class);
+        AgentConnectionRegistry registry = mock(AgentConnectionRegistry.class);
+        LocalDateTime heartbeatAt = LocalDateTime.ofInstant(HEARTBEAT_AT, ZoneOffset.UTC);
+        when(serverMapper.markAgentOnlineAndHeartbeat(SERVER_ID, heartbeatAt)).thenReturn(1);
+        when(serverMapper.updateAgentVersion(SERVER_ID, "v1.2.3"))
+                .thenThrow(new IllegalStateException("version write failed"));
+        WebSocketSession socket = mock(WebSocketSession.class);
+        when(socket.getId()).thenReturn("version-failure-session");
+        AgentWebSocketSession session = new AgentWebSocketSession(socket, clock);
+        session.authenticate(SERVER_ID, heartbeatAt);
+        TerminalRelayLifecycleService relay = mock(TerminalRelayLifecycleService.class);
+        AgentHeartbeatService service = new AgentHeartbeatServiceImpl(serverMapper, registry, null, clock, relay);
+
+        assertDoesNotThrow(() -> service.heartbeat(session, new AgentHeartbeatPayload(3L, 456L,
+                OffsetDateTime.parse("2026-08-03T00:00:00Z"), 2L, 1L, 789L, "v1.2.3")));
+
+        assertEquals(heartbeatAt, session.lastHeartbeatAt());
+        verify(serverMapper).updateDeliveryStats(SERVER_ID,
+                LocalDateTime.ofInstant(Instant.parse("2026-08-03T00:00:00Z"), ZoneOffset.UTC),
+                3L, 456L, 2L, 1L, 789L);
     }
 
     /** 提供测试可推进的 UTC Clock。 */
