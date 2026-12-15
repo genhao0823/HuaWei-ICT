@@ -11,6 +11,10 @@
 | `middleware.accepted` | Agent | `operation_id`。已写入节点账本。 |
 | `middleware.result` | Agent | `operation_id, status, evidence, output`。状态为 `succeeded`、`failed`、`cancelled` 或 `uncertain`。成功备份的 evidence 含摘要与字节数；成功恢复的 evidence 含该类型的核验字段。`output` 为有界说明。 |
 | `middleware.result.ack` | 中控 | `operation_id`。中控须先保存终态再确认。Agent 停止主动重发，保留记录供重复派发对账。同一终态再次到达只对账，不第二次调用工具。 |
+| `middleware.auth_check` | 中控 | `check_id` 为小写 UUID，`project_id` 为正整数，`kind` 为四种实例类型之一，`instance_path` 为已登记实例的绝对路径，`deadline` 为 UTC RFC3339。只要求节点使用实例目录凭据验证应用账号，不含密码。 |
+| `middleware.auth_accepted` | Agent | `check_id`。节点已接受检查。 |
+| `middleware.auth_result` | Agent | `check_id, authenticated, detail`。`authenticated` 为布尔值；成功时 `detail` 为空，失败时 `detail` 为不含凭据的有界说明。中控只接受节点回报，不接受调用方提交结果。 |
+| `middleware.auth_result.ack` | 中控 | `check_id`。中控保存终态后确认；Agent 忽略该确认。 |
 
 ## 节点配置
 
@@ -18,7 +22,9 @@
 
 ## 核验证据
 
-成功备份的 evidence 可以多带 `productImage`。它来自节点备份清单里的 `image`，不是调用方另填的字段。中控只接受该类型目前的默认镜像，或同一官方仓库的 `名称@sha256:` 摘要。没有这一项的旧回执仍然可以成功。升级检查不增加节点帧：最近一次成功备份必须带上受支持镜像，同一归档已有成功的新实例恢复，并且没有未结束的作业，中控才记下这次检查。项目拓扑会多列出这些已登记实例，镜像取最近一次成功备份。节点磁盘告警会点名同一项目、同一节点上的实例。同一环境下，已经作为发布目标的服务可以记下依赖哪一个实例。这是中控记录，不增加节点帧，也不表示连接已经测通。实例目录的剩余字节取该节点新鲜窗口内的磁盘上报：盖住实例目录的最长挂载点。没有这份上报时为空。它是文件系统剩余空间，不是目录里文件的合计。成功备份可以再带 `listenHost` 和 `listenPort`，它们来自实例目录里的 `compose.json`，接受 IPv4 回环或内网地址，也接受 DNS 主机名。中控只做语法校验，不解析 DNS。发布所在节点收到 `link.check` 后拨这个地址，用 `link.result` 回报是否接通；主机名在节点上解析一次，所有解析结果都必须是回环或内网地址，否则不拨并回报拒绝，拨测直接连接解析到的地址。这不登录应用账号。没有这两项的旧回执仍然可以成功，但不能发起这次检查。
+成功备份的 evidence 可以多带 `productImage`。它来自节点备份清单里的 `image`，不是调用方另填的字段。中控只接受该类型目前的默认镜像，或同一官方仓库的 `名称@sha256:` 摘要。没有这一项的旧回执仍然可以成功。升级检查不增加节点帧：最近一次成功备份必须带上受支持镜像，同一归档已有成功的新实例恢复，并且没有未结束的作业，中控才记下这次检查。项目拓扑会多列出这些已登记实例，镜像取最近一次成功备份。节点磁盘告警会点名同一项目、同一节点上的实例。同一环境下，已经作为发布目标的服务可以记下依赖哪一个实例。这是中控记录，不表示连接已经测通。实例目录的剩余字节取该节点新鲜窗口内的磁盘上报：盖住实例目录的最长挂载点。没有这份上报时为空。它是文件系统剩余空间，不是目录里文件的合计。成功备份可以再带 `listenHost` 和 `listenPort`，它们来自实例目录里的 `compose.json`，接受 IPv4 回环或内网地址，也接受 DNS 主机名。中控只做语法校验，不解析 DNS。发布所在节点收到 `link.check` 后拨这个地址，用 `link.result` 回报是否接通；主机名在节点上解析一次，所有解析结果都必须是回环或内网地址，否则不拨并回报拒绝，拨测直接连接解析到的地址。这不登录应用账号。没有这两项的旧回执仍然可以成功，但不能发起这次检查。
+
+应用账号认证检查独立于上述 TCP 拨测：调用方只提交幂等标识，中控把检查派给持有该实例目录的中间件节点。节点读取实例目录里的 `app` 凭据，在容器内对 PostgreSQL 执行 `SELECT 1`、对 Redis 发送 `PING`、对 RabbitMQ 调用 `rabbitmqctl authenticate_user`，凭据经标准输入传递，不进入中控数据库、帧 payload 或日志。没有该能力或不支持新帧的旧 Agent 仍按原协议工作，未完成的检查在截止时间加宽限后记为 `uncertain/deadline_exceeded`。检查只读，不改实例数据，也不记录成功凭据内容。节点排空时尚未下发的检查记为 `cancelled/node_draining`；派发前发现实例目录登记已移除则记为 `failed/instance_not_found`。
 
 - PostgreSQL 逻辑恢复：源实例订单、恢复实例订单、源库在恢复后仍可写入。
 - PostgreSQL PITR：另含恢复点名称与实际重放 LSN；恢复点前订单保留，点后订单列入 `excludedOrders` 且不得出现在目标，源库保持点后数据并可继续写入。

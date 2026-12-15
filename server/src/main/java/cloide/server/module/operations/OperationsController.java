@@ -25,6 +25,7 @@ public class OperationsController {
     public record DiagnosisDecision(@NotNull UUID requestId, @Positive Long buildNode) {}
     private final OperationsService operations;
     private final ConnectionCheckService checks;
+    private final ConnectionAuthCheckService authChecks;
     private final AlertDiagnosisService diagnoses;
 
     @GetMapping("/topology")
@@ -104,5 +105,17 @@ public class OperationsController {
     public ApiResponse<ConnectionCheckService.Check> recordConnectionCheck(@PathVariable long projectId,
             @PathVariable long dependencyId, @Valid @RequestBody CheckRequest body) {
         return ApiResponse.success(checks.record(projectId, dependencyId, body.requestId()));
+    }
+
+    @GetMapping("/dependencies/{dependencyId}/auth-checks")
+    public ApiResponse<List<ConnectionAuthCheckService.Check>> authChecks(@PathVariable long projectId,
+            @PathVariable long dependencyId) {
+        return ApiResponse.success(authChecks.list(projectId, dependencyId));
+    }
+
+    @PostMapping("/dependencies/{dependencyId}/auth-checks")
+    public ApiResponse<ConnectionAuthCheckService.Check> recordAuthCheck(@PathVariable long projectId,
+            @PathVariable long dependencyId, @Valid @RequestBody CheckRequest body) {
+        return ApiResponse.success(authChecks.record(projectId, dependencyId, body.requestId()));
     }
 }

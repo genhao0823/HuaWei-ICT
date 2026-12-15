@@ -109,10 +109,12 @@ type Manager struct {
 	wake    chan struct{}
 	wg      sync.WaitGroup
 	mu      sync.Mutex
-	active  string
-	cancel  context.CancelFunc
-	pending map[string]record
-	unsaved *record
+	active      string
+	cancel      context.CancelFunc
+	pending     map[string]record
+	unsaved     *record
+	auth        func(context.Context, AuthRequest) AuthResult
+	authRunning map[string]struct{}
 }
 
 func Open(ctx context.Context, base, backend string, server int64, execute Execute, send Send, logger *slog.Logger) (*Manager, error) {
@@ -126,7 +128,7 @@ func Open(ctx context.Context, base, backend string, server int64, execute Execu
 	}
 	child, stop := context.WithCancel(ctx)
 	m := &Manager{dir: dir, lock: lock, ctx: child, stop: stop, logger: logger, execute: execute, send: send,
-		wake: make(chan struct{}, 1), pending: make(map[string]record)}
+		wake: make(chan struct{}, 1), pending: make(map[string]record), authRunning: make(map[string]struct{})}
 	if err = m.recover(); err != nil {
 		stop()
 		lock.Close()

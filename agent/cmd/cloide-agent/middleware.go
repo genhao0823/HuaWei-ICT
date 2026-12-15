@@ -20,10 +20,15 @@ func openMiddlewareOps(ctx context.Context, cfg *config.Config, client *wsclient
 		return nil, err
 	}
 	executor := middleware.NewExecutor(loaded.Tools, loaded.Items)
-	return middleware.Open(ctx, filepath.Join(loaded.State, "middleware"), cfg.BackendURL, cfg.ServerID,
+	manager, err := middleware.Open(ctx, filepath.Join(loaded.State, "middleware"), cfg.BackendURL, cfg.ServerID,
 		executor.Execute, func(ctx context.Context, kind string, body any) error {
 			return client.SendMessage(ctx, wsclient.NewMessage(kind, body))
 		}, logger)
+	if err != nil {
+		return nil, err
+	}
+	manager.SetAuthExecutor(executor.AuthCheck)
+	return manager, nil
 }
 
 func handleMiddleware(m *middleware.Manager, msg wsclient.AgentMessage) error {
@@ -33,6 +38,16 @@ func handleMiddleware(m *middleware.Manager, msg wsclient.AgentMessage) error {
 			return err
 		}
 		return m.Accept(req)
+	}
+	if msg.Type == "middleware.auth_check" {
+		var req middleware.AuthRequest
+		if err := json.Unmarshal(msg.Payload, &req); err != nil {
+			return err
+		}
+		return m.AuthCheck(req)
+	}
+	if msg.Type == "middleware.auth_result.ack" {
+		return nil
 	}
 	var ref struct {
 		ID string `json:"operation_id"`
