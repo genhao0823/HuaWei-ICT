@@ -1,11 +1,11 @@
 ---
 name: hwict-git
-description: HuaWei-ICT Git 提交规范。当在 HuaWei-ICT 项目目录下进行 Git 操作时自动加载。触发场景：提交代码、创建分支、编写 commit message、合并代码。分支前缀用 feat/、fix/、docs/、chore/，不用 cursor/。
+description: Cloide Git 提交规范。当在 Cloide 项目目录下进行 Git 操作时自动加载。触发场景：提交代码、创建分支、编写 commit message、合并代码。分支前缀用 feat/、fix/、docs/、chore/，不用 cursor/。
 when_to_use: 提交代码 / 创建分支 / 编写 commit message / 合并代码 时
 user-invocable: true
 ---
 
-# HuaWei-ICT Git 提交规范
+# Cloide Git 提交规范
 
 ## 1. Commit Message 格式
 

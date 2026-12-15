@@ -1,11 +1,11 @@
 ---
 name: hwict-review
-description: HuaWei-ICT 提交前代码审查。当在 HuaWei-ICT 项目中要求 review、代码审查、提交前自检或判断改动是否适合提 PR 时自动加载。触发场景：审查当前工作区、当前分支或指定提交范围。
+description: Cloide 提交前代码审查。当在 Cloide 项目中要求 review、代码审查、提交前自检或判断改动是否适合提 PR 时自动加载。触发场景：审查当前工作区、当前分支或指定提交范围。
 when_to_use: review / 代码审查 / 提 PR 前自检 时
 user-invocable: true
 ---
 
-# HuaWei-ICT 提交前代码审查
+# Cloide 提交前代码审查
 
 这是给开发者在本机提交 Pull Request 前使用的自审 Skill，不替代远端仓库的
 最终 PR 审查。它只在用户明确要求审查时触发，不因为工作区存在修改就自动

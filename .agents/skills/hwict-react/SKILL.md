@@ -1,11 +1,11 @@
 ---
 name: hwict-react
-description: HuaWei-ICT React 前端编码规范。当在 web/ 目录下编写 React/TypeScript 前端代码时自动加载。触发场景：编写组件与页面、路由、TanStack Query 数据获取、Zustand 状态、shadcn/ui 组合、请求封装、前端目录组织。
+description: Cloide React 前端编码规范。当在 web/ 目录下编写 React/TypeScript 前端代码时自动加载。触发场景：编写组件与页面、路由、TanStack Query 数据获取、Zustand 状态、shadcn/ui 组合、请求封装、前端目录组织。
 when_to_use: 编写 React 组件 / 路由 / 数据获取 / 状态管理 / 前端目录组织 时
 user-invocable: true
 ---
 
-# HuaWei-ICT React 前端规范
+# Cloide React 前端规范
 
 > 结构与团队既有项目 logistics-manager 的协作规范同源，已按本仓库技术栈
 > 适配；具体配置以第 7 节基线清单为准。

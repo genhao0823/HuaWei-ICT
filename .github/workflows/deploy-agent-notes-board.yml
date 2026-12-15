@@ -48,7 +48,7 @@ jobs:
             --bundle \
             .agents/notes \
             "$RUNNER_TEMP/hwict-agent-notes-site/index.html" \
-            "HuaWei-ICT 工程决策看板"
+            "Cloide 工程决策看板"
           touch "$RUNNER_TEMP/hwict-agent-notes-site/.nojekyll"
 
       - name: Configure GitHub Pages

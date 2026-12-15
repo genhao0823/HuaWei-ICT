@@ -3,7 +3,7 @@
 始终使用简体中文。
 
 ```markdown
-## HuaWei-ICT Review
+## Cloide Review
 
 **结论：** ✅ 未发现明确问题 / ⚠️ 建议修改 / ⛔ 存在阻塞问题 / ❓ 信息不足
 **范围：** `目标分支 ← 当前分支` · `commit range 或工作区状态`

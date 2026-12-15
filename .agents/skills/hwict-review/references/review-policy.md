@@ -58,7 +58,7 @@ HTTP 客户端封装等）时，必须检查：
 复现的正确性、兼容性或资源回归时按 P1 报告，否则按 P2 报告并要求补齐
 复用证据和长期所有权决策。
 
-## HuaWei-ICT 特别边界
+## Cloide 特别边界
 
 - 后端工程固定为 `server/`，包根 `cloide.server`，顶层按 common/config/
   module/scheduler/security/ssh/websocket 分层，云服务 SDK 封装放 `client/`

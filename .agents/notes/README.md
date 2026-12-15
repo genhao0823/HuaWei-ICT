@@ -1,6 +1,6 @@
-# HuaWei-ICT Agent Notes
+# Cloide Agent Notes
 
-`.agents/notes/` 保存 HuaWei-ICT 的工程决策：为什么这样做、放弃了什么、怎么证明
+`.agents/notes/` 保存 Cloide 的工程决策：为什么这样做、放弃了什么、怎么证明
 仍然成立、适用于哪些路径。写入与读取规则以 [AGENTS.md](AGENTS.md) 为准，本文件
 只做入口和命令速查。
 
@@ -30,7 +30,7 @@ node .agents/skills/hwict-notes/scripts/build-agent-notes-board.mjs \
 ## 看板
 
 合入 `main` 后由 `.github/workflows/deploy-agent-notes-board.yml` 发布到
-GitHub Pages：<https://genhao0823.github.io/HuaWei-ICT/>。Pages 已启用，首次
+GitHub Pages：<https://genhao0823.github.io/cloide/>。Pages 已启用，首次
 部署后链接生效；设置见 `docs/ops-manual/repo-setup.md`。
 
 ## 检索

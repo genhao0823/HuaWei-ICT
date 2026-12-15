@@ -1,11 +1,11 @@
 ---
 name: hwict-java
-description: HuaWei-ICT Java 后端编码规范。当在 HuaWei-ICT 项目 server/ 目录下编写 Java/Spring Boot 代码时自动加载。触发场景：编写 Controller、Service、模块目录设计、后端安全与配置、后端测试。
+description: Cloide Java 后端编码规范。当在 Cloide 项目 server/ 目录下编写 Java/Spring Boot 代码时自动加载。触发场景：编写 Controller、Service、模块目录设计、后端安全与配置、后端测试。
 when_to_use: 编写 Controller / Service / 后端模块目录 / 后端测试 时
 user-invocable: true
 ---
 
-# HuaWei-ICT Java 后端规范
+# Cloide Java 后端规范
 
 本项目 Java 后端遵循《阿里巴巴 Java 开发手册》、Spring Boot 常规实践和项目需求文档中的约束。
 

@@ -1,11 +1,11 @@
 ---
 name: hwict-docs
-description: HuaWei-ICT 文档规范。当在 HuaWei-ICT 项目目录下编写开发计划、开发日志、OpenAPI、协议文档或交接/运维文档时自动加载。触发场景：编写开发计划、开发日志、OpenAPI 契约、协议文档、交接文档、运维手册。
+description: Cloide 文档规范。当在 Cloide 项目目录下编写开发计划、开发日志、OpenAPI、协议文档或交接/运维文档时自动加载。触发场景：编写开发计划、开发日志、OpenAPI 契约、协议文档、交接文档、运维手册。
 when_to_use: 编写开发计划 / 开发日志 / OpenAPI / 协议文档 / 交接文档 时
 user-invocable: true
 ---
 
-# HuaWei-ICT 文档规范
+# Cloide 文档规范
 
 ## 文档目录结构
 

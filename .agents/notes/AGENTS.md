@@ -1,7 +1,7 @@
 # Agent Notes 目录规则
 
 进入 `.agents/notes/` 前必须先读取 `.agents/skills/hwict-notes/SKILL.md`。
-本目录只保存 HuaWei-ICT 的中文 Agent 决策笔记：架构取舍、被否方案、长期约束、
+本目录只保存 Cloide 的中文 Agent 决策笔记：架构取舍、被否方案、长期约束、
 验证依据和适用范围。
 
 ## 放置规则
