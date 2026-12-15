@@ -36,9 +36,24 @@ public class ModelGatewayController {
             @DecimalMin("0") @Digits(integer = 12, fraction = 6) BigDecimal outputPricePerMillion,
             @Pattern(regexp = "[A-Z]{3}") String priceCurrency) {}
 
+    public record RotateKey(@NotNull UUID requestId, @NotNull @Min(1) Integer expectedVersion,
+            @NotBlank @Size(max = 512) String apiKey) { }
+
     @GetMapping
     public ApiResponse<ModelGatewayService.PolicyView> get(@PathVariable long projectId) {
         return ApiResponse.success(service.get(projectId));
+    }
+
+    @PostMapping("/rotate-key")
+    public ApiResponse<ModelGatewayService.KeyRotation> rotateKey(@PathVariable long projectId,
+            @Valid @RequestBody RotateKey body) {
+        return ApiResponse.success(service.rotateKey(projectId, body.requestId(), body.expectedVersion(),
+                body.apiKey()));
+    }
+
+    @GetMapping("/rotations")
+    public ApiResponse<List<ModelGatewayService.KeyRotation>> rotations(@PathVariable long projectId) {
+        return ApiResponse.success(service.keyRotations(projectId));
     }
 
     @PutMapping

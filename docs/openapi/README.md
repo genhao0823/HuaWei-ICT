@@ -37,7 +37,7 @@
 | `openapi-system.json` | 系统健康 / 就绪探针 / RabbitMQ consumers 与 queues（公开 + ROLE_ADMIN） | 4 |
 | `openapi-auth.json` | 首管理员初始化状态查询 / 注册（待初始化时须一次性初始化令牌）/ 登录 / 当前用户 / 登出 | 5 路径 / 5 端点操作 |
 | [openapi-coding.json](openapi-coding.json) | 项目编码任务、逐次审批、按游标查询与节点出站收发 | 7 路径 / 8 端点操作 |
-| [openapi-gateway.json](openapi-gateway.json) | 项目编码模型网关策略、任务用量与 OpenAI 兼容代理出口 | 3 路径 / 4 端点操作 |
+| [openapi-gateway.json](openapi-gateway.json) | 项目编码模型网关策略、API Key 轮换审计、任务用量与 OpenAI 兼容代理出口 | 5 路径 / 6 端点操作 |
 | [openapi-oidc.json](openapi-oidc.json) | 可选企业登录、PKCE 回调、受管本地账号映射及目录组到项目角色映射 | 5 路径 / 8 端点操作 |
 | `openapi-admin.json` | 管理员用户分页/搜索与单个、批量审核（ROLE_ADMIN） | 5 |
 | `openapi-server.json` | 服务器 CRUD / 状态 / SSH 主机指纹与观察 / SSH 测试与历史 / Agent Token / Monitor Ticket / 指标最新值 / 进程快照 / 扩展资源快照 / 指标历史 / 节点滚动升级批次 | 19 路径 / 26 端点操作 |

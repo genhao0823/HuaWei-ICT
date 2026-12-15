@@ -34,6 +34,7 @@ class ModelGatewayMySqlValidationIT {
 
     @AfterEach
     void tearDown() {
+        jdbcTemplate.update("DELETE FROM project_model_gateway_key_rotations WHERE project_id=?", PROJECT);
         jdbcTemplate.update("DELETE FROM project_model_calls WHERE project_id=?", PROJECT);
         jdbcTemplate.update("DELETE FROM project_model_leases WHERE project_id=?", PROJECT);
         jdbcTemplate.update("DELETE FROM project_model_gateways WHERE project_id=?", PROJECT);
@@ -125,6 +126,30 @@ class ModelGatewayMySqlValidationIT {
         assertEquals("priced", measured.cost().status());
         // 1e6×2.5 + 3×10.123456 = 2500030.370368 / 1e6 → 2.500030（6 位小数 HALF_UP）
         assertEquals(0, new java.math.BigDecimal("2.500030").compareTo(measured.cost().amount()));
+    }
+
+    @Test
+    void v96CreatesKeyRotationTableAndUniqueRequestOnMySql() {
+        Integer migration = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM flyway_schema_history WHERE version='96' AND success=1
+                """, Integer.class);
+        assertEquals(1, migration);
+        Integer columns = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                WHERE table_schema=DATABASE() AND table_name='project_model_gateway_key_rotations'
+                """, Integer.class);
+        assertEquals(9, columns);
+        String requestId = "64646464-6464-6464-6464-646464646464";
+        insertRotation(requestId);
+        assertThrows(DuplicateKeyException.class, () -> insertRotation(requestId));
+    }
+
+    private void insertRotation(String requestId) {
+        jdbcTemplate.update("""
+                INSERT INTO project_model_gateway_key_rotations
+                  (project_id,request_id,rotated_by,previous_version,version,api_key_sha256,api_key_masked,rotated_at)
+                VALUES (?,?,?,?,?,?,?,NOW(6))
+                """, PROJECT, requestId, 6L, 1, 2, "a".repeat(64), "****9876");
     }
 
     private void insertGateway(String requestId) {

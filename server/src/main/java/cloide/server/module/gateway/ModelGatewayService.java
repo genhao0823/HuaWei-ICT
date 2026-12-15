@@ -92,6 +92,8 @@ public class ModelGatewayService {
             List<String> sourceFiles, int maxInputTokens, int maxOutputTokens, int maxRounds,
             int usedInputTokens, int usedOutputTokens, int usedRounds, Instant expiresAt, Instant graceUntil) {}
     public record IssuedLease(String token, String model, List<String> files, Instant expiresAt, boolean rotated) {}
+    public record KeyRotation(long projectId, int version, int previousVersion, String apiKeyMasked,
+            long rotatedBy, Instant rotatedAt) { }
     record ProxySession(Lease lease, Policy policy, String callId, String apiKey) {}
 
     public PolicyView get(long projectId) {
@@ -99,6 +101,73 @@ public class ModelGatewayService {
         var row = policy(projectId);
         if (row == null) throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
         return view(row);
+    }
+
+    @Transactional
+    public KeyRotation rotateKey(long projectId, UUID requestId, Integer expectedVersion, String apiKey) {
+        access.requireOwner(projectId);
+        if (requestId == null || expectedVersion == null || expectedVersion < 1 || apiKey == null
+                || apiKey.isBlank() || apiKey.trim().length() > 512) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+        }
+        String key = apiKey.trim();
+        long actor = access.principal().id();
+        if (jdbc.queryForList("SELECT version FROM project_model_gateways WHERE project_id=? FOR UPDATE",
+                Integer.class, projectId).isEmpty()) {
+            throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+        }
+        Policy existing = policy(projectId);
+        String digest = sha256(key);
+        var replay = rotationByRequest(projectId, actor, requestId.toString());
+        if (!replay.isEmpty()) {
+            if (!replay.getFirst().digest().equals(digest)) throw new BusinessException(ErrorCode.MODEL_GATEWAY_CONFLICT);
+            return replay.getFirst().rotation();
+        }
+        if (existing.version() != expectedVersion) throw new BusinessException(ErrorCode.MODEL_GATEWAY_CONFLICT);
+        int nextVersion = existing.version() + 1;
+        String ciphertext = cipher.encryptForProject(projectId, key);
+        Instant now = clock.instant();
+        int updated = jdbc.update("""
+                UPDATE project_model_gateways
+                SET version=?,request_id=?,updated_by=?,api_key_ciphertext=?,updated_at=?
+                WHERE project_id=? AND version=?
+                """, nextVersion, requestId.toString(), actor, ciphertext, Timestamp.from(now), projectId,
+                existing.version());
+        if (updated != 1) throw new BusinessException(ErrorCode.MODEL_GATEWAY_CONFLICT);
+        try {
+            jdbc.update("""
+                    INSERT INTO project_model_gateway_key_rotations
+                      (project_id,request_id,rotated_by,previous_version,version,api_key_sha256,api_key_masked,rotated_at)
+                    VALUES (?,?,?,?,?,?,?,?)
+                    """, projectId, requestId.toString(), actor, existing.version(), nextVersion, digest,
+                    mask(key), Timestamp.from(now));
+        } catch (DuplicateKeyException raced) {
+            var again = rotationByRequest(projectId, actor, requestId.toString());
+            if (!again.isEmpty() && again.getFirst().digest().equals(digest)) return again.getFirst().rotation();
+            throw new BusinessException(ErrorCode.MODEL_GATEWAY_CONFLICT);
+        }
+        return new KeyRotation(projectId, nextVersion, existing.version(), mask(key), actor, now);
+    }
+
+    public List<KeyRotation> keyRotations(long projectId) {
+        access.requireRead(projectId);
+        return jdbc.query("""
+                SELECT project_id,version,previous_version,api_key_masked,rotated_by,rotated_at
+                FROM project_model_gateway_key_rotations WHERE project_id=?
+                ORDER BY id DESC LIMIT 50
+                """, (rs, i) -> new KeyRotation(rs.getLong("project_id"), rs.getInt("version"),
+                rs.getInt("previous_version"), rs.getString("api_key_masked"), rs.getLong("rotated_by"),
+                ts(rs, "rotated_at")), projectId);
+    }
+
+    private List<RotationRow> rotationByRequest(long projectId, long actor, String requestId) {
+        return jdbc.query("""
+                SELECT project_id,version,previous_version,api_key_sha256,api_key_masked,rotated_by,rotated_at
+                FROM project_model_gateway_key_rotations
+                WHERE project_id=? AND rotated_by=? AND request_id=?
+                """, (rs, i) -> new RotationRow(new KeyRotation(rs.getLong("project_id"), rs.getInt("version"),
+                rs.getInt("previous_version"), rs.getString("api_key_masked"), rs.getLong("rotated_by"),
+                ts(rs, "rotated_at")), rs.getString("api_key_sha256")), projectId, actor, requestId);
     }
 
     @Transactional
@@ -608,6 +677,8 @@ public class ModelGatewayService {
         Timestamp value = rs.getTimestamp(column);
         return value == null ? null : value.toInstant();
     }
+
+    private record RotationRow(KeyRotation rotation, String digest) { }
 
     /** 供代理层复用的运行权限判断，避免在网关模块直接依赖过多作业类型。 */
     @FunctionalInterface
