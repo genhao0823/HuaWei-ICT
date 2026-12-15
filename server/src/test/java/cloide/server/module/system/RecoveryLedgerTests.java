@@ -80,6 +80,9 @@ class RecoveryLedgerTests {
                     "V53__source_syncs.sql",
                     "V57__middleware_operations.sql",
                     "V58__merge_build_runs.sql",
+                    "V79__project_connection_checks.sql",
+                    "V87__server_drains.sql",
+                    "V100__recovery_connection_check_index.sql",
                     "V84__release_delivery.sql")) {
                 migrations.addScript(new ClassPathResource("db/migration/" + file));
             }
@@ -187,6 +190,22 @@ class RecoveryLedgerTests {
                 VALUES ('task-open',10,10,2,?,'orders',?,'ship the order','guarded',0,'running','2026-12-14 08:01:00'),
                        ('task-done',10,10,2,?,'orders',?,'ship the order','guarded',0,'ready_for_review','2026-12-14 08:02:00')
                 """, UUID.randomUUID().toString(), SHA, UUID.randomUUID().toString(), SHA);
+        jdbc.update("""
+                INSERT INTO project_connection_checks(check_id,project_id,dependency_id,request_id,actor_id,
+                    app_server_id,listen_host,listen_port,status,deadline,created_at,finished_at)
+                VALUES ('check-queued',10,7,'req-check-1',2,10,'10.0.0.4',5432,'queued',
+                        '2026-12-14 09:00:00','2026-12-14 08:03:00',NULL),
+                       ('check-open',10,7,'req-check-2',2,10,'10.0.0.4',5432,'accepted',
+                        '2026-12-14 09:00:00','2026-12-14 08:04:00',NULL),
+                       ('check-uncertain',10,8,'req-check-3',2,10,'10.0.0.4',5432,'uncertain',
+                        '2026-12-14 09:00:00','2026-12-14 08:05:00','2026-12-14 08:15:00'),
+                       ('check-done',10,7,'req-check-4',2,10,'10.0.0.4',5432,'succeeded',
+                        '2026-12-14 09:00:00','2026-12-14 08:06:00','2026-12-14 08:06:30')
+                """);
+        jdbc.update("""
+                INSERT INTO server_drains(server_id,requested_by,requested_at)
+                VALUES (10,2,'2026-12-14 08:06:00')
+                """);
     }
 
     @AfterEach void logout() { SecurityContextHolder.clearContext(); }
@@ -217,6 +236,19 @@ class RecoveryLedgerTests {
                 .andExpect(jsonPath("$.data.mergeRuns.items[1].status").value("syncing"))
                 .andExpect(jsonPath("$.data.codingTasks.total").value(1))
                 .andExpect(jsonPath("$.data.codingTasks.items[0].id").value("task-open"))
+                .andExpect(jsonPath("$.data.connectionChecks.total").value(3))
+                .andExpect(jsonPath("$.data.connectionChecks.truncated").value(false))
+                .andExpect(jsonPath("$.data.connectionChecks.items[0].id").value("check-queued"))
+                .andExpect(jsonPath("$.data.connectionChecks.items[0].detail").value("dependency 7"))
+                .andExpect(jsonPath("$.data.connectionChecks.items[1].id").value("check-open"))
+                .andExpect(jsonPath("$.data.connectionChecks.items[1].status").value("accepted"))
+                .andExpect(jsonPath("$.data.connectionChecks.items[2].id").value("check-uncertain"))
+                .andExpect(jsonPath("$.data.connectionChecks.items[2].detail").value("dependency 8"))
+                .andExpect(jsonPath("$.data.nodeDrains.total").value(1))
+                .andExpect(jsonPath("$.data.nodeDrains.truncated").value(false))
+                .andExpect(jsonPath("$.data.nodeDrains.items[0].serverId").value(10))
+                .andExpect(jsonPath("$.data.nodeDrains.items[0].requestedBy").value(2))
+                .andExpect(jsonPath("$.data.nodeDrains.items[0].requestedAt").value("2026-12-14T08:06:00Z"))
                 .andExpect(jsonPath("$.data.deployments.total").value(1))
                 .andExpect(jsonPath("$.data.deployments.items[0].releaseId").value("rel-done"))
                 .andExpect(jsonPath("$.data.deployments.items[0].sha256").value(CURRENT_DIGEST))
