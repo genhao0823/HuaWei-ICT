@@ -1494,6 +1494,72 @@
           }
         }
       }
+    },
+    "/api/admin/github-app/credentials/check": {
+      "post": {
+        "operationId": "checkGitHubAppCredentials",
+        "summary": "核验 GitHub App 私钥与 webhook 密钥文件状态",
+        "description": "平台管理员核验当前服务可读取的 GitHub App 私钥文件和 webhook 密钥来源，记录公钥指纹与可用来源标记；不接收、不返回也不保存私钥或 webhook 密钥值。同一请求号重放返回原核验记录。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/GitHubCredentialCheckRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "核验记录",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/GitHubCredentialCheck" }
+                  },
+                  "required": ["code", "message", "data"]
+                }
+              }
+            }
+          },
+          "400": { "description": "请求参数无效" },
+          "401": { "description": "认证失败" },
+          "403": { "description": "仅平台管理员可核验" }
+        }
+      }
+    },
+    "/api/admin/github-app/credentials/checks": {
+      "get": {
+        "operationId": "listGitHubAppCredentialChecks",
+        "summary": "列出最近的 GitHub App 凭据核验记录",
+        "description": "平台管理员按时间倒序查看最近 50 条核验记录；只含公钥指纹和密钥来源标记，不含秘密值。",
+        "responses": {
+          "200": {
+            "description": "核验记录",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/GitHubCredentialCheck" }
+                    }
+                  },
+                  "required": ["code", "message", "data"]
+                }
+              }
+            }
+          },
+          "401": { "description": "认证失败" },
+          "403": { "description": "仅平台管理员可查看" }
+        }
+      }
     }
   },
   "components": {
@@ -2054,6 +2120,66 @@
           "requestId",
           "createdAt"
         ]
+      },
+      "GitHubCredentialCheckRequest": {
+        "type": "object",
+        "required": ["requestId"],
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "GitHubCredentialCheck": {
+        "type": "object",
+        "required": [
+          "checkId",
+          "actorId",
+          "appConfigured",
+          "privateKeyReadable",
+          "privateKeyFingerprint",
+          "webhookSecretReady",
+          "webhookSecretSources",
+          "checkedAt"
+        ],
+        "properties": {
+          "checkId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "actorId": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "appConfigured": {
+            "type": "boolean",
+            "description": "是否配置 App ID、安装 ID 和私钥文件路径"
+          },
+          "privateKeyReadable": {
+            "type": "boolean",
+            "description": "私钥文件是否可读且可解析为 PKCS#8 RSA 私钥"
+          },
+          "privateKeyFingerprint": {
+            "type": "string",
+            "nullable": true,
+            "description": "由私钥推导的 RSA 公钥 SPKI SHA-256 十六进制；不可读时为空"
+          },
+          "webhookSecretReady": {
+            "type": "boolean",
+            "description": "是否至少有一个可读的 webhook 密钥来源"
+          },
+          "webhookSecretSources": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "当前可验签来源：config、file、previous-file；不含密钥"
+          },
+          "checkedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "UTC 核验时间"
+          }
+        }
       }
     }
   }
