@@ -70,6 +70,7 @@ class ModelGatewayTests {
                 new ClassPathResource("db/migration/V55__coding_snapshot_baselines.sql"),
                 new ClassPathResource("db/migration/V61__project_model_gateway.sql"),
                 new ClassPathResource("db/migration/V62__model_gateway_pricing.sql"),
+                new ClassPathResource("db/migration/V96__model_gateway_key_rotations.sql"),
                 new ClassPathResource("db/migration/V87__server_drains.sql")).execute(db);
         jdbc = new JdbcTemplate(db);
         tx = new TransactionTemplate(new DataSourceTransactionManager(db));
@@ -250,6 +251,45 @@ class ModelGatewayTests {
         }
         var unpriced = commit(() -> gateways.upsert(PROJECT_A, policy("p2", 1, "enterprise-a", List.of("src/A.java"))));
         assertNull(unpriced.pricing().currency());
+    }
+
+    @Test
+    void keyRotationIsAuditedIdempotentAndUsesOptimisticVersion() {
+        commit(() -> gateways.upsert(PROJECT_A, policy("a", null, "enterprise-a", List.of("src/A.java"))));
+        var request = UUID.randomUUID();
+        var rotation = commit(() -> gateways.rotateKey(PROJECT_A, request, 1, "rotated-key-9876"));
+        assertEquals(2, rotation.version());
+        assertEquals(1, rotation.previousVersion());
+        assertEquals("****9876", rotation.apiKeyMasked());
+        assertEquals(OWNER, rotation.rotatedBy());
+        assertEquals(rotation, commit(() -> gateways.rotateKey(PROJECT_A, request, 1, "rotated-key-9876")));
+
+        assertCode(ErrorCode.MODEL_GATEWAY_CONFLICT,
+                () -> commit(() -> gateways.rotateKey(PROJECT_A, request, 1, "other-key-1234")));
+        assertCode(ErrorCode.MODEL_GATEWAY_CONFLICT,
+                () -> commit(() -> gateways.rotateKey(PROJECT_A, UUID.randomUUID(), 1, "another-key-5555")));
+        for (var bad : new Object[]{" ", ""}) {
+            assertCode(ErrorCode.INVALID_REQUEST_PARAMETER,
+                    () -> commit(() -> gateways.rotateKey(PROJECT_A, UUID.randomUUID(), 2, (String) bad)));
+        }
+        assertCode(ErrorCode.INVALID_REQUEST_PARAMETER,
+                () -> commit(() -> gateways.rotateKey(PROJECT_A, UUID.randomUUID(), 0, "x1234")));
+        assertCode(ErrorCode.RESOURCE_NOT_FOUND,
+                () -> commit(() -> gateways.rotateKey(PROJECT_B, UUID.randomUUID(), 1, "x1234")));
+
+        var current = gateways.get(PROJECT_A);
+        assertEquals(2, current.version());
+        assertEquals("****9876", current.apiKeyMasked());
+        assertEquals(1, gateways.keyRotations(PROJECT_A).size());
+        assertCode(ErrorCode.MODEL_GATEWAY_CONFLICT,
+                () -> commit(() -> gateways.upsert(PROJECT_A, policy("a", 1, "enterprise-a", List.of("src/A.java")))));
+
+        login(VIEWER);
+        assertEquals(1, gateways.keyRotations(PROJECT_A).size());
+        login(DEV);
+        doThrow(new BusinessException(ErrorCode.FORBIDDEN)).when(access).requireOwner(PROJECT_A);
+        assertCode(ErrorCode.FORBIDDEN,
+                () -> commit(() -> gateways.rotateKey(PROJECT_A, UUID.randomUUID(), 2, "x1234")));
     }
 
     @Test

@@ -2,8 +2,8 @@
   "openapi": "3.0.3",
   "info": {
     "title": "编码模型统一出口",
-    "version": "0.3.0",
-    "description": "B1 项目级编码模型网关：配置上游 OpenAI 兼容端点与密文密钥，向编码任务签发短时租约，并由中控代理 Chat Completions（含流式）。用量账本只记录模型、token 与状态，不保存提示词或输出正文。项目策略与用量接口使用 camelCase 与统一 ApiResponse 信封；代理出口遵循 OpenAI Chat Completions 字段。V62 起项目策略可配置按量单价，任务用量返回按租约冻结单价计算的费用。"
+    "version": "0.4.0",
+    "description": "B1 项目级编码模型网关：配置上游 OpenAI 兼容端点与密文密钥，向编码任务签发短时租约，并由中控代理 Chat Completions（含流式）。用量账本只记录模型、token 与状态，不保存提示词或输出正文。项目策略与用量接口使用 camelCase 与统一 ApiResponse 信封；代理出口遵循 OpenAI Chat Completions 字段。V62 起项目策略可配置按量单价，任务用量返回按租约冻结单价计算的费用。V96 起项目负责人可显式轮换 API Key，轮换记录只保存摘要和末四位掩码。"
   },
   "paths": {
     "/api/projects/{projectId}/model-gateway": {
@@ -276,6 +276,36 @@
           "504": {
             "description": "上游超时"
           }
+        }
+      }
+    },
+    "/api/projects/{projectId}/model-gateway/rotate-key": {
+      "post": {
+        "operationId": "rotateProjectModelGatewayKey",
+        "summary": "轮换项目编码模型网关 API Key（负责人或平台管理员；expectedVersion 乐观锁，requestId 幂等；密钥只存密文）",
+        "tags": ["model-gateway"],
+        "parameters": [{"name": "projectId", "in": "path", "required": true, "schema": {"type": "integer", "format": "int64"}}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/KeyRotationRequest"}}}},
+        "responses": {
+          "200": {"description": "成功", "content": {"application/json": {"schema": {"type": "object", "required": ["code", "message", "data"], "properties": {"code": {"type": "integer"}, "message": {"type": "string"}, "data": {"$ref": "#/components/schemas/KeyRotation"}}}}}},
+          "400": {"description": "请求号、版本或新密钥参数无效"},
+          "401": {"description": "缺少有效凭据"},
+          "403": {"description": "不是项目负责人或平台管理员"},
+          "404": {"description": "项目不可见或尚未配置网关"},
+          "409": {"description": "expectedVersion 与当前版本不符，或同一请求号携带不同新密钥"}
+        }
+      }
+    },
+    "/api/projects/{projectId}/model-gateway/rotations": {
+      "get": {
+        "operationId": "listProjectModelGatewayKeyRotations",
+        "summary": "读取项目编码模型网关最近 50 条 API Key 轮换记录（项目成员可读，仅掩码与摘要索引，不含密钥）",
+        "tags": ["model-gateway"],
+        "parameters": [{"name": "projectId", "in": "path", "required": true, "schema": {"type": "integer", "format": "int64"}}],
+        "responses": {
+          "200": {"description": "成功", "content": {"application/json": {"schema": {"type": "object", "required": ["code", "message", "data"], "properties": {"code": {"type": "integer"}, "message": {"type": "string"}, "data": {"type": "array", "items": {"$ref": "#/components/schemas/KeyRotation"}}}}}}},
+          "401": {"description": "缺少有效凭据"},
+          "404": {"description": "项目不可见或不存在"}
         }
       }
     }
@@ -661,6 +691,27 @@
             ],
             "description": "priced 已计价；unpriced 有 token 落在未定价租约；mixed_currency 币种不一；none 无计量 token"
           }
+        }
+      },
+      "KeyRotationRequest": {
+        "type": "object",
+        "required": ["requestId", "expectedVersion", "apiKey"],
+        "properties": {
+          "requestId": {"type": "string", "format": "uuid"},
+          "expectedVersion": {"type": "integer", "minimum": 1},
+          "apiKey": {"type": "string", "minLength": 1, "maxLength": 512}
+        }
+      },
+      "KeyRotation": {
+        "type": "object",
+        "required": ["projectId", "version", "previousVersion", "apiKeyMasked", "rotatedBy", "rotatedAt"],
+        "properties": {
+          "projectId": {"type": "integer", "format": "int64"},
+          "version": {"type": "integer"},
+          "previousVersion": {"type": "integer"},
+          "apiKeyMasked": {"type": "string"},
+          "rotatedBy": {"type": "integer", "format": "int64"},
+          "rotatedAt": {"type": "string", "format": "date-time"}
         }
       }
     }
