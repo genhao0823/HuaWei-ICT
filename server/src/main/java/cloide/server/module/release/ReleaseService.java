@@ -97,6 +97,11 @@ public class ReleaseService {
     public record ConfigBinding(String environment, String service, String configVersionId, String reason) { }
     /** reason 为 consumer_requires_jar：后台消费者不能用静态站点包切换。 */
     public record DeliveryGate(String service, String delivery, String kind, String reason) { }
+    /**
+     * reason 为 test_link_missing：生产提升要求同一条链接上已有这次制品的健康测试发布。
+     * 人工上传没有构建节点来源时仍是空的 409，不使用这个原因。
+     */
+    public record PromotionGate(String service, String delivery, String reason) { }
 
     private static final java.util.regex.Pattern NAME = java.util.regex.Pattern.compile("[a-z][a-z0-9-]{0,62}");
     private static final java.util.regex.Pattern SECRET_MATERIAL = java.util.regex.Pattern.compile(
@@ -284,11 +289,9 @@ public class ReleaseService {
                 """, ROW, project, env, service, server);
         String previousId = healthy.isEmpty() ? null : healthy.getFirst().id();
         if (rollbackOf != null && !rollbackOf.equals(previousId)) throw conflict();
-        if (rollbackOf == null && "prod".equals(env) && count("""
-                SELECT COUNT(*) FROM project_releases r JOIN project_artifacts a ON a.id=r.artifact_id AND a.project_id=r.project_id
-                WHERE r.project_id=? AND r.environment='test' AND r.service=?
-                AND r.artifact_id=? AND r.status='healthy' AND a.source_node_id IS NOT NULL
-                """, project, service, artifactId) == 0) throw conflict();
+        if (rollbackOf == null && "prod".equals(env)) {
+            requirePromotedFromTheSameLink(project, service, artifactId, delivery);
+        }
         requireNotPaused(project, env, service);
         requireSchemaOrder(project, env, service, phase, rollbackOf);
         requireConfig(project, env, service, configVersionId);
@@ -490,6 +493,29 @@ public class ReleaseService {
         if (rows.isEmpty()) return new SchemaWindow(env, service, false, "none", null, null);
         var mark = rows.getFirst();
         return new SchemaWindow(env, service, "expand".equals(mark.phase()), mark.phase(), mark.id(), mark.generation());
+    }
+
+    /**
+     * 生产提升只认同一条链接上的健康测试发布。测试里的消费者不能代替站点，站点也不能代替消费者。
+     * 链接对上了但制品没有构建节点来源时，仍返回原来的空冲突，避免和链接缺失混成一个原因。
+     */
+    private void requirePromotedFromTheSameLink(long project, String service, String artifactId, String delivery) {
+        if (count("""
+                SELECT COUNT(*) FROM project_releases r
+                WHERE r.project_id=? AND r.environment='test' AND r.service=? AND r.artifact_id=?
+                  AND r.status='healthy'
+                  AND CASE WHEN r.delivery='consumer' THEN 'consumer' ELSE 'http' END=?
+                """, project, service, artifactId, delivery) == 0) {
+            throw new BusinessException(ErrorCode.RESOURCE_CONFLICT,
+                    new PromotionGate(service, delivery, "test_link_missing"));
+        }
+        if (count("""
+                SELECT COUNT(*) FROM project_releases r
+                JOIN project_artifacts a ON a.id=r.artifact_id AND a.project_id=r.project_id
+                WHERE r.project_id=? AND r.environment='test' AND r.service=? AND r.artifact_id=?
+                  AND r.status='healthy' AND a.source_node_id IS NOT NULL
+                  AND CASE WHEN r.delivery='consumer' THEN 'consumer' ELSE 'http' END=?
+                """, project, service, artifactId, delivery) == 0) throw conflict();
     }
 
     /** 未声明按 HTTP。消费者只能装 Java 包，并且在增加代次之前拒绝。 */
