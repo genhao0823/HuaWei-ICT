@@ -529,7 +529,8 @@ class ReleaseServiceTests {
                 null, "consumer");
         var consumer = commit(() -> releases.deploy(1, "test", consumerRequest));
         assertEquals("consumer", consumer.delivery());
-        assertEquals("consumer", commit(() -> releases.claim(11, null, null, null)).delivery());
+        assertNull(commit(() -> releases.claim(11, null, null, null)));
+        assertEquals("consumer", commit(() -> releases.claim(11, null, null, null, "consumer")).delivery());
         report(11, consumer, "healthy");
         assertEquals(consumer.id(), commit(() -> releases.deploy(1, "test", consumerRequest)).id());
         assertThrows(BusinessException.class, () -> commit(() -> releases.deploy(1, "test",
@@ -547,7 +548,7 @@ class ReleaseServiceTests {
         jdbc.update("UPDATE project_artifacts SET source_node_id=11 WHERE id=?", jar.id());
         var consumer = commit(() -> releases.deploy(1, "test", new ReleaseService.Deploy(UUID.randomUUID(),
                 UUID.fromString(jar.id()), 11L, "orders", null, null, "consumer")));
-        commit(() -> releases.claim(11, null, null, null));
+        commit(() -> releases.claim(11, null, null, null, "consumer"));
         report(11, consumer, "healthy");
 
         var blocked = assertThrows(BusinessException.class, () -> commit(() -> releases.deploy(1, "prod",
@@ -561,7 +562,7 @@ class ReleaseServiceTests {
                 UUID.fromString(jar.id()), 12L, "orders", null, null, "consumer")));
         assertEquals("consumer", promoted.delivery());
         assertEquals(jar.id(), promoted.artifactId());
-        commit(() -> releases.claim(12, null, null, null));
+        commit(() -> releases.claim(12, null, null, null, "consumer"));
         report(12, promoted, "healthy");
 
         var site = upload("java-jar", "jar-site");
@@ -587,7 +588,7 @@ class ReleaseServiceTests {
         var worker = upload("java-jar", "worker-jar");
         var consumer = commit(() -> releases.deploy(1, "test", new ReleaseService.Deploy(UUID.randomUUID(),
                 UUID.fromString(worker.id()), 11L, "orders", null, null, "consumer")));
-        commit(() -> releases.claim(11, null, null, null));
+        commit(() -> releases.claim(11, null, null, null, "consumer"));
         var switching = version(11);
         assertEquals(http.id(), switching.activeReleaseId());
         assertEquals(site.sha256(), switching.activeSha256());
@@ -614,7 +615,7 @@ class ReleaseServiceTests {
         var broken = upload("java-jar", "worker-bad");
         var failed = commit(() -> releases.deploy(1, "test", new ReleaseService.Deploy(UUID.randomUUID(),
                 UUID.fromString(broken.id()), 11L, "orders", null, null, "consumer")));
-        commit(() -> releases.claim(11, null, null, null));
+        commit(() -> releases.claim(11, null, null, null, "consumer"));
         report(11, failed, "failed");
         var kept = version(11);
         assertEquals(http.id(), kept.activeReleaseId());
