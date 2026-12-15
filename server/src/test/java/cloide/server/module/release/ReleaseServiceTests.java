@@ -231,6 +231,42 @@ class ReleaseServiceTests {
         assertNotEquals(stale.id(), commit(() -> releases.deploy(1,"test",request(a,11))).id());
     }
 
+    @Test void unclaimedReleaseIsCancelledAndTheSameRequestStaysCancelled() throws Exception {
+        var a = upload("a");
+        var waiting = request(a, 11);
+        var queued = commit(() -> releases.deploy(1, "test", waiting));
+        var billing = upload("billing-bytes");
+        var other = commit(() -> releases.deploy(1, "test", new ReleaseService.Deploy(UUID.randomUUID(),
+                UUID.fromString(billing.id()), 11L, "billing")));
+        commit(() -> releases.claim(11, 1L, "test", "orders"));
+        assertEquals("applying", releases.list(1, "test").stream()
+                .filter(r -> r.id().equals(queued.id())).findFirst().orElseThrow().status());
+        assertEquals("queued", releases.list(1, "test").stream()
+                .filter(r -> r.id().equals(other.id())).findFirst().orElseThrow().status());
+        clearInvocations(access);
+        assertEquals(0, (int) commit(() -> sweptAfter(Duration.ofMinutes(29), new AppProperties()).sweepStaleApplying()));
+        assertEquals(2, (int) commit(() -> sweptAfter(Duration.ofMinutes(31), new AppProperties()).sweepStaleApplying()));
+        verifyNoInteractions(access);
+        var orders = releases.list(1, "test").stream().filter(r -> r.id().equals(queued.id())).findFirst().orElseThrow();
+        var side = releases.list(1, "test").stream().filter(r -> r.id().equals(other.id())).findFirst().orElseThrow();
+        assertEquals("uncertain", orders.status());
+        assertEquals("cancelled", side.status());
+        assertEquals("节点在时限内没有认领，发布未下发，已取消", side.evidence());
+        assertEquals("system", releases.events(1, "test", other.id()).getLast().actorType());
+        assertEquals(side.id(), commit(() -> releases.deploy(1, "test", new ReleaseService.Deploy(
+                UUID.fromString(jdbc.queryForObject(
+                        "SELECT request_id FROM project_releases WHERE id=?", String.class, other.id())),
+                UUID.fromString(billing.id()), 11L, "billing"))).id());
+        assertEquals("cancelled", commit(() -> releases.deploy(1, "test", new ReleaseService.Deploy(
+                UUID.fromString(jdbc.queryForObject(
+                        "SELECT request_id FROM project_releases WHERE id=?", String.class, other.id())),
+                UUID.fromString(billing.id()), 11L, "billing"))).status());
+        var again = commit(() -> releases.deploy(1, "test", new ReleaseService.Deploy(UUID.randomUUID(),
+                UUID.fromString(billing.id()), 11L, "billing")));
+        assertNotEquals(other.id(), again.id());
+        assertEquals("queued", again.status());
+    }
+
     @Test void mismatchedArchitectureLeavesTheRunningVersionInPlace() throws Exception {
         jdbc.update("INSERT INTO servers VALUES(13,0)");
         jdbc.update("INSERT INTO project_nodes VALUES(1,13,'test')");
