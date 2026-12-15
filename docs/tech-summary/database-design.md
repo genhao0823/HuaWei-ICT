@@ -84,6 +84,7 @@
 | V86 | release_authorizations | 生产新发布的授权。绑定制件、节点、配置版本、迁移声明和链接。过期后不能再开新代次。回滚不消费这份记录 |
 | V87 | server_drains | 节点排空。进行中的发布和作业可以结束，新的不再开始 |
 | V88 | project_job_quotas | 项目环境的未终态作业配额。没有这一行时用平台默认上限，负责人可以按环境设置 |
+| V89 | project_artifact_retentions、project_artifacts.sha256 索引 | 项目制品保留策略。只清理超过天数且未被发布、生产授权或签收证据引用的制品；没有策略行不清理 |
 
 ## 3. 关键约束与幂等
 
@@ -118,6 +119,7 @@
 | AI 审计（诊断/问答/命令/解释） | 30 天 | 每天凌晨分批清理 |
 | `terminal_sessions` 过期会话 | 按空闲/最大生命周期 | 每小时清理 |
 | `message_outbox` / `message_consume_records` | 按清理配置 | 定时分批清理 |
+| `project_artifacts`（仅未被引用的过期制品） | 项目设置的天数，未设置不清理 | 每天 03:15 按摘要锁清理制品行并在无共享引用时删除字节 |
 
 > `JWT_SECRET` 与 `AES_GCM_KEY` 必须纳入备份；丢失后 SSH 凭据等密文不可解密。
 

@@ -59,6 +59,7 @@ class ArtifactFilesS3Tests {
                         exchange.getResponseBody().write(data);
                     }
                 }
+                case "DELETE" -> exchange.sendResponseHeaders(store.remove(path) == null ? 404 : 204, -1);
                 default -> exchange.sendResponseHeaders(405, -1);
             }
             exchange.close();
@@ -112,6 +113,11 @@ class ArtifactFilesS3Tests {
         try (var remaining = Files.list(staging)) {
             assertEquals(0, remaining.count(), "failed tamper verification must not leak temp files");
         }
+
+        // 删除远端对象，重复删除 404 也按成功处理。
+        files.delete(sha);
+        assertFalse(store.containsKey(objectPath));
+        assertDoesNotThrow(() -> files.delete(sha));
     }
 
     @Test

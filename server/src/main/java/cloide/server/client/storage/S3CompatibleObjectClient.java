@@ -130,6 +130,17 @@ public class S3CompatibleObjectClient {
         }
     }
 
+    /** 删除对象；对象不存在按成功处理，保证清理可以重复执行。 */
+    public void deleteObject(String key) throws IOException {
+        URI uri = buildUri(key);
+        HttpResponse<Void> response = execute("DELETE", uri, EMPTY_PAYLOAD_SHA256, null,
+                HttpRequest.BodyPublishers::noBody, HttpResponse.BodyHandlers.discarding());
+        int status = response.statusCode();
+        if (status != 404 && (status < 200 || status >= 300)) {
+            throw new IOException("S3 DELETE failed with status " + status + " for key " + key);
+        }
+    }
+
     /** 打开远端对象流；404 映射为 RESOURCE_NOT_FOUND，其他错误及时关闭流并上抛。 */
     public InputStream getObject(String key) throws IOException {
         URI uri = buildUri(key);

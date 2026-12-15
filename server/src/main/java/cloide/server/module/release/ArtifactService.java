@@ -51,17 +51,19 @@ public class ArtifactService {
         var run = runs.read(project, runId);
         if (!"succeeded".equals(run.status())) throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
         requireCurrentMerge(project, run.jobId(), run.commitSha());
-        long bytes = files.put(sha, contents);
-        access.requireDeveloper(project);
-        jdbc.update("""
-                INSERT INTO project_artifacts
-                (id,project_id,run_id,repository,commit_sha,kind,sha256,byte_count,uploaded_by,created_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE id=id
-                """, UUID.randomUUID().toString(), project, runId, run.repository(), run.commitSha(), kind, sha,
-                bytes, access.principal().id(), LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
-        return jdbc.queryForObject("""
-                SELECT * FROM project_artifacts WHERE project_id=? AND run_id=? AND kind=? AND sha256=?
-                """, ROW, project, runId, kind, sha);
+        return ArtifactBlobLocks.call(sha, () -> {
+            long bytes = files.put(sha, contents);
+            access.requireDeveloper(project);
+            jdbc.update("""
+                    INSERT INTO project_artifacts
+                    (id,project_id,run_id,repository,commit_sha,kind,sha256,byte_count,uploaded_by,created_at)
+                    VALUES (?,?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE id=id
+                    """, UUID.randomUUID().toString(), project, runId, run.repository(), run.commitSha(), kind, sha,
+                    bytes, access.principal().id(), LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
+            return jdbc.queryForObject("""
+                    SELECT * FROM project_artifacts WHERE project_id=? AND run_id=? AND kind=? AND sha256=?
+                    """, ROW, project, runId, kind, sha);
+        });
     }
 
     /** 节点在可信宿主从本次隔离构建收集输出后登记。上传时再次核对执行人权限和实际提交。 */
@@ -77,22 +79,24 @@ public class ArtifactService {
         // 工具链里有坏标签或 JSON 损坏时按未上报，不拦已经构建完的制品。
         String arch = reportedArch(node);
         String toolchains = reportedToolchains(node);
-        long bytes=files.put(sha,contents);
-        jdbc.update("""
-                INSERT INTO project_artifacts(id,project_id,run_id,repository,commit_sha,kind,sha256,byte_count,uploaded_by,created_at,source_node_id,source_arch,source_toolchains)
-                SELECT ?,r.project_id,r.job_id,r.repository,r.commit_sha,?,?,?,r.created_by,?,r.server_id,?,?
-                FROM project_runs r JOIN users u ON u.id=r.created_by AND u.review_status='approved'
-                JOIN servers s ON s.id=r.server_id AND s.deleted=0 AND s.agent_token_revoked_at IS NULL
-                JOIN project_nodes n ON n.server_id=r.server_id AND n.project_id=r.project_id AND n.environment IN ('dev','test')
-                LEFT JOIN project_members m ON m.user_id=u.id AND m.project_id=r.project_id
-                WHERE r.job_id=? AND r.project_id=? AND r.server_id=? AND r.commit_sha=? AND r.status='succeeded'
-                    AND (u.role='admin' OR m.member_role IN ('owner','developer'))
-                ON DUPLICATE KEY UPDATE source_node_id=?
-                """,UUID.randomUUID().toString(),kind,sha,bytes,LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC),
-                arch,toolchains,runId,project,node,commit,node);
-        return jdbc.query("""
-                SELECT * FROM project_artifacts WHERE project_id=? AND run_id=? AND kind=? AND sha256=? AND source_node_id=?
-                """,ROW,project,runId,kind,sha,node).stream().findFirst().orElseThrow(()->new BusinessException(ErrorCode.FORBIDDEN));
+        return ArtifactBlobLocks.call(sha, () -> {
+            long bytes=files.put(sha,contents);
+            jdbc.update("""
+                    INSERT INTO project_artifacts(id,project_id,run_id,repository,commit_sha,kind,sha256,byte_count,uploaded_by,created_at,source_node_id,source_arch,source_toolchains)
+                    SELECT ?,r.project_id,r.job_id,r.repository,r.commit_sha,?,?,?,r.created_by,?,r.server_id,?,?
+                    FROM project_runs r JOIN users u ON u.id=r.created_by AND u.review_status='approved'
+                    JOIN servers s ON s.id=r.server_id AND s.deleted=0 AND s.agent_token_revoked_at IS NULL
+                    JOIN project_nodes n ON n.server_id=r.server_id AND n.project_id=r.project_id AND n.environment IN ('dev','test')
+                    LEFT JOIN project_members m ON m.user_id=u.id AND m.project_id=r.project_id
+                    WHERE r.job_id=? AND r.project_id=? AND r.server_id=? AND r.commit_sha=? AND r.status='succeeded'
+                        AND (u.role='admin' OR m.member_role IN ('owner','developer'))
+                    ON DUPLICATE KEY UPDATE source_node_id=?
+                    """,UUID.randomUUID().toString(),kind,sha,bytes,LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC),
+                    arch,toolchains,runId,project,node,commit,node);
+            return jdbc.query("""
+                    SELECT * FROM project_artifacts WHERE project_id=? AND run_id=? AND kind=? AND sha256=? AND source_node_id=?
+                    """,ROW,project,runId,kind,sha,node).stream().findFirst().orElseThrow(()->new BusinessException(ErrorCode.FORBIDDEN));
+        });
     }
 
     /**
