@@ -567,6 +567,12 @@
           },
           "commitSha": {
             "type": "string"
+          },
+          "reportSha256": {
+            "type": "string",
+            "nullable": true,
+            "pattern": "^[a-f0-9]{64}$",
+            "description": "退出码、终态报告和按序号排列的日志分段的 SHA-256。原文留在作业上，不写入签收 JSON。更早冻结、没有该字段的证据读出来为空。签收后作业被改写也不重算。"
           }
         }
       },
