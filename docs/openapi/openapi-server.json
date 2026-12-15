@@ -3,7 +3,7 @@
   "info": {
     "title": "cloide-shell Server Management API",
     "description": "Authoritative contract for secure server management. JSON property names use snake_case. Credential plaintext and ciphertext are request-only implementation concerns and are never returned by any response. 项目隔离模式（PROJECT_ISOLATION_ENABLED=true）将本契约中的全局接口限制为平台管理员。",
-    "version": "0.3.1"
+    "version": "0.4.0"
   },
   "servers": [
     {
@@ -1113,6 +1113,78 @@
           "504": {
             "$ref": "#/components/responses/SshTimeout"
           }
+        }
+      }
+    },
+    "/api/admin/rolling-upgrades": {
+      "get": {
+        "operationId": "listRollingUpgrades",
+        "summary": "平台管理员列出最近 20 个节点滚动升级批次",
+        "security": [{"bearerAuth": []}],
+        "parameters": [{"name": "status", "in": "query", "required": false, "schema": {"type": "string", "enum": ["active", "completed", "cancelled"]}}],
+        "responses": {
+          "200": {"description": "成功", "content": {"application/json": {"schema": {"type": "object", "required": ["code", "message", "data"], "properties": {"code": {"type": "integer"}, "message": {"type": "string"}, "data": {"type": "array", "items": {"$ref": "#/components/schemas/RollingUpgradeRollout"}}}}}}},
+          "400": {"$ref": "#/components/responses/InvalidRequestParameter"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"}
+        }
+      },
+      "post": {
+        "operationId": "createRollingUpgrade",
+        "summary": "创建节点滚动升级批次，按顺序逐台排空；管理员完成当前节点升级后调用 advance 切到下一台",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RollingUpgradeCreate"}}}},
+        "responses": {
+          "200": {"description": "成功", "content": {"application/json": {"schema": {"type": "object", "required": ["code", "message", "data"], "properties": {"code": {"type": "integer"}, "message": {"type": "string"}, "data": {"$ref": "#/components/schemas/RollingUpgradeRollout"}}}}}},
+          "400": {"$ref": "#/components/responses/InvalidRequestParameter"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"description": "节点已在排空、已在其他活动批次或请求号重放参数不同"}
+        }
+      }
+    },
+    "/api/admin/rolling-upgrades/{rolloutId}": {
+      "get": {
+        "operationId": "getRollingUpgrade",
+        "summary": "读取节点滚动升级批次状态和当前节点在途工作计数",
+        "security": [{"bearerAuth": []}],
+        "parameters": [{"name": "rolloutId", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
+        "responses": {
+          "200": {"description": "成功", "content": {"application/json": {"schema": {"type": "object", "required": ["code", "message", "data"], "properties": {"code": {"type": "integer"}, "message": {"type": "string"}, "data": {"$ref": "#/components/schemas/RollingUpgradeRollout"}}}}}},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      }
+    },
+    "/api/admin/rolling-upgrades/{rolloutId}/advance": {
+      "post": {
+        "operationId": "advanceRollingUpgrade",
+        "summary": "当前节点无在途工作后标为已升级并解除排空，开始排空下一台",
+        "security": [{"bearerAuth": []}],
+        "parameters": [{"name": "rolloutId", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
+        "responses": {
+          "200": {"description": "成功", "content": {"application/json": {"schema": {"type": "object", "required": ["code", "message", "data"], "properties": {"code": {"type": "integer"}, "message": {"type": "string"}, "data": {"$ref": "#/components/schemas/RollingUpgradeRollout"}}}}}},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"description": "当前节点仍有在途工作、批次已结束或下一节点已被外部排空"}
+        }
+      }
+    },
+    "/api/admin/rolling-upgrades/{rolloutId}/cancel": {
+      "post": {
+        "operationId": "cancelRollingUpgrade",
+        "summary": "取消活动批次，解除当前节点排空并终止未开始的节点",
+        "security": [{"bearerAuth": []}],
+        "parameters": [{"name": "rolloutId", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
+        "responses": {
+          "200": {"description": "成功", "content": {"application/json": {"schema": {"type": "object", "required": ["code", "message", "data"], "properties": {"code": {"type": "integer"}, "message": {"type": "string"}, "data": {"$ref": "#/components/schemas/RollingUpgradeRollout"}}}}}},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"description": "批次已经完成"}
         }
       }
     }
@@ -2385,6 +2457,52 @@
             }
           }
         ]
+      },
+      "RollingUpgradeCreate": {
+        "type": "object",
+        "required": ["requestId", "serverIds"],
+        "properties": {
+          "requestId": {"type": "string", "format": "uuid"},
+          "serverIds": {"type": "array", "minItems": 1, "maxItems": 32, "items": {"type": "integer", "format": "int64", "minimum": 1}},
+          "targetVersion": {"type": "string", "maxLength": 64, "nullable": true}
+        }
+      },
+      "RollingUpgradeInflight": {
+        "type": "object",
+        "required": ["releases", "jobs", "codingTasks", "middlewareOperations", "sourceSyncs", "connectionChecks"],
+        "properties": {
+          "releases": {"type": "integer", "format": "int64"},
+          "jobs": {"type": "integer", "format": "int64"},
+          "codingTasks": {"type": "integer", "format": "int64"},
+          "middlewareOperations": {"type": "integer", "format": "int64"},
+          "sourceSyncs": {"type": "integer", "format": "int64"},
+          "connectionChecks": {"type": "integer", "format": "int64"}
+        }
+      },
+      "RollingUpgradeNode": {
+        "type": "object",
+        "required": ["serverId", "position", "status"],
+        "properties": {
+          "serverId": {"type": "integer", "format": "int64"},
+          "position": {"type": "integer", "minimum": 1},
+          "status": {"type": "string", "enum": ["pending", "draining", "upgraded", "cancelled"]},
+          "startedAt": {"type": "string", "format": "date-time", "nullable": true},
+          "finishedAt": {"type": "string", "format": "date-time", "nullable": true},
+          "inflight": {"$ref": "#/components/schemas/RollingUpgradeInflight", "nullable": true}
+        }
+      },
+      "RollingUpgradeRollout": {
+        "type": "object",
+        "required": ["id", "requestedBy", "status", "createdAt", "nodes"],
+        "properties": {
+          "id": {"type": "string", "format": "uuid"},
+          "requestedBy": {"type": "integer", "format": "int64"},
+          "targetVersion": {"type": "string", "nullable": true},
+          "status": {"type": "string", "enum": ["active", "completed", "cancelled"]},
+          "createdAt": {"type": "string", "format": "date-time"},
+          "finishedAt": {"type": "string", "format": "date-time", "nullable": true},
+          "nodes": {"type": "array", "items": {"$ref": "#/components/schemas/RollingUpgradeNode"}}
+        }
       }
     },
     "responses": {
