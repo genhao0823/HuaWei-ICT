@@ -323,11 +323,8 @@ class TerminalClient @Inject constructor(
 
     private fun handleClosed(payload: TerminalClosedPayload) {
         val normalExit = payload.reason == REASON_PROCESS_EXITED
-        if (!normalExit && !userClosed && lastServerId > 0) {
-            // 异常关闭（agent 断开/超时等）→ 自动重连
-            reconnectAttempts++
-            scheduleReopen()
-        }
+        val shouldReconnect = !normalExit && !userClosed && lastServerId > 0
+        if (shouldReconnect) reconnectAttempts++
         updateState(
             TerminalSessionState(
                 phase = TerminalPhase.CLOSED,
@@ -336,6 +333,11 @@ class TerminalClient @Inject constructor(
                 reconnectAttempts = reconnectAttempts,
             ),
         )
+        if (shouldReconnect) {
+            // 异常关闭（agent 断开/超时等）→ 先记下 CLOSED，再调度自动重连，
+            // 避免重连协程的 RECONNECTING 被随后的 CLOSED 覆盖。
+            scheduleReopen()
+        }
     }
 
     private fun handleError(payload: TerminalErrorPayload) {

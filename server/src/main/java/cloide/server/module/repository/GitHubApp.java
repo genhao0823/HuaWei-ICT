@@ -105,7 +105,11 @@ public class GitHubApp {
                     throw new BusinessException(result.statusCode() >= 500 || result.statusCode() == 429
                             ? ErrorCode.GITHUB_API_UNAVAILABLE : ErrorCode.RESOURCE_CONFLICT);
                 }
-                if (result.statusCode()==404) return json.nullNode();
+                if (result.statusCode()==404) {
+                    // 读完再关流：提前关闭会让服务端在写响应体时触发 stream closed。
+                    readBody(input);
+                    return json.nullNode();
+                }
                 byte[] bytes = readBody(input);
                 if (bytes.length>2*1024*1024) throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
                 return json.readTree(bytes);

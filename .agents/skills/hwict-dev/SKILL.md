@@ -28,7 +28,7 @@ user-invocable: true
 | `worker/`（Node.js 24 Pi 编码节点与 Java 符号查询） | `hwict-worker`（待建）；当前按 `npm ci --ignore-scripts && npm test` |
 | 数据库设计 / SQL / Flyway 迁移（RDS MySQL） | `hwict-mysql` |
 | 后续明确选用 React 或 shadcn/ui 并授权相应前端开发时 | 按选择加载 `hwict-react`、`hwict-shadcn`、`hwict-ui-design` 或 `hwict-react-perf` |
-| Git 提交 / 分支 / 合并 | `hwict-git` |
+| Git 提交 / 分支 / 合并 | `hwict-git`。分支前缀用 `feat/`、`fix/`、`docs/`、`chore/`，不用 `cursor/` |
 | 文档 / OpenAPI / 协议文档 / 比赛材料 | `hwict-docs` |
 | 测试代码 / 测试基础设施 | `hwict-tests` |
 | 架构决策笔记 | `hwict-notes` |

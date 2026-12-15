@@ -122,10 +122,12 @@ class TerminalClientTest {
     @Test
     fun `terminal closed with abnormal reason auto reconnects`() = runTest {
         openAndAwaitOpened()
+        val phases = java.util.concurrent.CopyOnWriteArrayList<TerminalPhase>()
+        client.onStateChanged = { phases += it.phase }
         messages.emit(WsMessage.TerminalClosed(TerminalClosedPayload(1L, "sess-1", "agent_disconnected", null)))
-        awaitPhase(TerminalPhase.RECONNECTING)
-        // 通道在线，退避后自动重发 open
+        // 通道在线，退避后自动重发 open；等最终状态，避免错过短暂的 RECONNECTING 中间态
         awaitPhase(TerminalPhase.AWAITING_OPEN)
+        assertTrue("应经过 RECONNECTING 阶段：$phases", phases.contains(TerminalPhase.RECONNECTING))
         verify(exactly = 2) { wsClient.sendTerminalFrame(any(), any()) }
     }
 
