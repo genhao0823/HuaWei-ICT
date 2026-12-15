@@ -451,6 +451,53 @@ class ServerControllerTests {
                 .andExpect(jsonPath("$.code").value(40002));
     }
 
+    /** 私钥超过 32768 字符时创建接口返回 400 参数错误且不调用 Service。 */
+    @Test
+    void oversizedPrivateKeyCreateShouldReturnBadRequest() throws Exception {
+        authenticateAdmin();
+
+        mockMvc.perform(post("/api/servers")
+                        .header(AUTHORIZATION, ADMIN_BEARER)
+                        .contentType(JSON_CONTENT_TYPE)
+                        .content(privateKeyCreateBody(32769)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40002));
+
+        verify(serverService, never()).create(any(CreateServerRequest.class));
+    }
+
+    /** 私钥超过 32768 字符时更新接口返回 400 参数错误且不调用 Service。 */
+    @Test
+    void oversizedPrivateKeyUpdateShouldReturnBadRequest() throws Exception {
+        authenticateAdmin();
+        when(serverService.existsActive(1L)).thenReturn(true);
+
+        mockMvc.perform(put("/api/servers/1")
+                        .header(AUTHORIZATION, ADMIN_BEARER)
+                        .contentType(JSON_CONTENT_TYPE)
+                        .content(privateKeyUpdateBody(32769)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40002));
+
+        verify(serverService, never()).update(any(Long.class), any(UpdateServerRequest.class));
+    }
+
+    /** 私钥恰好 32768 字符通过 DTO 校验并进入 Service。 */
+    @Test
+    void privateKeyAtMaxLengthShouldPassValidation() throws Exception {
+        authenticateAdmin();
+        when(serverService.create(any(CreateServerRequest.class))).thenReturn(serverVo());
+
+        mockMvc.perform(post("/api/servers")
+                        .header(AUTHORIZATION, ADMIN_BEARER)
+                        .contentType(JSON_CONTENT_TYPE)
+                        .content(privateKeyCreateBody(32768)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0));
+
+        verify(serverService).create(any(CreateServerRequest.class));
+    }
+
     /**
      * 验证 Service 的资源不存在异常映射为统一 404 响应。
      */
@@ -845,6 +892,38 @@ class ServerControllerTests {
                   "ssh_auth_type": "password"
                 }
                 """;
+    }
+
+    /** 返回使用 32768 字符上限的私钥创建 JSON。 */
+    private String privateKeyCreateBody(int keyLength) {
+        return """
+                {
+                  "name": "production",
+                  "host": "10.0.0.1",
+                  "description": "production server",
+                  "ssh_host": "10.0.0.1",
+                  "ssh_port": 22,
+                  "ssh_user": "root",
+                  "ssh_auth_type": "private_key",
+                  "ssh_private_key": "%s"
+                }
+                """.formatted("x".repeat(keyLength));
+    }
+
+    /** 返回使用 32768 字符上限的私钥更新 JSON。 */
+    private String privateKeyUpdateBody(int keyLength) {
+        return """
+                {
+                  "name": "production",
+                  "host": "10.0.0.1",
+                  "description": "production server",
+                  "ssh_host": "10.0.0.1",
+                  "ssh_port": 22,
+                  "ssh_user": "root",
+                  "ssh_auth_type": "private_key",
+                  "ssh_private_key": "%s"
+                }
+                """.formatted("x".repeat(keyLength));
     }
 
     /** 返回使用 snake_case 字段的合法主机公钥确认 JSON。 */

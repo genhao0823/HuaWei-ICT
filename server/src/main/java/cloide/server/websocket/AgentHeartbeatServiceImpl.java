@@ -7,6 +7,8 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -17,6 +19,9 @@ import org.springframework.web.socket.CloseStatus;
  */
 @Service
 public class AgentHeartbeatServiceImpl implements AgentHeartbeatService {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(AgentHeartbeatServiceImpl.class);
+    private static final int MAX_FAILURE_REASON_LENGTH = 120;
 
     private final Duration heartbeatTimeout;
     private final ServerMapper serverMapper;
@@ -76,15 +81,41 @@ public class AgentHeartbeatServiceImpl implements AgentHeartbeatService {
         }
         if (deliveryStats.hasDeliveryStats()) {
             // 遥测统计是附属数据：更新失败不打断心跳，也不误报心跳目标不可用。
-            serverMapper.updateDeliveryStats(session.serverId(),
-                    toUtcLocalDateTime(deliveryStats.oldestCollectedAt()),
-                    deliveryStats.pendingCount(), deliveryStats.pendingBytes(), deliveryStats.dropCount(),
-                    deliveryStats.deadLetterCount(), deliveryStats.deadLetterBytes());
+            try {
+                serverMapper.updateDeliveryStats(session.serverId(),
+                        toUtcLocalDateTime(deliveryStats.oldestCollectedAt()),
+                        deliveryStats.pendingCount(), deliveryStats.pendingBytes(), deliveryStats.dropCount(),
+                        deliveryStats.deadLetterCount(), deliveryStats.deadLetterBytes());
+            } catch (RuntimeException exception) {
+                logTelemetryFailure(session.serverId(), "delivery_stats", exception);
+            }
         }
         String version = deliveryStats.agentVersion();
         if (version != null && version.matches("[A-Za-z0-9][A-Za-z0-9._+-]{0,63}")) {
-            serverMapper.updateAgentVersion(session.serverId(), version);
+            try {
+                serverMapper.updateAgentVersion(session.serverId(), version);
+            } catch (RuntimeException exception) {
+                logTelemetryFailure(session.serverId(), "agent_version", exception);
+            }
         }
+    }
+
+    /** 遥测附属写入失败只记录节点与简短原因，不输出堆栈或敏感值。 */
+    private void logTelemetryFailure(Long serverId, String field, RuntimeException exception) {
+        LOGGER.warn("Agent heartbeat telemetry update failed: serverId={}, field={}, exceptionType={}, reason={}",
+                serverId, field, exception.getClass().getSimpleName(), shortFailureReason(exception));
+    }
+
+    /** 将异常消息归一化为单行有界简短原因，空消息使用固定占位。 */
+    private static String shortFailureReason(RuntimeException exception) {
+        String message = exception.getMessage();
+        if (message == null || message.isBlank()) {
+            return "no_message";
+        }
+        String singleLine = message.replaceAll("[\\r\\n]+", " ").trim();
+        return singleLine.length() <= MAX_FAILURE_REASON_LENGTH
+                ? singleLine
+                : singleLine.substring(0, MAX_FAILURE_REASON_LENGTH);
     }
 
     /** 将 UTC 时刻转换为数据库存储的 LocalDateTime。 */

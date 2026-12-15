@@ -22,6 +22,12 @@ public interface TerminalSessionMapper {
     TerminalSessionEntity selectByUserIdAndOpenMessageId(@Param("userId") Long userId,
             @Param("openMessageId") String openMessageId);
 
+    /**
+     * 在唯一键冲突后以当前读复核幂等会话，绕过 MySQL REPEATABLE READ 的旧一致性读视图。
+     */
+    TerminalSessionEntity selectByUserIdAndOpenMessageIdForUpdate(@Param("userId") Long userId,
+            @Param("openMessageId") String openMessageId);
+
     /** 查询指定服务器仍未关闭的会话，用于连接替换和服务器下线时收口。 */
     List<TerminalSessionEntity> selectActiveByServerId(@Param("serverId") Long serverId);
 
@@ -40,6 +46,10 @@ public interface TerminalSessionMapper {
 
     /** 关闭会话；仅未关闭状态允许转换，避免重复 close 覆盖原始原因。 */
     int closeSession(@Param("sessionId") String sessionId, @Param("status") String status,
+            @Param("closeReason") String closeReason, @Param("closedAt") LocalDateTime closedAt);
+
+    /** 仅将仍处于 opening 的会话原子转换为失败终态，用于 Agent 打开失败时释放配额。 */
+    int closeOpeningSession(@Param("sessionId") String sessionId, @Param("status") String status,
             @Param("closeReason") String closeReason, @Param("closedAt") LocalDateTime closedAt);
 
     /** 更新活动时间；会话关闭后不再刷新，防止超时任务与并发消息复活会话。 */

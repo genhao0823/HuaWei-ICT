@@ -87,6 +87,22 @@ public class TerminalRelayLifecycleService {
         closeBinding(binding, status, reason);
     }
 
+    /**
+     * Agent 打开终端失败时仅收口仍处于 opening 的会话；已打开会话的失败不释放中继和限流桶。
+     *
+     * @param binding 已验证的会话路由绑定
+     * @param reason 持久化的失败原因
+     * @return 是否为打开期失败并完成收口
+     */
+    public boolean closeOpeningBindingOnError(TerminalRelayRegistry.TerminalRelayBinding binding, String reason) {
+        if (!terminalSessionService.closeOpeningSessionOnError(binding.sessionId(), reason)) {
+            return false;
+        }
+        relayRegistry.remove(binding.sessionId());
+        outputRateLimiter.release(binding.sessionId());
+        return true;
+    }
+
     /** 断连清理使用服务端生成的关闭帧，失败后仍必须完成元数据收口。 */
     private void sendClose(TerminalRelayRegistry.TerminalRelayBinding binding) {
         String body = objectMapper.createObjectNode().put("type", TerminalMessageType.TERMINAL_CLOSE.value())

@@ -8,6 +8,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import cloide.server.common.BusinessException;
@@ -100,6 +101,46 @@ class TerminalAgentRelayServiceTests {
         verify(monitor.socketSession()).sendMessage(any(TextMessage.class));
     }
 
+    /** 打开期 terminal.error 应关闭 opening 会话并释放绑定，仍把错误帧转发给原浏览器。 */
+    @Test
+    void openErrorShouldCloseOpeningBindingAndForwardToMonitor() throws Exception {
+        TerminalSessionService sessions = mock(TerminalSessionService.class);
+        TerminalRelayRegistry registry = new TerminalRelayRegistry();
+        MonitorWebSocketSession monitor = monitor();
+        registry.bind(SESSION_ID, 9L, monitor);
+        TerminalRelayLifecycleService lifecycle = mock(TerminalRelayLifecycleService.class);
+        when(lifecycle.closeOpeningBindingOnError(any(), eq("error_40903"))).thenReturn(true);
+        WebSocketSession socket = monitor.socketSession();
+
+        service(sessions, registry, mock(TerminalOutputRateLimiter.class), lifecycle).relay(agent(9L),
+                errorMessage(SESSION_ID, 40903, "terminal session state conflict"));
+
+        verify(lifecycle).closeOpeningBindingOnError(registry.get(SESSION_ID), "error_40903");
+        verify(sessions, never()).touchSession(SESSION_ID);
+        org.mockito.ArgumentCaptor<TextMessage> captor =
+                org.mockito.ArgumentCaptor.forClass(TextMessage.class);
+        verify(socket).sendMessage(captor.capture());
+        assertTrue(captor.getValue().getPayload().contains("\"type\":\"terminal.error\""));
+    }
+
+    /** 已打开会话的 terminal.error 只刷新活动时间，不误释放其绑定和限流桶。 */
+    @Test
+    void openErrorOnOpenedSessionShouldOnlyTouchSessionAndForward() throws Exception {
+        TerminalSessionService sessions = mock(TerminalSessionService.class);
+        TerminalRelayRegistry registry = new TerminalRelayRegistry();
+        MonitorWebSocketSession monitor = monitor();
+        registry.bind(SESSION_ID, 9L, monitor);
+        TerminalRelayLifecycleService lifecycle = mock(TerminalRelayLifecycleService.class);
+        when(lifecycle.closeOpeningBindingOnError(any(), eq("error_50001"))).thenReturn(false);
+
+        service(sessions, registry, mock(TerminalOutputRateLimiter.class), lifecycle).relay(agent(9L),
+                errorMessage(SESSION_ID, 50001, "internal error"));
+
+        verify(lifecycle).closeOpeningBindingOnError(registry.get(SESSION_ID), "error_50001");
+        verify(sessions).touchSession(SESSION_ID);
+        verify(monitor.socketSession()).sendMessage(any(TextMessage.class));
+    }
+
     /** 构造受测服务并固定时间戳来源，避免断言受系统时钟影响。 */
     private TerminalAgentRelayService service(TerminalSessionService sessions, TerminalRelayRegistry registry,
             TerminalOutputRateLimiter limiter, TerminalRelayLifecycleService lifecycle) {
@@ -110,6 +151,13 @@ class TerminalAgentRelayServiceTests {
     private TerminalMessage message(String type, String sessionField, String sessionId, String valueField, String value) {
         var payload = OBJECT_MAPPER.createObjectNode().put("server_id", 9).put(sessionField, sessionId).put(valueField, value);
         return new TerminalMessage(type, UUID.randomUUID().toString(), OffsetDateTime.now(ZoneOffset.UTC).toString(), payload);
+    }
+
+    private TerminalMessage errorMessage(String sessionId, int code, String detail) {
+        var payload = OBJECT_MAPPER.createObjectNode().put("server_id", 9).put("session_id", sessionId)
+                .put("code", code).put("message", detail);
+        return new TerminalMessage("terminal.error", UUID.randomUUID().toString(),
+                OffsetDateTime.now(ZoneOffset.UTC).toString(), payload);
     }
 
     private MonitorWebSocketSession monitor() {

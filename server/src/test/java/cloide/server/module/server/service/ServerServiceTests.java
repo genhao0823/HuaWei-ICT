@@ -142,6 +142,50 @@ class ServerServiceTests {
         assertError(ErrorCode.INVALID_REQUEST_PARAMETER, () -> serverService.create(request));
     }
 
+    /** 超过 32768 字符的私钥在创建入口被拒绝。 */
+    @Test
+    void createWithOversizedPrivateKeyShouldFail() {
+        CreateServerRequest request = createRequest("private_key");
+        request.setSshPrivateKey("x".repeat(32769));
+
+        assertError(ErrorCode.INVALID_REQUEST_PARAMETER, () -> serverService.create(request));
+        verify(serverMapper, never()).insertServerBase(any());
+    }
+
+    /** 多字节私钥字符数未超限但 UTF-8 字节数超过 32768 时也必须拒绝。 */
+    @Test
+    void createWithMultiBytePrivateKeyExceedingUtf8LimitShouldFail() {
+        CreateServerRequest request = createRequest("private_key");
+        request.setSshPrivateKey("密".repeat(10923));
+
+        assertError(ErrorCode.INVALID_REQUEST_PARAMETER, () -> serverService.create(request));
+        verify(serverMapper, never()).insertServerBase(any());
+    }
+
+    /** 私钥 UTF-8 字节数恰为 32768 时允许加密并写入。 */
+    @Test
+    void createWithPrivateKeyAtUtf8ByteBoundaryShouldSucceed() {
+        CreateServerRequest request = createRequest("private_key");
+        String privateKey = "密".repeat(10922) + "ab";
+        request.setSshPrivateKey(privateKey);
+        arrangeSuccessfulCreate();
+        when(credentialCipher.encrypt(7L, "ssh_private_key", privateKey)).thenReturn("key-cipher");
+
+        serverService.create(request);
+
+        verify(credentialCipher).encrypt(7L, "ssh_private_key", privateKey);
+    }
+
+    /** 更新入口同样拒绝 UTF-8 字节数超过 32768 的私钥，且不读取现有记录。 */
+    @Test
+    void updateWithPrivateKeyExceedingUtf8LimitShouldFail() {
+        UpdateServerRequest request = updateRequest("private_key");
+        request.setSshPrivateKey("密".repeat(10923));
+
+        assertError(ErrorCode.INVALID_REQUEST_PARAMETER, () -> serverService.update(7L, request));
+        verify(serverMapper, never()).selectActiveServerWithCredentialsById(anyLong());
+    }
+
     /** 验证同为密码认证且省略凭据时保留原密码密文。 */
     @Test
     void updateSamePasswordAuthShouldRetainCiphertext() {

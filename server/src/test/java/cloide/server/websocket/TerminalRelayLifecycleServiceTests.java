@@ -110,6 +110,46 @@ class TerminalRelayLifecycleServiceTests {
         org.junit.jupiter.api.Assertions.assertNull(registry.get(sessionId));
     }
 
+    /** 打开期失败关闭 opening 会话后必须移除中继绑定并释放输出限流桶。 */
+    @Test
+    void closeOpeningBindingOnErrorShouldReleaseBindingAndRateLimiterWhenOpeningSessionClosed() {
+        String sessionId = "c4c942a2-8584-433f-8397-6aef8ea79391";
+        TerminalSessionService sessions = mock(TerminalSessionService.class);
+        AgentConnectionRegistry agents = mock(AgentConnectionRegistry.class);
+        TerminalOutputRateLimiter limiter = mock(TerminalOutputRateLimiter.class);
+        TerminalRelayRegistry registry = new TerminalRelayRegistry();
+        registry.bind(sessionId, 9L, monitor("monitor-1"));
+        when(sessions.closeOpeningSessionOnError(sessionId, "error_40903")).thenReturn(true);
+
+        boolean handled = service(sessions, registry, agents, limiter)
+                .closeOpeningBindingOnError(registry.get(sessionId), "error_40903");
+
+        assertTrue(handled);
+        assertNull(registry.get(sessionId));
+        verify(limiter).release(sessionId);
+        verify(sessions, never()).closeSession(any(), any(), any());
+    }
+
+    /** 会话已打开时 terminal.error 不得释放中继绑定和限流桶。 */
+    @Test
+    void closeOpeningBindingOnErrorShouldKeepBindingWhenSessionAlreadyOpened() {
+        String sessionId = "c4c942a2-8584-433f-8397-6aef8ea79391";
+        TerminalSessionService sessions = mock(TerminalSessionService.class);
+        AgentConnectionRegistry agents = mock(AgentConnectionRegistry.class);
+        TerminalOutputRateLimiter limiter = mock(TerminalOutputRateLimiter.class);
+        TerminalRelayRegistry registry = new TerminalRelayRegistry();
+        registry.bind(sessionId, 9L, monitor("monitor-1"));
+        when(sessions.closeOpeningSessionOnError(sessionId, "error_50001")).thenReturn(false);
+
+        boolean handled = service(sessions, registry, agents, limiter)
+                .closeOpeningBindingOnError(registry.get(sessionId), "error_50001");
+
+        assertFalse(handled);
+        assertNotNull(registry.get(sessionId));
+        verify(limiter, never()).release(sessionId);
+        verify(sessions, never()).closeSession(any(), any(), any());
+    }
+
     /** 当前 Agent 断开应向发起会话的浏览器推送服务端生成的 terminal.closed 帧。 */
     @Test
     void closeAgentSessionsShouldNotifyMonitorWithClosedFrame() throws Exception {

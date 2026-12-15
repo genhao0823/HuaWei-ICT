@@ -37,6 +37,12 @@
         WHERE user_id = #{userId} AND open_message_id = #{openMessageId}
     </select>
 
+    <select id="selectByUserIdAndOpenMessageIdForUpdate" resultMap="TerminalSessionResultMap">
+        SELECT <include refid="TerminalSessionColumns"/> FROM terminal_sessions
+        WHERE user_id = #{userId} AND open_message_id = #{openMessageId}
+        FOR UPDATE
+    </select>
+
     <select id="selectActiveByServerId" resultMap="TerminalSessionResultMap">
         SELECT <include refid="TerminalSessionColumns"/> FROM terminal_sessions
         WHERE server_id = #{serverId} AND status IN ('opening', 'open')
@@ -73,6 +79,13 @@
         SET status = #{status}, close_reason = #{closeReason}, closed_at = #{closedAt},
             last_activity_at = #{closedAt}
         WHERE session_id = #{sessionId} AND status IN ('opening', 'open')
+    </update>
+
+    <update id="closeOpeningSession">
+        UPDATE terminal_sessions
+        SET status = #{status}, close_reason = #{closeReason}, closed_at = #{closedAt},
+            last_activity_at = #{closedAt}
+        WHERE session_id = #{sessionId} AND status = 'opening'
     </update>
 
     <update id="updateLastActivity">

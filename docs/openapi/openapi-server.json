@@ -1486,7 +1486,7 @@
           "ssh_private_key": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 65535,
+            "maxLength": 32768,
             "writeOnly": true,
             "description": "Non-blank private key credential. Never returned or logged."
           },
