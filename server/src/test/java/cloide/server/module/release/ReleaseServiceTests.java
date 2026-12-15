@@ -47,7 +47,9 @@ class ReleaseServiceTests {
         var source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V42__project_artifacts_and_releases.sql"),
-                new ClassPathResource("db/migration/V50__artifact_build_origin.sql")).execute(source);
+                new ClassPathResource("db/migration/V44__project_github_repositories.sql"),
+                new ClassPathResource("db/migration/V50__artifact_build_origin.sql"),
+                new ClassPathResource("db/migration/V58__merge_build_runs.sql")).execute(source);
         jdbc = new JdbcTemplate(source);
         jdbc.execute("CREATE TABLE servers(id BIGINT,deleted INTEGER)");
         jdbc.execute("CREATE TABLE project_nodes(project_id BIGINT,server_id BIGINT, environment VARCHAR)");

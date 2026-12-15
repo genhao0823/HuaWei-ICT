@@ -108,7 +108,7 @@
             "description": "指定范围内未找到资源"
           },
           "409": {
-            "description": "状态冲突、数据损坏、幂等冲突或未满足提升条件"
+            "description": "状态冲突、数据损坏或幂等冲突。合并 SHA 已确认且与该作业提交不同时，data 含 commitSha、mergeSha、pullNumber 和 reason（baseline_superseded、head_superseded 或 ambiguous_merge_sha）"
           }
         }
       },

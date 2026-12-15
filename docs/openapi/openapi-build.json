@@ -83,7 +83,7 @@
             "description": "成员或节点授权已撤销"
           },
           "409": {
-            "description": "作业未成功或提交不符"
+            "description": "作业未成功、提交不符，或该提交已被确认的合并提交取代。后一种冲突的 data 含 commitSha、mergeSha、pullNumber 和 reason"
           }
         }
       }
