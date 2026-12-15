@@ -167,6 +167,10 @@ public class ConnectionCheckService {
                 """, now, now.minus(GRACE));
     }
 
+    /**
+     * 先拨这个服务最近一次站点发布所在的节点。后健康的消费者不能把拨测从仍在跑站点的机器上拿走。
+     * 只有消费者发布时才拨消费者那台。同一条链接里仍是代次最大的那次，不要求已经健康。
+     */
     private long appServer(long project, String environment, String service) {
         var servers = jdbc.query("""
                 SELECT r.server_id FROM project_releases r
@@ -174,7 +178,7 @@ public class ConnectionCheckService {
                   AND n.environment=r.environment
                 JOIN servers s ON s.id=r.server_id AND s.deleted=0
                 WHERE r.project_id=? AND r.environment=? AND r.service=?
-                ORDER BY r.generation DESC LIMIT 1
+                ORDER BY CASE WHEN r.delivery='consumer' THEN 1 ELSE 0 END, r.generation DESC LIMIT 1
                 """, (rs, n) -> rs.getLong(1), project, environment, service);
         if (servers.isEmpty()) {
             throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
