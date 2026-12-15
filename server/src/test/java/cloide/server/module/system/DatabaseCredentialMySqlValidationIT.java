@@ -30,6 +30,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ApplicationContextInitializer;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.ContextConfiguration;
 
@@ -51,16 +52,24 @@ class DatabaseCredentialMySqlValidationIT {
 
     private Path secretFile;
     private HikariDataSource pool;
+    private JdbcTemplate admin;
 
     @BeforeEach
     void setup() {
+        String adminUser = System.getenv("DB_ADMIN_USER");
+        String adminPassword = System.getenv("DB_ADMIN_PASSWORD");
+        if (adminUser == null || adminUser.isBlank()) {
+            adminUser = System.getenv("DB_USER");
+            adminPassword = System.getenv("DB_PASSWORD");
+        }
+        admin = new JdbcTemplate(new DriverManagerDataSource(url, adminUser, adminPassword));
         cleanup();
-        jdbc.execute("CREATE USER '" + USER + "'@'%' IDENTIFIED BY '" + OLD + "'");
-        String database = jdbc.queryForObject("SELECT DATABASE()", String.class);
+        admin.execute("CREATE USER '" + USER + "'@'%' IDENTIFIED BY '" + OLD + "'");
+        String database = admin.queryForObject("SELECT DATABASE()", String.class);
         if (database == null || !database.matches("[a-zA-Z0-9_]+")) {
             throw new IllegalStateException("unexpected validation database name");
         }
-        jdbc.execute("GRANT SELECT ON `" + database + "`.* TO '" + USER + "'@'%'");
+        admin.execute("GRANT SELECT ON `" + database + "`.* TO '" + USER + "'@'%'");
     }
 
     @AfterEach
@@ -79,7 +88,9 @@ class DatabaseCredentialMySqlValidationIT {
     private void cleanup() {
         if (jdbc == null) return;
         jdbc.update("DELETE FROM database_credential_rotations WHERE actor_id = ?", ACTOR);
-        jdbc.execute("DROP USER IF EXISTS '" + USER + "'@'%'");
+        if (admin != null) {
+            admin.execute("DROP USER IF EXISTS '" + USER + "'@'%'");
+        }
     }
 
     @Test
@@ -118,7 +129,7 @@ class DatabaseCredentialMySqlValidationIT {
             assertTrue(connection.isValid(2));
         }
 
-        jdbc.execute("ALTER USER '" + USER + "'@'%' IDENTIFIED BY '" + NEW + "'");
+        admin.execute("ALTER USER '" + USER + "'@'%' IDENTIFIED BY '" + NEW + "'");
         assertThrows(SQLException.class, () -> DriverManager.getConnection(url, USER, OLD));
 
         var access = mock(ProjectAccess.class);
