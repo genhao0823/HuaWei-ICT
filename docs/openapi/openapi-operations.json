@@ -322,7 +322,7 @@
       "post": {
         "operationId": "draftProjectAlertDiagnosis",
         "summary": "按已记下的发布生成可审查的诊断草案",
-        "description": "调用方不能提交发布编号、建议动作或说明。同一请求再记一次返回原草案。草案本身不建立修复任务，也不回滚。logExcerpt 是起草时冻结的作业日志摘录，没有日志时为空。",
+        "description": "调用方不能提交发布编号、建议动作或说明。同一请求再记一次返回原草案。草案本身不建立修复任务，也不回滚。logExcerpt 是起草时冻结的作业日志摘录，metricExcerpt 是同一窗口里已记下的主机采样，没有时为空。",
         "requestBody": {
           "required": true,
           "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AlertDiagnosisRequest" } } }
@@ -935,7 +935,7 @@
       },
       "AlertDiagnosis": {
         "type": "object",
-        "required": ["diagnosisId", "alertId", "actorId", "releaseId", "service", "commitSha", "suggestedAction", "summary", "rationale", "logExcerpt", "source", "status", "actionId", "createdAt", "decidedAt"],
+        "required": ["diagnosisId", "alertId", "actorId", "releaseId", "service", "commitSha", "suggestedAction", "summary", "rationale", "logExcerpt", "metricExcerpt", "source", "status", "actionId", "createdAt", "decidedAt"],
         "properties": {
           "diagnosisId": { "type": "string", "format": "uuid" },
           "alertId": { "type": "integer", "format": "int64" },
@@ -947,6 +947,7 @@
           "summary": { "type": "string" },
           "rationale": { "type": "string" },
           "logExcerpt": { "type": "string", "nullable": true, "description": "同一项目、同一节点、同一环境在告警前 30 分钟内已记下的作业日志。凭据、发布编号和提交已去掉。没有日志时为空。" },
+          "metricExcerpt": { "type": "string", "nullable": true, "description": "告警节点在告警前 30 分钟内已记下的主机采样，含 CPU、内存、磁盘和负载。没有采样时为空。" },
           "source": { "type": "string", "enum": ["rules", "model"], "description": "rules 表示文本由已记下的发布拼出。model 表示模型在这份名单里选了动作；发布编号和提交仍以名单为准。" },
           "status": { "type": "string", "enum": ["drafted", "accepted", "rejected"] },
           "actionId": { "type": "string", "format": "uuid", "nullable": true },
