@@ -10,8 +10,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 /**
- * 同一快照上的人的工作区差异和编码任务文件改动分列返回。
- * 不把两边拼成一份差异：它们的基准和保存位置不同。
+ * 同一快照上的人的工作区差异、编码任务文件改动和测试作业分列返回。
+ * 不把三边拼成一份差异：工作区相对 HEAD，编码内容在任务事件里，测试作业只记下入队时的提交。
  */
 @Service
 public class BaselineEditService {
@@ -34,8 +34,11 @@ public class BaselineEditService {
             String trackedDiff, Boolean diffTruncated) {}
     public record CodingEdit(String taskId, long createdBy, String status, boolean patchRecorded,
             List<FileChange> changes, boolean changesTruncated) {}
+    /** 测试作业入队时记下的提交。节点协议不另回传一份检出 SHA，所以这里就是派发时钉住的那一次。 */
+    public record TestCheckout(String jobId, long serverId, long createdBy, String commitSha, String status, Integer exitCode) {}
     public record BaselineEdits(String snapshotId, String recordedCommitSha, List<WorkspaceEdit> workspaces,
-            List<CodingEdit> codingTasks, boolean workspacesTruncated, boolean codingTasksTruncated) {}
+            List<CodingEdit> codingTasks, List<TestCheckout> testRuns, boolean workspacesTruncated,
+            boolean codingTasksTruncated, boolean testRunsTruncated) {}
 
     public BaselineEdits read(long project, String snapshotId) {
         var recorded = identities.snapshotRow(project, snapshotId);
@@ -43,8 +46,10 @@ public class BaselineEditService {
         return new BaselineEdits(recorded.snapshotId(), recorded.commitSha(),
                 workspaces(project, recorded.snapshotId(), manager),
                 tasks(project, recorded.snapshotId()),
+                testRuns(project, recorded.snapshotId()),
                 workspacesTruncated(project, recorded.snapshotId(), manager),
-                tasksTruncated(project, recorded.snapshotId()));
+                tasksTruncated(project, recorded.snapshotId()),
+                testRunsTruncated(project, recorded.snapshotId()));
     }
 
     private List<WorkspaceEdit> workspaces(long project, String snapshotId, boolean manager) {
@@ -89,6 +94,23 @@ public class BaselineEditService {
             edits.add(changes(row[0], Long.parseLong(row[2]), row[1]));
         }
         return List.copyOf(edits);
+    }
+
+    private List<TestCheckout> testRuns(long project, String snapshotId) {
+        return jdbc.query("""
+                SELECT job_id, server_id, created_by, commit_sha, status, exit_code
+                FROM project_runs WHERE project_id=? AND snapshot_id=?
+                ORDER BY created_at, job_id LIMIT ?
+                """, (rs, row) -> new TestCheckout(rs.getString("job_id"), rs.getLong("server_id"),
+                rs.getLong("created_by"), rs.getString("commit_sha"), rs.getString("status"),
+                rs.getObject("exit_code", Integer.class)), project, snapshotId, PAGE);
+    }
+
+    private boolean testRunsTruncated(long project, String snapshotId) {
+        Integer count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM project_runs WHERE project_id=? AND snapshot_id=?",
+                Integer.class, project, snapshotId);
+        return count != null && count > PAGE;
     }
 
     private boolean tasksTruncated(long project, String snapshotId) {

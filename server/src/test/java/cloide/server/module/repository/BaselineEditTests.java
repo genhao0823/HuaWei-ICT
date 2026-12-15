@@ -49,9 +49,11 @@ class BaselineEditTests {
                 new ClassPathResource("db/migration/V38__project_members_environments_and_nodes.sql"),
                 new ClassPathResource("db/migration/V41__browser_workspaces.sql"),
                 new ClassPathResource("db/migration/V46__workspace_runtime.sql"),
+                new ClassPathResource("db/migration/V39__create_project_runs.sql"),
                 new ClassPathResource("db/migration/V43__project_coding_tasks.sql"),
                 new ClassPathResource("db/migration/V44__project_github_repositories.sql"),
                 new ClassPathResource("db/migration/V51__repository_source_identity.sql"),
+                new ClassPathResource("db/migration/V54__snapshot_baselines.sql"),
                 new ClassPathResource("db/migration/V55__coding_snapshot_baselines.sql"),
                 new ClassPathResource("db/migration/V56__workspace_snapshot_baselines.sql"),
                 new ClassPathResource("db/migration/V65__workspace_tracked_diff.sql")).execute(db);
@@ -92,6 +94,9 @@ class BaselineEditTests {
 
     @Test
     void sameSnapshotKeepsHumanDiffAndCodingChangeApart() {
+        insertRun("55555555-5555-5555-5555-555555555555", SNAPSHOT, COMMIT, "succeeded", 0);
+        insertRun("66666666-6666-6666-6666-666666666666", SNAPSHOT, "c".repeat(40), "failed", 1);
+        insertRun("77777777-7777-7777-7777-777777777777", OTHER, COMMIT, "succeeded", 0);
         login(4);
         var mine = edits.read(PROJECT, SNAPSHOT);
         assertEquals(COMMIT, mine.recordedCommitSha());
@@ -108,6 +113,13 @@ class BaselineEditTests {
         assertEquals("Order.java", task.changes().getFirst().path());
         assertEquals("ai line", task.changes().getFirst().content());
         assertFalse(task.changes().stream().anyMatch(change -> "do not inline".equals(change.content())));
+        assertEquals(List.of("55555555-5555-5555-5555-555555555555", "66666666-6666-6666-6666-666666666666"),
+                mine.testRuns().stream().map(BaselineEditService.TestCheckout::jobId).toList());
+        assertEquals(COMMIT, mine.testRuns().getFirst().commitSha());
+        assertEquals(0, mine.testRuns().getFirst().exitCode());
+        assertEquals("failed", mine.testRuns().get(1).status());
+        assertEquals("c".repeat(40), mine.testRuns().get(1).commitSha());
+        assertEquals(1, mine.testRuns().get(1).exitCode());
         assertEquals(COMMIT, jdbc.queryForObject("SELECT commit_sha FROM source_snapshots WHERE snapshot_id=?", String.class, SNAPSHOT));
 
         login(3);
@@ -138,6 +150,12 @@ class BaselineEditTests {
         var many = edits.read(PROJECT, SNAPSHOT);
         assertEquals(32, many.codingTasks().size());
         assertTrue(many.codingTasksTruncated());
+        for (int i = 0; i < 40; i++) {
+            insertRun(String.format("88888888-8888-8888-8888-%012d", i), SNAPSHOT, COMMIT, "succeeded", 0);
+        }
+        var tested = edits.read(PROJECT, SNAPSHOT);
+        assertEquals(32, tested.testRuns().size());
+        assertTrue(tested.testRunsTruncated());
 
         for (int i = 0; i < 70; i++) {
             jdbc.update("INSERT INTO project_coding_events(task_id,seq,event_json) VALUES (?,?,?)",
@@ -165,6 +183,14 @@ class BaselineEditTests {
                   (snapshot_id, project_id, remote_id, ref, commit_sha, tree_sha, binding_generation, policy_version, resolved_at, created_by)
                 VALUES (?,?,88,'refs/heads/main',?,?,1,1,CURRENT_TIMESTAMP(6),5)
                 """, id, PROJECT, COMMIT, "b".repeat(40));
+    }
+
+    private void insertRun(String jobId, String snapshot, String commit, String status, int exitCode) {
+        jdbc.update("""
+                INSERT INTO project_runs
+                  (job_id, request_id, project_id, created_by, server_id, repository, commit_sha, snapshot_id, status, exit_code, created_at)
+                VALUES (?,?,?,4,13,'orders',?,?,?,?,CURRENT_TIMESTAMP(6))
+                """, jobId, UUID.randomUUID().toString(), PROJECT, commit, snapshot, status, exitCode);
     }
 
     private void insertWorkspace(String id, long owner, String snapshot, String diff, int truncated) {

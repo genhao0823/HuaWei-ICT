@@ -892,7 +892,7 @@
       ],
       "get": {
         "operationId": "readSnapshotEdits",
-        "summary": "分列读取同一快照上的工作区差异和编码文件改动，不合并成一份差异",
+        "summary": "分列读取同一快照上的工作区差异、编码文件改动和测试作业提交，不合并成一份差异",
         "responses": {
           "200": {
             "description": "成功。其他开发者只能看到自己的工作区差异；编码文件改动按项目可读范围返回。补丁正文不在这里展开。",
@@ -1641,7 +1641,7 @@
       "BaselineEdits": {
         "type": "object",
         "description": "同一快照上分开保存的人的工作区差异和编码任务文件改动。",
-        "required": ["snapshotId", "recordedCommitSha", "workspaces", "codingTasks", "workspacesTruncated", "codingTasksTruncated"],
+        "required": ["snapshotId", "recordedCommitSha", "workspaces", "codingTasks", "testRuns", "workspacesTruncated", "codingTasksTruncated", "testRunsTruncated"],
         "properties": {
           "snapshotId": { "type": "string", "format": "uuid" },
           "recordedCommitSha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
@@ -1653,8 +1653,13 @@
             "type": "array",
             "items": { "$ref": "#/components/schemas/CodingFileEdits" }
           },
+          "testRuns": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/SnapshotTestCheckout" }
+          },
           "workspacesTruncated": { "type": "boolean" },
-          "codingTasksTruncated": { "type": "boolean" }
+          "codingTasksTruncated": { "type": "boolean" },
+          "testRunsTruncated": { "type": "boolean" }
         }
       },
       "WorkspaceTrackedEdit": {
@@ -1682,6 +1687,19 @@
             "type": "array",
             "items": { "$ref": "#/components/schemas/CodingFileChange" }
           }
+        }
+      },
+      "SnapshotTestCheckout": {
+        "type": "object",
+        "description": "钉在该快照上的测试作业。commitSha 是入队时写下的提交，日志正文仍在作业日志接口。",
+        "required": ["jobId", "serverId", "createdBy", "commitSha", "status"],
+        "properties": {
+          "jobId": { "type": "string", "format": "uuid" },
+          "serverId": { "type": "integer", "format": "int64" },
+          "createdBy": { "type": "integer", "format": "int64" },
+          "commitSha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+          "status": { "type": "string" },
+          "exitCode": { "type": "integer", "nullable": true }
         }
       },
       "CodingFileChange": {
