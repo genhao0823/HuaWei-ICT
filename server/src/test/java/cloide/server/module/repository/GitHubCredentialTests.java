@@ -148,15 +148,18 @@ class GitHubCredentialTests {
 
         var parsedA = rotating.jwt();
         var keyA = publicKey(keyFile);
-        Jwts.parser().verifyWith(keyA).build().parseSignedClaims(parsedA);
+        Jwts.parser().verifyWith(keyA).clock(() -> java.util.Date.from(clock.instant())).build()
+                .parseSignedClaims(parsedA);
         String fingerprintA = rotating.inspectCredentials().privateKeyFingerprint();
 
         Path keyB = writeKey(Files.createTempDirectory("gh-key-b"), "app.pem");
         Files.copy(keyB, keyFile, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         var parsedB = rotating.jwt();
         var keyBPublic = publicKey(keyFile);
-        Jwts.parser().verifyWith(keyBPublic).build().parseSignedClaims(parsedB);
-        assertThrows(RuntimeException.class, () -> Jwts.parser().verifyWith(keyA).build().parseSignedClaims(parsedB));
+        Jwts.parser().verifyWith(keyBPublic).clock(() -> java.util.Date.from(clock.instant())).build()
+                .parseSignedClaims(parsedB);
+        assertThrows(RuntimeException.class, () -> Jwts.parser().verifyWith(keyA)
+                .clock(() -> java.util.Date.from(clock.instant())).build().parseSignedClaims(parsedB));
         String fingerprintB = rotating.inspectCredentials().privateKeyFingerprint();
         assertFalse(fingerprintA.equals(fingerprintB));
 
