@@ -47,7 +47,8 @@ class ProjectRunBaselineTests {
                 new ClassPathResource("db/migration/V52__project_runs_sweep_index.sql"),
                 new ClassPathResource("db/migration/V53__source_syncs.sql"),
                 new ClassPathResource("db/migration/V54__snapshot_baselines.sql"),
-                new ClassPathResource("db/migration/V64__project_runs_cancel_reason.sql")).execute(db);
+                new ClassPathResource("db/migration/V64__project_runs_cancel_reason.sql"),
+                new ClassPathResource("db/migration/V73__project_run_events.sql")).execute(db);
         jdbc = new JdbcTemplate(db);
         tx = new TransactionTemplate(new DataSourceTransactionManager(db));
         service = new ProjectRunService(new ProjectRunStore(jdbc), access,

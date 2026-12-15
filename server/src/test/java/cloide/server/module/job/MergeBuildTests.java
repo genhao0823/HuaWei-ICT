@@ -57,6 +57,7 @@ class MergeBuildTests {
                 new ClassPathResource("db/migration/V53__source_syncs.sql"),
                 new ClassPathResource("db/migration/V54__snapshot_baselines.sql"),
                 new ClassPathResource("db/migration/V64__project_runs_cancel_reason.sql"),
+                new ClassPathResource("db/migration/V73__project_run_events.sql"),
                 new ClassPathResource("db/migration/V58__merge_build_runs.sql")).execute(db);
         jdbc = new JdbcTemplate(db);
         tx = new TransactionTemplate(new DataSourceTransactionManager(db));

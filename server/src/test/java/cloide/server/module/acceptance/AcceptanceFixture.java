@@ -55,6 +55,7 @@ final class AcceptanceFixture {
                 script("V53__source_syncs.sql"),
                 script("V54__snapshot_baselines.sql"), script("V64__project_runs_cancel_reason.sql"),
                 script("V72__project_run_steps.sql"),
+                script("V73__project_run_events.sql"),
                 script("V55__coding_snapshot_baselines.sql"),
                 script("V56__workspace_snapshot_baselines.sql"),
                 script("V58__merge_build_runs.sql"),

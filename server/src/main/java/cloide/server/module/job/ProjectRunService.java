@@ -57,9 +57,7 @@ public class ProjectRunService {
                 || !Objects.equals(run.snapshotId(), materialized.snapshotId())) {
             throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
         }
-        if (newId.equals(run.jobId())) {
-            wakeups.ifAvailable(events -> events.enqueue(run));
-        }
+        rememberNew(newId, run);
         return run;
     }
 
@@ -83,9 +81,7 @@ public class ProjectRunService {
                 || !Objects.equals(run.snapshotId(), request.snapshotId())) {
             throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
         }
-        if (newId.equals(run.jobId())) {
-            wakeups.ifAvailable(events -> events.enqueue(run));
-        }
+        rememberNew(newId, run);
         return run;
     }
 
@@ -107,6 +103,11 @@ public class ProjectRunService {
     public List<ProjectRunStore.RunStep> steps(long projectId, String jobId) {
         read(projectId, jobId);
         return store.steps(jobId);
+    }
+
+    public List<ProjectRunStore.RunEvent> events(long projectId, String jobId) {
+        read(projectId, jobId);
+        return store.events(jobId);
     }
 
     /**
@@ -157,7 +158,9 @@ public class ProjectRunService {
         access.requireRun(projectId, run.serverId());
         if (run.createdBy() != access.principal().id()) access.requireOwner(projectId);
         if (Set.of("queued", "dispatched", "running").contains(run.status())) {
-            store.status(jobId, run.status().equals("queued") ? "cancelled" : "cancelling");
+            String next = run.status().equals("queued") ? "cancelled" : "cancelling";
+            store.status(jobId, next);
+            remember(jobId, next, "");
             wakeups.ifAvailable(events -> events.enqueue(run));
         }
         return store.read(projectId, jobId);
@@ -182,16 +185,19 @@ public class ProjectRunService {
             String reason = expired ? ProjectRun.CANCEL_DEADLINE_EXCEEDED : ProjectRun.CANCEL_AUTHORIZATION_REVOKED;
             if (run.status().equals("queued")) {
                 store.status(run.jobId(), "cancelled", reason);
+                remember(run.jobId(), "cancelled", reason);
                 return Optional.empty();
             }
             // 已经在取消中的作业保留原有的原因，可能来自用户，不覆盖。
             if (!"cancelling".equals(run.status())) {
                 store.status(run.jobId(), "cancelling", reason);
+                remember(run.jobId(), "cancelling", reason);
             }
             return Optional.of(new Dispatch("job.cancel", Map.of("job_id", run.jobId())));
         }
         if (run.status().equals("queued")) {
             store.status(run.jobId(), "dispatched");
+            remember(run.jobId(), "dispatched", "");
         }
         return Optional.of(new Dispatch("job.execute", Map.of(
                 "job_id", run.jobId(), "project_id", run.projectId(),
@@ -203,6 +209,7 @@ public class ProjectRunService {
         ProjectRun run = store.lockForNode(serverId, jobId);
         if (run.status().equals("dispatched")) {
             store.status(jobId, "running");
+            remember(jobId, "running", "");
         } else if (run.status().equals("queued")) {
             throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
         }
@@ -231,8 +238,8 @@ public class ProjectRunService {
     @Scheduled(fixedDelay=30000)
     public void expireStaleRuns() {
         LocalDateTime now = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
-        store.cancelExpiredQueued(now.minus(ProjectRun.DEADLINE));
-        store.expireStale(now.minus(ProjectRun.DEADLINE).minus(ProjectRun.GRACE));
+        store.cancelExpiredQueued(now.minus(ProjectRun.DEADLINE), now);
+        store.expireStale(now.minus(ProjectRun.DEADLINE).minus(ProjectRun.GRACE), now);
         notifyMergeBuilds(null, null, null);
     }
 
@@ -246,6 +253,9 @@ public class ProjectRunService {
         if (run.status().equals("uncertain")) {
             // 服务端超时兜底标记的 uncertain 允许被节点真实回执覆盖核实（含 uncertain 回执补全明细）。
             store.complete(jobId, status, exitCode, output);
+            if (!status.equals(run.status())) {
+                remember(jobId, status, "");
+            }
             notifyMergeBuilds(run.projectId(), jobId, status);
             return;
         }
@@ -260,7 +270,21 @@ public class ProjectRunService {
             throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
         }
         store.complete(jobId, status, exitCode, output);
+        remember(jobId, status, "");
         notifyMergeBuilds(run.projectId(), jobId, status);
+    }
+
+    /** 新作业才记下排队。同一请求号再次到达时沿用原作业，不再补一条事件。 */
+    private void rememberNew(String newId, ProjectRun run) {
+        if (!newId.equals(run.jobId())) {
+            return;
+        }
+        remember(run.jobId(), "queued", "");
+        wakeups.ifAvailable(events -> events.enqueue(run));
+    }
+
+    private void remember(String jobId, String kind, String detail) {
+        store.appendEvent(jobId, kind, detail, LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
     }
 
     private void notifyMergeBuilds(Long projectId, String jobId, String status) {

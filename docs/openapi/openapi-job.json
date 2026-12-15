@@ -194,6 +194,40 @@
         }
       }
     },
+    "/api/projects/{projectId}/runs/{jobId}/events": {
+      "get": {
+        "operationId": "listProjectRunEvents",
+        "summary": "读取作业已经提交的状态变更",
+        "description": "按序号返回，最多 32 条。每一条与 project_runs 的同一次写入一起提交。重放不新增。说明只放取消原因，不含输出。",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "integer", "format": "int64" }
+          },
+          {
+            "name": "jobId",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "操作成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/EventListResponse" }
+              }
+            }
+          },
+          "401": { "description": "需要登录" },
+          "403": { "description": "当前用户无项目授权" },
+          "404": { "description": "该项目资源不存在" }
+        }
+      }
+    },
     "/api/projects/{projectId}/runs/{jobId}/logs": {
       "get": {
         "operationId": "getProjectRunLogs",
@@ -446,6 +480,32 @@
             "type": "array",
             "maxItems": 32,
             "items": { "$ref": "#/components/schemas/RunStep" }
+          }
+        }
+      },
+      "RunEvent": {
+        "type": "object",
+        "required": ["seq", "kind", "detail", "recorded_at"],
+        "properties": {
+          "seq": { "type": "integer", "minimum": 1 },
+          "kind": {
+            "type": "string",
+            "enum": ["queued", "dispatched", "running", "cancelling", "cancelled", "succeeded", "failed", "uncertain"]
+          },
+          "detail": { "type": "string", "maxLength": 64 },
+          "recorded_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "EventListResponse": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": { "type": "integer" },
+          "message": { "type": "string" },
+          "data": {
+            "type": "array",
+            "maxItems": 32,
+            "items": { "$ref": "#/components/schemas/RunEvent" }
           }
         }
       },
