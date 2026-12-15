@@ -30,7 +30,7 @@
 
 在仓库根目录执行 `python scripts/export-order-template.py --output orders-template.zip`，会导出订单 Java API、PostgreSQL、Redis、RabbitMQ 四服务模板、部署清单、验证程序和许可证。指定 `--ref <标签或提交>` 可从已提交的历史版本导出。将压缩包内容放入企业的模板仓库，启用 GitHub 的 Template repository 选项，将其全名配置到中控。
 
-平台管理员通过项目仓库 API 选择新建或导入。新仓库默认私有，GitHub 根据企业模板创建。创建请求保留 UUID，同一请求在 HTTP 中断后可核对所有者、仓库名、私有状态和创建标识继续操作。导入需要安装对目标仓库有权限。将仓库同名别名及固定基准 SHA 配置到受管开发节点后，即可用于现有编码运行时。解除项目授权保留 GitHub 上的仓库和提交。
+平台管理员通过项目仓库 API 选择新建或导入。新仓库默认私有，GitHub 根据企业模板创建。创建请求保留 UUID，同一请求在 HTTP 中断后可核对所有者、仓库名、私有状态和创建标识继续操作。导入需要安装对目标仓库有权限。绑定后可调用 `POST /api/projects/{projectId}/repositories/{repositoryId}/manifest-draft` 扫描默认分支：只读取深度四层内的 `pom.xml` 与 `package.json`，识别 Spring Boot JAR 与 React 静态站点模块并生成 `cloide.dev/v1alpha1` 清单草案；不写数据库，无法可靠解析、路径忽略、名称冲突或仓库树被截断的条目列在 `unresolved` / `truncated` 中，用户补充后通过 `PUT /api/projects/{projectId}/deployment-manifest` 确认版本。将仓库同名别名及固定基准 SHA 配置到受管开发节点后，即可用于现有编码运行时。解除项目授权保留 GitHub 上的仓库和提交。
 
 ## 发布任务 PR
 

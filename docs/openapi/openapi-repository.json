@@ -1560,6 +1560,50 @@
           "403": { "description": "仅平台管理员可查看" }
         }
       }
+    },
+    "/api/projects/{projectId}/repositories/{repositoryId}/manifest-draft": {
+      "parameters": [
+        {
+          "name": "projectId",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "integer", "format": "int64" }
+        },
+        {
+          "name": "repositoryId",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "integer", "format": "int64" }
+        }
+      ],
+      "post": {
+        "operationId": "draftRepositoryManifest",
+        "summary": "扫描已绑定仓库默认分支并生成 cloide.dev/v1alpha1 部署清单草案",
+        "description": "项目开发者或以上角色可调用。只读取仓库树中的 pom.xml 与 package.json（深度最多四层，跳过隐藏目录及 node_modules/target/dist/build 等），识别 Spring Boot JAR 与 React 静态站点模块并返回部署清单草案；不写数据库、不自动确认，确认需调用项目部署清单 PUT。无法可靠解析、名称冲突、描述文件缺失/过大或仓库树被截断的条目在 unresolved 中列出，truncated 标明树响应是否不完整；此时 services 可能为空，需要用户手工补充后再确认。",
+        "responses": {
+          "200": {
+            "description": "扫描结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "format": "int64" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/RepositoryManifestDraft" }
+                  },
+                  "required": ["code", "message", "data"]
+                }
+              }
+            }
+          },
+          "401": { "description": "认证失败" },
+          "403": { "description": "范围或角色不允许操作" },
+          "404": { "description": "项目或已绑定仓库不存在" },
+          "409": { "description": "仓库安装与当前 GitHub App 不一致" },
+          "503": { "description": "GitHub App 未配置或远端服务暂时不可用" }
+        }
+      }
     }
   },
   "components": {
@@ -1570,6 +1614,25 @@
       }
     },
     "schemas": {
+      "RepositoryManifestDraft": {
+        "type": "object",
+        "required": ["manifest", "unresolved", "truncated"],
+        "properties": {
+          "manifest": {
+            "type": "object",
+            "description": "可提交给项目部署清单 PUT 的 cloide.dev/v1alpha1 草案；未识别到模块时 services 为空，需先手工补充"
+          },
+          "unresolved": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "无法可靠识别的路径及原因，不含凭据；截断时也给出说明"
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "GitHub 仓库树响应被截断或模块描述文件数量达到读取上限"
+          }
+        }
+      },
       "Repository": {
         "type": "object",
         "properties": {
