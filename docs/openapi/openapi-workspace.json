@@ -347,6 +347,62 @@
         }
       }
     },
+    "/api/workspace-gateway/route": {
+      "get": {
+        "operationId": "resolveWorkspaceRoute",
+        "security": [
+          {
+            "gatewayKey": []
+          }
+        ],
+        "summary": "边缘网关按工作区域名查询路由归属与持有实例存活状态",
+        "description": "返回工作区路由的非敏感视图，不含票据、会话、Token 或其摘要。工作区不存在或已停用时返回 404；成员或节点权限已撤销时返回 403；路由所属实例已停止、心跳超过 45 秒窗口或其路由代次早于工作区当前撤权代次时，instanceId 为空且 ownerLive 为 false，供边缘网关重新路由或重新鉴权。",
+        "parameters": [
+          {
+            "name": "X-Cloide-Workspace-Host",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "工作区路由视图（Cache-Control: no-store）",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/WorkspaceRoute" }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "网关密钥缺失或无效"
+          },
+          "403": {
+            "description": "成员或节点权限已撤销"
+          },
+          "404": {
+            "description": "工作区不存在或已停用"
+          }
+        }
+      }
+    },
     "/api/projects/{projectId}/workspaces/{id}/sleep": {
       "parameters": [
         {
@@ -928,6 +984,52 @@
           "expiresAt": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "WorkspaceRoute": {
+        "type": "object",
+        "description": "工作区路由的非敏感视图。永不包含票据、会话、Token 或其摘要。",
+        "required": [
+          "workspaceId",
+          "projectId",
+          "serverId",
+          "hostname",
+          "instanceId",
+          "ownerLive",
+          "revocationEpoch",
+          "routedAt",
+          "heartbeatAt"
+        ],
+        "properties": {
+          "workspaceId": { "type": "string", "format": "uuid" },
+          "projectId": { "type": "integer", "format": "int64" },
+          "serverId": { "type": "integer", "format": "int64" },
+          "hostname": { "type": "string" },
+          "instanceId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "description": "当前持有该路由的中控实例 UUID；旧代次路由或无路由时为空"
+          },
+          "ownerLive": {
+            "type": "boolean",
+            "description": "对应实例未停止且心跳在 45 秒新鲜窗口内，且路由代次不低于当前工作区撤权代次"
+          },
+          "revocationEpoch": {
+            "type": "integer",
+            "format": "int64",
+            "description": "工作区当前或建立路由时的跨实例撤权代次"
+          },
+          "routedAt": {
+            "type": "string",
+            "nullable": true,
+            "description": "UTC 首次认领路由时间，带 Z；无路由时为空"
+          },
+          "heartbeatAt": {
+            "type": "string",
+            "nullable": true,
+            "description": "UTC 最近一次鉴权或路由续期时间，带 Z；无路由时为空"
           }
         }
       },

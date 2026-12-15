@@ -46,8 +46,10 @@ class ClusterInstanceRegistryTests {
         new ResourceDatabasePopulator(
                 new ClassPathResource("db/migration/V47__node_connection_ownership.sql"),
                 new ClassPathResource("db/migration/V75__node_dispatch_leases.sql"),
+                new ClassPathResource("db/migration/V41__browser_workspaces.sql"),
                 new ClassPathResource("db/migration/V107__cluster_instances.sql"),
-                new ClassPathResource("db/migration/V108__cluster_instance_evictions.sql")).execute(db);
+                new ClassPathResource("db/migration/V108__cluster_instance_evictions.sql"),
+                new ClassPathResource("db/migration/V114__workspace_cluster_routing.sql")).execute(db);
         access = mock(ProjectAccess.class);
         when(access.principal()).thenReturn(
                 new AuthenticatedUser(ACTOR, "cluster-admin", "admin", "approved", null, null));
@@ -119,6 +121,14 @@ class ClusterInstanceRegistryTests {
         jdbc.update("INSERT INTO node_connection_owners(server_id,instance_id,session_id) VALUES (8,?,'s1')", stale);
         jdbc.update("INSERT INTO node_dispatch_leases(server_id,holder,leased_until) VALUES (8,?,?)",
                 stale, now.plusMinutes(1));
+        String routeWorkspace = UUID.randomUUID().toString();
+        jdbc.update("""
+                INSERT INTO workspace_routes(workspace_id,hostname,project_id,server_id,instance_id,
+                    revocation_epoch,routed_at,heartbeat_at)
+                VALUES (?,?,50,8,?,0,?,?)
+                """, routeWorkspace, "stale-routing.example.test", stale, old, old.plusMinutes(1));
+        assertEquals(1, registry.instances().stream()
+                .filter(item -> item.instanceId().equals(stale)).findFirst().orElseThrow().workspaceRoutes());
 
         assertEquals(ErrorCode.RESOURCE_CONFLICT, assertThrows(BusinessException.class,
                 () -> registry.evict(live, UUID.randomUUID())).getErrorCode());
@@ -130,9 +140,11 @@ class ClusterInstanceRegistryTests {
         assertEquals(ACTOR, eviction.actorId());
         assertEquals(1, eviction.removedOwners());
         assertEquals(1, eviction.removedLeases());
+        assertEquals(1, eviction.removedWorkspaceRoutes());
         assertEquals("2026-12-15T13:00:00Z", eviction.createdAt());
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM node_connection_owners", Integer.class));
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM node_dispatch_leases", Integer.class));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM workspace_routes", Integer.class));
         assertNotNull(jdbc.queryForObject(
                 "SELECT stopped_at FROM cluster_instances WHERE instance_id=?", LocalDateTime.class, stale));
         assertEquals(eviction, registry.evict(stale, request));

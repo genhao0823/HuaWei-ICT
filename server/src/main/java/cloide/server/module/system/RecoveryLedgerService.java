@@ -93,6 +93,12 @@ public class RecoveryLedgerService {
 
     public record DispatchLeases(long total, boolean truncated, List<DispatchLease> items) {}
 
+    /** 库内登记的工作区路由归属；不含 hostname、票据或凭据。 */
+    public record WorkspaceRoute(String workspaceId, long projectId, long serverId, String instanceId,
+            long revocationEpoch, String heartbeatAt) {}
+
+    public record WorkspaceRoutes(long total, boolean truncated, List<WorkspaceRoute> items) {}
+
     /**
      * schemaInstalledAt 是 Flyway 成功记录的 installed_on，按库内 UTC 墙钟写成带 Z 的时间。
      * 它不是备份时刻，也不是停机时长。
@@ -104,7 +110,8 @@ public class RecoveryLedgerService {
             Bucket runs, Bucket releases, Bucket syncs, Bucket middlewareOperations, Bucket mergeRuns,
             Bucket codingTasks, Bucket connectionChecks, Bucket authChecks, NodeDrains nodeDrains,
             ConnectionOwners connectionOwners, DispatchLeases dispatchLeases,
-            Deployments deployments, WorkspaceHolds workspaceHolds, Footprint footprint) {}
+            Deployments deployments, WorkspaceHolds workspaceHolds, WorkspaceRoutes workspaceRoutes,
+            Footprint footprint) {}
 
     public Ledger read() {
         access.requireAdmin();
@@ -123,7 +130,7 @@ public class RecoveryLedgerService {
                 open("project_coding_tasks", "task_id", "repository",
                         "status IN ('queued','running','awaiting_approval','cancelling','uncertain')"),
                 connectionChecks(), authChecks(), nodeDrains(), connectionOwners(), dispatchLeases(),
-                deployments(), workspaceHolds(), footprint());
+                deployments(), workspaceHolds(), workspaceRoutes(), footprint());
     }
 
     private Bucket connectionChecks() {
@@ -236,6 +243,21 @@ public class RecoveryLedgerService {
             rows = List.copyOf(rows.subList(0, PAGE));
         }
         return new WorkspaceHolds(total, truncated, rows);
+    }
+
+    private WorkspaceRoutes workspaceRoutes() {
+        long total = jdbc.queryForObject("SELECT COUNT(*) FROM workspace_routes", Long.class);
+        List<WorkspaceRoute> rows = jdbc.query("""
+                SELECT workspace_id, project_id, server_id, instance_id, revocation_epoch, heartbeat_at
+                FROM workspace_routes ORDER BY workspace_id LIMIT
+                """ + (PAGE + 1), (rs, row) -> new WorkspaceRoute(rs.getString("workspace_id"),
+                rs.getLong("project_id"), rs.getLong("server_id"), rs.getString("instance_id"),
+                rs.getLong("revocation_epoch"), installedAt(rs.getObject("heartbeat_at", LocalDateTime.class))));
+        boolean truncated = rows.size() > PAGE;
+        if (truncated) {
+            rows = List.copyOf(rows.subList(0, PAGE));
+        }
+        return new WorkspaceRoutes(total, truncated, rows);
     }
 
     private Bucket open(String table, String idColumn, String detailExpression, String where) {

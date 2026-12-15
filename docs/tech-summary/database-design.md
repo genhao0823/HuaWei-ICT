@@ -109,6 +109,7 @@
 | V111 | project_coding_tasks.parent_task_id / idx_coding_parent | 编码任务父子关系。顶层任务该列为空，子任务只继承父任务基准并可沿父任务收窄权限；`(project_id, parent_task_id, created_at)` 索引支持按父任务查询直属子任务 |
 | V112 | project_release_batches、project_release_batch_targets | 多节点滚动发布批次。按节点顺序逐台复用既有发布链路下发，同一服务同一投递链接同时只允许一个活动批次；任一节点失败、待核实或取消即自动止损或取消，不再向后续节点派发 |
 | V113 | project_observation_retentions、idx_project_runtime_observations_retention | 项目运行观测保留策略。配置保留天数后定时按项目与主键游标有界分批清理过期 `project_runtime_observations`；已冻结在 `project_alert_diagnoses.runtime_excerpt` 中的诊断摘录不受影响；没有策略行不清理 |
+| V114 | workspace_routes、workspaces.revocation_epoch、cluster_instance_evictions.removed_workspace_routes | 多实例中控的工作区路由归属表、跨实例单调递增撤权代次与失效实例清理的工作区路由删除计数；路由表不保存票据、会话或摘要 |
 
 ### 多节点滚动发布批次（V112）
 
@@ -163,6 +164,25 @@
 | `updated_at` | `DATETIME(6)` | 否 | UTC 最近配置时间 |
 
 约束与索引：主键 `(project_id)`；`project_runtime_observations` 新增普通索引 `idx_project_runtime_observations_retention (project_id, observed_at, id)`，支持按项目和观测时间筛选过期观测并按主键游标分批删除。
+
+### 多实例工作区路由与撤权代次（V114）
+
+`workspace_routes` 以 `workspace_id` 为主键记录每个工作区当前由哪个中控实例持有路由，并保存认领与最近鉴权/续期时间；`workspaces.revocation_epoch` 在停用、休眠、成员撤权或节点解绑时单调递增；`cluster_instance_evictions.removed_workspace_routes` 记录清理失效实例时删除的工作区路由行数。撤销动作先删除 `workspace_credentials` 与 `workspace_routes` 并递增 `revocation_epoch`，另一实例随即无法用旧会话鉴权或继续使用旧路由。
+
+**workspace_routes**
+
+| 列 | 类型 | 可空 | 说明 |
+|---|---|---|---|
+| `workspace_id` | `CHAR(36)` | 否 | 工作区 UUID，主键 |
+| `hostname` | `VARCHAR(253)` | 否 | 工作区独立域名，唯一 |
+| `project_id` | `BIGINT UNSIGNED` | 否 | 所属项目 |
+| `server_id` | `BIGINT UNSIGNED` | 否 | 目标开发节点 |
+| `instance_id` | `CHAR(36)` | 否 | 当前持有该工作区路由的中控实例 UUID |
+| `revocation_epoch` | `BIGINT UNSIGNED` | 否 | 建立路由时绑定的工作区撤权代次，默认 0 |
+| `routed_at` | `DATETIME(6)` | 否 | UTC 首次认领路由时间 |
+| `heartbeat_at` | `DATETIME(6)` | 否 | UTC 最近一次鉴权/路由续期时间 |
+
+约束与索引：主键 `(workspace_id)`；唯一键 `uk_workspace_routes_hostname (hostname)`；普通索引 `idx_workspace_routes_instance (instance_id, workspace_id)` 支持按实例清理与统计路由归属。
 
 ## 3. 关键约束与幂等
 

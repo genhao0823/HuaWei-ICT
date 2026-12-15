@@ -80,7 +80,10 @@ final class AcceptanceFixture {
                 script("V59__repository_entry_origin.sql"),
                 script("V60__project_acceptance_records.sql"),
                 script("V61__project_model_gateway.sql"),
-                script("V62__model_gateway_pricing.sql")).execute(db);
+                script("V62__model_gateway_pricing.sql"),
+                script("V107__cluster_instances.sql"),
+                script("V108__cluster_instance_evictions.sql"),
+                script("V114__workspace_cluster_routing.sql")).execute(db);
         jdbc.update("""
                 INSERT INTO users VALUES (1,'admin','approved'),(2,'user','approved'),(3,'user','approved'),
                   (4,'user','approved'),(6,'user','approved'),(7,'user','pending')

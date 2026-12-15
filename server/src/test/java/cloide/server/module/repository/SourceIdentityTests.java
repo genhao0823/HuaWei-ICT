@@ -67,7 +67,10 @@ class SourceIdentityTests {
                 new ClassPathResource("db/migration/V54__snapshot_baselines.sql"),
                 new ClassPathResource("db/migration/V55__coding_snapshot_baselines.sql"),
                 new ClassPathResource("db/migration/V56__workspace_snapshot_baselines.sql"),
-                new ClassPathResource("db/migration/V59__repository_entry_origin.sql")).execute(db);
+                new ClassPathResource("db/migration/V59__repository_entry_origin.sql"),
+                new ClassPathResource("db/migration/V107__cluster_instances.sql"),
+                new ClassPathResource("db/migration/V108__cluster_instance_evictions.sql"),
+                new ClassPathResource("db/migration/V114__workspace_cluster_routing.sql")).execute(db);
         var gen=KeyPairGenerator.getInstance("RSA");gen.initialize(2048);var keys=gen.generateKeyPair();
         var pem=temp.resolve("app.pem");
         Files.writeString(pem,"-----BEGIN PRIVATE KEY-----\n"+Base64.getEncoder().encodeToString(keys.getPrivate().getEncoded())+"\n-----END PRIVATE KEY-----");

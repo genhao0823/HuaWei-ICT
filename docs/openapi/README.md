@@ -9,6 +9,7 @@
 [作业契约](openapi-job.json) 查询运行、日志与项目作业日志保留策略。新安装环境样例开启隔离，旧配置未设置时沿用单团队权限。
 
 浏览器工作区的登记、入场票据和私有代理鉴权见[工作区契约](openapi-workspace.json)。节点部署、域名、会话撤销和连接复核步骤见[工作区接入手册](../../deploy/workspace/README.md)。
+多实例中控下新增 `GET /api/workspace-gateway/route`（网关密钥鉴权，按 `X-Cloide-Workspace-Host` 返回非敏感路由与所属实例存活判定）和平台管理员只读 `GET /api/admin/cluster/workspace-routes`；失效实例清理同步删除其工作区路由并记录删除行数，恢复账本新增 `workspaceRoutes` 视图，规则见[多实例工作区路由与跨实例撤权收敛](../plans/20261216-多实例工作区路由与跨实例撤权收敛.md)。
 
 项目「服务与告警」列出各环境中节点、发布期望版本、上次健康回执和归属告警。V49 后的告警在触发事务中固定项目和环境；此前无法证明归属的历史记录沿用全局管理入口。告警详情分开显示触发前 30 分钟同节点的发布活动、当时最新健康制品和负责人提供的根因证据。诊断草案按这些已记下的发布生成，调用方不能改发布编号或建议动作；接受后才从冻结的健康提交建立修复任务，或由负责人回滚。同一告警只接受一份可执行草案。启用模型时，模型只能在这份名单里选择，对不上就退回按记录拼出的说明。草案同时冻结同一节点同一环境已记下的作业日志摘录、告警前 30 分钟内的主机采样，以及这条告警已成功恢复的核验计数。凭据、路径和业务编号已去掉。直接发起的修复仍从健康制品的仓库和提交建立需确认的编码任务；回滚提交真实发布请求并校验上一健康版本及生产授权。原始监控过期后保留关联处置的最小告警摘要，尚无处置的过期摘要分批清理。依赖的应用账号认证检查由持有实例目录的中间件节点执行，中控不接收凭据或调用方提交的认证结果。[项目维护契约](openapi-operations.json) 项目负责人可以按项目设置运行观测保留天数，过期观测由定时任务按主键游标有界分批清理，已冻结在诊断草案里的 `runtime_excerpt` 摘录不受影响。
 
@@ -34,7 +35,8 @@
 
 | 文件 | 覆盖模块 | 端点数 |
 |---|---|---|
-| `openapi-system.json` | 系统健康 / 就绪探针 / RabbitMQ consumers 与 queues / 恢复账本 / 中控实例心跳与失效实例清理 / 数据库凭据热重载 / 凭据主密钥多版本轮换与存量重加密 / 统一审计检索与合规导出（公开 + ROLE_ADMIN） | 15 路径 / 15 端点操作 |
+| `openapi-system.json` | 系统健康 / 就绪探针 / RabbitMQ consumers 与 queues / 恢复账本 / 中控实例心跳与失效实例清理 / 工作区路由只读列表 / 数据库凭据热重载 / 凭据主密钥多版本轮换与存量重加密 / 统一审计检索与合规导出（公开 + ROLE_ADMIN） | 16 路径 / 16 端点操作 |
+| [openapi-workspace.json](openapi-workspace.json) | 浏览器工作区登记、入场票据、网关会话/鉴权/路由查询、工作区生命周期与节点回执 | 13 路径 / 14 端点操作 |
 | `openapi-auth.json` | 首管理员初始化状态查询 / 注册（待初始化时须一次性初始化令牌）/ 登录 / 当前用户 / 登出 | 5 路径 / 5 端点操作 |
 | [openapi-coding.json](openapi-coding.json) | 项目编码任务（含父子任务与直属子任务查询）、逐次审批、按游标查询与节点出站收发 | 8 路径 / 9 端点操作 |
 | [openapi-gateway.json](openapi-gateway.json) | 项目编码模型网关策略、API Key 轮换审计、任务用量与 OpenAI 兼容代理出口 | 5 路径 / 6 端点操作 |
@@ -47,7 +49,7 @@
 | [openapi-middleware.json](openapi-middleware.json) | 项目中间件实例登记与备份/恢复作业（backup_created / restored_verified） | 3 路径 / 5 端点操作 |
 | [openapi-acceptance.json](openapi-acceptance.json) | 需求级企业签收：以合并运行为锚点汇总入口来源、PR、审批、测试、制品与发布证据，签收时冻结 | 3 路径 / 4 端点操作 |
 
-2026-11-12 的 17 份契约合计 102 条不同路径、122 个端点操作。2026-12-01 增加 `openapi-middleware.json`（3 路径 / 5 端点操作）、`openapi-acceptance.json`（3 路径 / 4 端点操作）与 `openapi-gateway.json`（3 路径 / 4 端点操作）。2026-12-16 `openapi-coding.json` 升 1.2.0：`Create` 增加可选 `parentTaskId` 并说明缺省继承与禁止放宽（403），`Task` 增加可空 `parentTaskId`，新增 `GET /api/projects/{projectId}/coding-tasks/{taskId}/subtasks`（`listCodingSubtasks`），文件计数为 8 路径 / 9 端点操作；规则见[编码子任务权限收窄与继承](../plans/20261216-编码子任务权限收窄与继承.md)。2026-12-16 `openapi-release.json` 升 1.3.0：新增多节点滚动发布批次 5 个端点（`createReleaseBatch`、`listReleaseBatches`、`getReleaseBatch`、`advanceReleaseBatch`、`cancelReleaseBatch`）与 `ReleaseBatchCreate`、`ReleaseBatch`、`ReleaseBatchTarget`、`BatchConflict`、`TargetInflight` schemas，文件计数为 24 路径 / 31 端点操作；规则见[多节点滚动发布批次编排](../plans/20261216-多节点滚动发布批次编排.md)。2026-12-16 `openapi-operations.json` 升 1.1.0：新增项目运行观测保留策略 `GET`/`PUT`/`DELETE /api/projects/{projectId}/observation-retention`（`getProjectObservationRetention`、`setProjectObservationRetention`、`clearProjectObservationRetention`）与 `ObservationRetention`、`ObservationRetentionUpdate` schemas；规则见[运行观测数据保留清理策略](../plans/20261216-运行观测数据保留清理策略.md)。运行 `node scripts/check-openapi.mjs` 检查 JSON、引用和当前 Java Controller 的双向映射。未来客户端可用这些独立于框架的契约生成项目、节点、作业、日志和发布类型；前端框架由项目负责人选定。上表中原管理与监控接口沿用早期版本，新增工程接口按页首链接进入。真实浏览器、跨机节点执行、恢复与发布结果见[实施与验证记录](../logs/20261112-企业平台实施与验证.md)。
+2026-11-12 的 17 份契约合计 102 条不同路径、122 个端点操作。2026-12-01 增加 `openapi-middleware.json`（3 路径 / 5 端点操作）、`openapi-acceptance.json`（3 路径 / 4 端点操作）与 `openapi-gateway.json`（3 路径 / 4 端点操作）。2026-12-16 `openapi-coding.json` 升 1.2.0：`Create` 增加可选 `parentTaskId` 并说明缺省继承与禁止放宽（403），`Task` 增加可空 `parentTaskId`，新增 `GET /api/projects/{projectId}/coding-tasks/{taskId}/subtasks`（`listCodingSubtasks`），文件计数为 8 路径 / 9 端点操作；规则见[编码子任务权限收窄与继承](../plans/20261216-编码子任务权限收窄与继承.md)。2026-12-16 `openapi-release.json` 升 1.3.0：新增多节点滚动发布批次 5 个端点（`createReleaseBatch`、`listReleaseBatches`、`getReleaseBatch`、`advanceReleaseBatch`、`cancelReleaseBatch`）与 `ReleaseBatchCreate`、`ReleaseBatch`、`ReleaseBatchTarget`、`BatchConflict`、`TargetInflight` schemas，文件计数为 24 路径 / 31 端点操作；规则见[多节点滚动发布批次编排](../plans/20261216-多节点滚动发布批次编排.md)。2026-12-16 `openapi-operations.json` 升 1.1.0：新增项目运行观测保留策略 `GET`/`PUT`/`DELETE /api/projects/{projectId}/observation-retention`（`getProjectObservationRetention`、`setProjectObservationRetention`、`clearProjectObservationRetention`）与 `ObservationRetention`、`ObservationRetentionUpdate` schemas；规则见[运行观测数据保留清理策略](../plans/20261216-运行观测数据保留清理策略.md)。2026-12-16 `openapi-workspace.json` 增加 `GET /api/workspace-gateway/route`（`resolveWorkspaceRoute`）与 `WorkspaceRoute` schema，`openapi-system.json` 增加 `GET /api/admin/cluster/workspace-routes`（`listClusterWorkspaceRoutes`）并同步 `ClusterInstance.workspaceRoutes`、`ClusterInstanceEviction.removedWorkspaceRoutes` 与 `RecoveryLedger.workspaceRoutes`。运行 `node scripts/check-openapi.mjs` 检查 JSON、引用和当前 Java Controller 的双向映射。未来客户端可用这些独立于框架的契约生成项目、节点、作业、日志和发布类型；前端框架由项目负责人选定。上表中原管理与监控接口沿用早期版本，新增工程接口按页首链接进入。真实浏览器、跨机节点执行、恢复与发布结果见[实施与验证记录](../logs/20261112-企业平台实施与验证.md)。
 
 ## 端点索引
 
