@@ -61,6 +61,7 @@ class SnapshotBaselineMySqlValidationIT {
                 Map.entry("working_tree_summary", "varchar(1024)"),
                 Map.entry("working_tree_diff", "mediumtext"),
                 Map.entry("working_tree_diff_truncated", "tinyint(1)"),
+                Map.entry("working_tree_untracked_files", "text"),
                 Map.entry("working_tree_at", "datetime(6)"));
         expected.forEach((column, type) -> {
             assertEquals(type, columnType("workspaces", column), "workspaces." + column + " 类型");

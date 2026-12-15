@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Host checkout reports for workspace baseline checks. No network and no IDE."""
+import json
 import os
 import stat
 import subprocess
@@ -34,7 +35,7 @@ class WorkingTreeTests(unittest.TestCase):
         report = node.working_tree(self.repo, 3)
         self.assertEqual(report, {
             "generation": 3, "headSha": expected, "clean": True, "untrackedCount": 0, "dirtyPaths": [],
-            "trackedDiff": "", "diffTruncated": False,
+            "untrackedFiles": [], "trackedDiff": "", "diffTruncated": False,
         })
 
     def test_edits_and_untracked_files_are_listed(self):
@@ -44,6 +45,7 @@ class WorkingTreeTests(unittest.TestCase):
         self.assertFalse(report["clean"])
         self.assertEqual(report["untrackedCount"], 1)
         self.assertEqual(report["dirtyPaths"], ["a.txt", "extra.txt"])
+        self.assertEqual(report["untrackedFiles"], [{"path": "extra.txt", "bytes": 3}])
 
     def test_rename_uses_the_current_path(self):
         subprocess.run(["git", "-C", str(self.repo), "mv", "a.txt", "orders.txt"], check=True)
@@ -66,8 +68,24 @@ class WorkingTreeTests(unittest.TestCase):
         report = node.working_tree(self.repo, 1)
         self.assertIn("changed", report["trackedDiff"])
         self.assertNotIn("secret-untracked", report["trackedDiff"])
+        self.assertNotIn("secret-untracked", json.dumps(report["untrackedFiles"]))
+        self.assertEqual(report["untrackedFiles"], [{"path": "extra.txt", "bytes": len("secret-untracked\n")}])
         self.assertFalse(report["diffTruncated"])
         self.assertEqual(report["untrackedCount"], 1)
+
+    def test_untracked_size_does_not_read_bytes_or_follow_links(self):
+        blob = "x" * 200_000
+        (self.repo / "extra.txt").write_text(blob)
+        outside = Path(self.tmp.name) / "secret"
+        outside.write_text("y" * 1000)
+        (self.repo / "link.txt").symlink_to(outside)
+        report = node.working_tree(self.repo, 1)
+        sizes = {item["path"]: item["bytes"] for item in report["untrackedFiles"]}
+        self.assertEqual(sizes["extra.txt"], 200_000)
+        self.assertEqual(sizes["link.txt"], len(os.fsencode(str(outside))))
+        dumped = json.dumps(report)
+        self.assertNotIn(blob, dumped)
+        self.assertNotIn("y" * 1000, dumped)
 
     def test_large_tracked_diff_is_truncated(self):
         (self.repo / "a.txt").write_text("x" * 80000)

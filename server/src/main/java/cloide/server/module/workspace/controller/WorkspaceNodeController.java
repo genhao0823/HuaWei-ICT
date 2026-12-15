@@ -15,11 +15,13 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/workspace-agent")
 public class WorkspaceNodeController {
     public record Observation(@Positive long generation,@NotNull @Pattern(regexp="running|sleeping|failed") String state) { }
+    public record ReportedFile(@NotBlank @Size(max=256) String path, @Min(0) Long bytes) { }
     public record WorkingTreeReport(@Positive long generation,
             @NotBlank @Pattern(regexp="[0-9a-f]{40}") String headSha,
             boolean clean, @Min(0) int untrackedCount,
             java.util.List<@Size(max=256) String> dirtyPaths,
-            @Size(max=65536) String trackedDiff, boolean diffTruncated) { }
+            @Size(max=65536) String trackedDiff, boolean diffTruncated,
+            @Size(max=32) java.util.List<@Valid ReportedFile> untrackedFiles) { }
     private final AgentAuthenticationService auth;
     private final WorkspaceService workspaces;
 
@@ -43,7 +45,15 @@ public class WorkspaceNodeController {
             @Valid @RequestBody WorkingTreeReport body) {
         auth.authenticate(serverId,token);
         workspaces.reportWorkingTree(serverId, id.toString(), body.generation(), body.headSha(),
-                body.clean(), body.untrackedCount(), body.dirtyPaths(), body.trackedDiff(), body.diffTruncated());
+                body.clean(), body.untrackedCount(), body.dirtyPaths(), body.trackedDiff(), body.diffTruncated(),
+                files(body.untrackedFiles()));
         return ApiResponse.success(null);
+    }
+
+    private static java.util.List<WorkspaceService.UntrackedFile> files(java.util.List<ReportedFile> reported) {
+        if (reported == null) {
+            return null;
+        }
+        return reported.stream().map(file -> new WorkspaceService.UntrackedFile(file.path(), file.bytes())).toList();
     }
 }

@@ -6,6 +6,9 @@ import cloide.server.module.project.service.ProjectAccess;
 import cloide.server.module.project.service.ProjectService.MemberAccessRevoked;
 import cloide.server.module.project.service.ProjectService.NodeUnassigned;
 import cloide.server.module.repository.SourceBaselineService;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -41,14 +44,21 @@ public class WorkspaceService {
     public record Runtime(String id, String hostname, long serverId, long projectId, String desired, long generation,
                           String commitSha) {}
     public record Ticket(String ticket, String origin, long expiresAt) {}
-    /** 所有者可读的最近一次工作树。trackedDiff 只含相对 HEAD 的已跟踪差异；未跟踪文件只有路径。 */
+    /** 未跟踪文件的路径和 lstat 字节数。bytes 为空表示当时没有量到。内容不在这里。 */
+    public record UntrackedFile(String path, Long bytes) {}
+
+    /** 所有者可读的最近一次工作树。trackedDiff 只含相对 HEAD 的已跟踪差异。未跟踪文件给出路径和字节数，内容留在节点。 */
     public record WorkingTree(Long generation, String headSha, Boolean clean, Integer untrackedCount,
-                              String summary, String trackedDiff, Boolean diffTruncated, String recordedCommitSha) {}
+                              String summary, String trackedDiff, Boolean diffTruncated, String recordedCommitSha,
+                              List<UntrackedFile> untrackedFiles) {}
 
     public static final long SESSION_TTL_SECONDS = 1800;
     private static final String LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
     private static final Pattern DOMAIN = Pattern.compile(LABEL + "(?:\\." + LABEL + ")+");
     private static final Pattern TOKEN = Pattern.compile("[A-Za-z0-9_-]{43}");
+    private static final ObjectMapper FILES = new ObjectMapper();
+    private static final TypeReference<List<UntrackedFile>> FILE_LIST = new TypeReference<>() {};
+    private static final int UNTRACKED_FILES = 32;
     private static final RowMapper<Workspace> ROW = (rs, n) -> new Workspace(rs.getString("id"),
             rs.getLong("project_id"), rs.getLong("server_id"), rs.getLong("owner_id"),
             rs.getString("name"), rs.getString("hostname"), rs.getBoolean("active"),rs.getBoolean("managed"),
@@ -322,7 +332,8 @@ public class WorkspaceService {
                 UPDATE workspaces SET snapshot_id=?, repository_id=?, commit_sha=?, binding_generation=?,
                     runtime_generation=?, working_tree_generation=NULL, working_tree_head=NULL,
                     working_tree_clean=NULL, working_tree_untracked=NULL, working_tree_summary=NULL,
-                    working_tree_diff=NULL, working_tree_diff_truncated=NULL, working_tree_at=NULL
+                    working_tree_diff=NULL, working_tree_diff_truncated=NULL, working_tree_untracked_files=NULL,
+                    working_tree_at=NULL
                 WHERE id=?
                 """, baseline.snapshotId(), baseline.repositoryId(), baseline.commitSha(), baseline.generation(),
                 nextGeneration, id);
@@ -373,6 +384,15 @@ public class WorkspaceService {
     @Transactional
     public void reportWorkingTree(long server, String id, long generation, String headSha, boolean clean,
             int untrackedCount, List<String> dirtyPaths, String trackedDiff, boolean diffTruncated) {
+        reportWorkingTree(server, id, generation, headSha, clean, untrackedCount, dirtyPaths, trackedDiff,
+                diffTruncated, null);
+    }
+
+    @Transactional
+    public void reportWorkingTree(long server, String id, long generation, String headSha, boolean clean,
+            int untrackedCount, List<String> dirtyPaths, String trackedDiff, boolean diffTruncated,
+            List<UntrackedFile> untrackedFiles) {
+        List<UntrackedFile> files = checkedFiles(untrackedFiles);
         if (headSha == null || !headSha.matches("[0-9a-f]{40}") || untrackedCount < 0
                 || (trackedDiff != null && trackedDiff.length() > 65536)) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
@@ -389,17 +409,17 @@ public class WorkspaceService {
         jdbc.update("""
                 UPDATE workspaces SET working_tree_generation=?, working_tree_head=?, working_tree_clean=?,
                     working_tree_untracked=?, working_tree_summary=?, working_tree_diff=?,
-                    working_tree_diff_truncated=?, working_tree_at=?
+                    working_tree_diff_truncated=?, working_tree_untracked_files=?, working_tree_at=?
                 WHERE id=? AND server_id=?
                 """, generation, headSha, actuallyClean ? 1 : 0, untrackedCount, summary, storedDiff, truncatedFlag,
-                LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC), id, server);
+                encodeFiles(files), LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC), id, server);
     }
 
     public WorkingTree readWorkingTree(long projectId, String id) {
         Workspace row = visible(projectId, id);
         TreeState tree = workingTree(id);
         return new WorkingTree(tree.generation(), tree.head(), tree.clean(), tree.untracked(), tree.summary(),
-                tree.diff(), tree.diffTruncated(), row.commitSha());
+                tree.diff(), tree.diffTruncated(), row.commitSha(), tree.files());
     }
 
     private Workspace visible(long projectId, String id) {
@@ -429,12 +449,13 @@ public class WorkspaceService {
     }
 
     private record TreeState(Long generation, Boolean clean, Integer untracked, String summary, String head,
-                             String diff, Boolean diffTruncated) { }
+                             String diff, Boolean diffTruncated, List<UntrackedFile> files) { }
 
     private TreeState workingTree(String id) {
         return jdbc.query("""
                 SELECT working_tree_generation, working_tree_clean, working_tree_untracked,
-                       working_tree_summary, working_tree_head, working_tree_diff, working_tree_diff_truncated
+                       working_tree_summary, working_tree_head, working_tree_diff, working_tree_diff_truncated,
+                       working_tree_untracked_files
                 FROM workspaces WHERE id=?
                 """, (rs, n) -> {
                     Integer truncated = rs.getObject("working_tree_diff_truncated", Integer.class);
@@ -446,7 +467,8 @@ public class WorkspaceService {
                         rs.getString("working_tree_summary"),
                         rs.getString("working_tree_head"),
                         rs.getString("working_tree_diff"),
-                        truncated == null ? null : truncated == 1);
+                        truncated == null ? null : truncated == 1,
+                        decodeFiles(rs.getString("working_tree_untracked_files")));
                 }, id).getFirst();
     }
 
@@ -464,6 +486,9 @@ public class WorkspaceService {
             if ("working_tree_dirty".equals(reason) && tree.diffTruncated() != null) {
                 data.put("trackedDiff", tree.diff());
                 data.put("diffTruncated", tree.diffTruncated());
+            }
+            if ("working_tree_dirty".equals(reason) && tree.files() != null) {
+                data.put("untrackedFiles", tree.files());
             }
         }
         return new BusinessException(ErrorCode.WORKSPACE_BASELINE_BLOCKED, data);
@@ -499,6 +524,58 @@ public class WorkspaceService {
         }
         String joined = String.join("\n", clipped);
         return joined.length() > 1024 ? joined.substring(0, 1024) : joined;
+    }
+
+    private static List<UntrackedFile> checkedFiles(List<UntrackedFile> files) {
+        if (files == null) {
+            return null;
+        }
+        if (files.size() > UNTRACKED_FILES) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+        }
+        List<UntrackedFile> copy = new ArrayList<>();
+        for (UntrackedFile file : files) {
+            if (file == null || !safeRelative(file.path()) || (file.bytes() != null && file.bytes() < 0)) {
+                throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+            }
+            copy.add(new UntrackedFile(file.path(), file.bytes()));
+        }
+        return List.copyOf(copy);
+    }
+
+    static boolean safeRelative(String path) {
+        if (path == null || path.isBlank() || path.length() > 256 || path.startsWith("/") || path.startsWith("~")
+                || path.indexOf('\\') >= 0 || path.indexOf('\0') >= 0) {
+            return false;
+        }
+        for (String part : path.split("/", -1)) {
+            if (part.isEmpty() || ".".equals(part) || "..".equals(part)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String encodeFiles(List<UntrackedFile> files) {
+        if (files == null) {
+            return null;
+        }
+        try {
+            return FILES.writeValueAsString(files);
+        } catch (JsonProcessingException invalid) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+        }
+    }
+
+    private static List<UntrackedFile> decodeFiles(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        try {
+            return List.copyOf(FILES.readValue(raw, FILE_LIST));
+        } catch (JsonProcessingException invalid) {
+            throw new IllegalStateException(invalid);
+        }
     }
 
     @Scheduled(fixedDelay = 300000, initialDelay = 300000)

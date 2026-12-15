@@ -998,12 +998,38 @@
           "diffTruncated": {
             "type": "boolean",
             "description": "为 true 时 trackedDiff 不是完整原文。缺省视为 false"
+          },
+          "untrackedFiles": {
+            "type": "array",
+            "maxItems": 32,
+            "nullable": true,
+            "description": "未跟踪文件的路径和 lstat 字节数。缺省表示这次没有采集大小。不包含文件内容。",
+            "items": {
+              "$ref": "#/components/schemas/UntrackedFile"
+            }
+          }
+        }
+      },
+      "UntrackedFile": {
+        "type": "object",
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "nullable": true,
+            "description": "lstat 得到的字节数。符号链接不跟随。量不到时为 null"
           }
         }
       },
       "WorkingTreeView": {
         "type": "object",
-        "description": "最近一次上报的工作树。未上报的字段为 null。未跟踪文件只有路径，内容不在 trackedDiff 里。",
+        "description": "最近一次上报的工作树。未上报的字段为 null。未跟踪文件在 untrackedFiles 里给出路径和字节数，内容不在 trackedDiff 里。旧管理器未采集大小时 untrackedFiles 为 null。",
         "properties": {
           "generation": {
             "type": "integer",
@@ -1041,6 +1067,14 @@
             "nullable": true,
             "pattern": "^[0-9a-f]{40}$",
             "description": "账本上的基线提交。未绑定基线时为 null"
+          },
+          "untrackedFiles": {
+            "type": "array",
+            "nullable": true,
+            "description": "已采集的未跟踪文件路径和字节数。未采集或换基线清除后为 null。不含文件内容。",
+            "items": {
+              "$ref": "#/components/schemas/UntrackedFile"
+            }
           }
         }
       }
