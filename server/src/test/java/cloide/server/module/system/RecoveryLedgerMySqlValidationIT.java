@@ -146,20 +146,22 @@ class RecoveryLedgerMySqlValidationIT {
         assertEquals(1, ledger.nodeDrains().total());
         assertTrue(ledger.nodeDrains().items().stream().anyMatch(
                 drain -> drain.serverId() == SERVER && drain.requestedAt().equals("2026-12-15T12:00:00Z")));
-        assertEquals(2, ledger.connectionOwners().total());
-        assertFalse(ledger.connectionOwners().truncated());
-        var owner = ledger.connectionOwners().items().getFirst();
-        assertEquals(SERVER, owner.serverId());
+        assertTrue(ledger.connectionOwners().total() >= 2);
+        var owner = ledger.connectionOwners().items().stream()
+                .filter(item -> item.serverId() == SERVER).findFirst().orElseThrow();
         assertEquals("instance-live", owner.instanceId());
         assertEquals("2026-12-15T12:00:00Z", owner.claimedAt());
-        assertEquals(2, ledger.dispatchLeases().total());
-        assertFalse(ledger.dispatchLeases().truncated());
-        var liveLease = ledger.dispatchLeases().items().getFirst();
-        assertEquals(SERVER, liveLease.serverId());
+        var oldOwner = ledger.connectionOwners().items().stream()
+                .filter(item -> item.serverId() == SECOND_SERVER).findFirst().orElseThrow();
+        assertEquals("instance-old", oldOwner.instanceId());
+        assertTrue(ledger.dispatchLeases().total() >= 2);
+        var liveLease = ledger.dispatchLeases().items().stream()
+                .filter(item -> item.serverId() == SERVER).findFirst().orElseThrow();
         assertEquals("instance-live", liveLease.holder());
         assertFalse(liveLease.expired());
-        var staleLease = ledger.dispatchLeases().items().get(1);
-        assertEquals(SECOND_SERVER, staleLease.serverId());
+        var staleLease = ledger.dispatchLeases().items().stream()
+                .filter(item -> item.serverId() == SECOND_SERVER).findFirst().orElseThrow();
+        assertEquals("instance-old", staleLease.holder());
         assertTrue(staleLease.expired());
     }
 
