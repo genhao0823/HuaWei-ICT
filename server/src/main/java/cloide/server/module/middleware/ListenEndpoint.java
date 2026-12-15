@@ -4,12 +4,17 @@ import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 /**
- * 备份回执里可选的监听地址。只接受 IPv4 回环或 RFC1918，拒绝域名，避免在校验时做 DNS。
+ * 备份回执里可选的监听地址。接受 IPv4 回环或 RFC1918，也接受 DNS 主机名；这里只做语法校验，不在中控解析 DNS。
+ * 节点拨测时会解析主机名，并要求所有解析结果都是回环或内网地址。
  */
 public final class ListenEndpoint {
     public record Endpoint(String host, int port) {}
+
+    private static final Pattern HOSTNAME = Pattern.compile(
+            "[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*");
 
     private ListenEndpoint() {}
 
@@ -35,9 +40,19 @@ public final class ListenEndpoint {
     }
 
     public static boolean allowed(String host, int port) {
-        if (port < 1 || port > 65535 || host == null) {
+        if (port < 1 || port > 65535 || host == null || host.isEmpty() || host.length() > 253) {
             return false;
         }
+        if (host.chars().allMatch(c -> (c >= '0' && c <= '9') || c == '.')) {
+            return allowedIPv4(host);
+        }
+        if (!HOSTNAME.matcher(host).matches()) {
+            return false;
+        }
+        return host.chars().anyMatch(c -> (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'));
+    }
+
+    private static boolean allowedIPv4(String host) {
         String[] parts = host.split("\\.", -1);
         if (parts.length != 4) {
             return false;

@@ -572,7 +572,7 @@
       "post": {
         "operationId": "recordDependencyConnectionCheck",
         "summary": "请发布所在节点拨一次已上报的监听地址",
-        "description": "请求只带幂等标识。地址取最近一次成功备份回执里的监听地址，结果由节点拨测写入。节点是这个服务最近一次站点发布所在的机器；只有消费者发布时才拨消费者那台。没有这份地址，或这个服务还没有发布到某台节点时拒绝。不表示应用账号已经登录。",
+        "description": "请求只带幂等标识。地址取最近一次成功备份回执里的监听地址，结果由节点拨测写入。监听地址可以是内网或回环 IPv4，或 DNS 主机名；主机名只做语法校验，节点拨测时解析并要求所有解析结果都是回环或内网地址，否则不拨。节点是这个服务最近一次站点发布所在的机器；只有消费者发布时才拨消费者那台。没有这份地址，或这个服务还没有发布到某台节点时拒绝。不表示应用账号已经登录。",
         "requestBody": {
           "required": true,
           "content": {
@@ -983,7 +983,7 @@
           "checkId": { "type": "string", "format": "uuid" },
           "dependencyId": { "type": "integer", "format": "int64" },
           "appServerId": { "type": "integer", "format": "int64", "description": "执行拨测的发布节点" },
-          "listenHost": { "type": "string" },
+          "listenHost": { "type": "string", "description": "冻结的监听 IPv4 或 DNS 主机名，最长 253 字符" },
           "listenPort": { "type": "integer" },
           "status": { "type": "string" },
           "reachable": { "type": "boolean", "nullable": true },

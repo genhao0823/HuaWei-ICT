@@ -58,6 +58,7 @@ final class AcceptanceFixture {
                 script("V93__project_deployment_manifests.sql"),
                 script("V78__project_service_dependencies.sql"),
                 script("V79__project_connection_checks.sql"),
+                script("V97__connection_check_dns_hostname.sql"),
                 script("V69__release_holds.sql"),
                 script("V70__release_migration_phase.sql"),
                 script("V71__service_config_versions.sql"),

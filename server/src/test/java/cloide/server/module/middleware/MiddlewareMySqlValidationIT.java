@@ -87,6 +87,7 @@ class MiddlewareMySqlValidationIT {
     @AfterEach
     void tearDown() {
         SecurityContextHolder.clearContext();
+        jdbcTemplate.update("DELETE FROM project_connection_checks WHERE project_id = ?", PROJECT);
         jdbcTemplate.update("DELETE FROM middleware_upgrade_checks WHERE project_id = ?", PROJECT);
         jdbcTemplate.update("DELETE FROM project_middleware_operations WHERE project_id = ?", PROJECT);
         jdbcTemplate.update("DELETE FROM project_middleware_instances WHERE project_id = ?", PROJECT);
@@ -163,10 +164,32 @@ class MiddlewareMySqlValidationIT {
                 Integer.class));
         assertEquals("datetime(6)", columnType("project_connection_checks", "created_at"));
         assertEquals("char(36)", columnType("project_connection_checks", "check_id"));
-        assertEquals("varchar(64)", columnType("project_connection_checks", "listen_host"));
+        assertEquals("varchar(253)", columnType("project_connection_checks", "listen_host"));
         assertTrue(columnType("project_connection_checks", "reachable").startsWith("tinyint"));
         List<String> uniques = uniqueIndexes("project_connection_checks");
         assertTrue(uniques.contains("uk_project_connection_checks_request"));
+    }
+
+    @Test
+    void v97WidensConnectionCheckListenHostForHostnames() {
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '97' AND success = 1",
+                Integer.class));
+        assertEquals("varchar(253)", columnType("project_connection_checks", "listen_host"));
+        assertEquals("NO", jdbcTemplate.queryForObject("""
+                SELECT is_nullable FROM information_schema.columns
+                WHERE table_schema = DATABASE() AND table_name = 'project_connection_checks' AND column_name = 'listen_host'
+                """, String.class));
+        String host = "a".repeat(253);
+        String checkId = UUID.randomUUID().toString();
+        jdbcTemplate.update("""
+                INSERT INTO project_connection_checks
+                  (check_id,project_id,dependency_id,request_id,actor_id,app_server_id,listen_host,listen_port,
+                   status,deadline,created_at)
+                VALUES (?,?,?,?,?,?,?,?,?,NOW(6),NOW(6))
+                """, checkId, PROJECT, 1L, UUID.randomUUID().toString(), ACTOR, NODE, host, 5432, "queued");
+        assertEquals(host, jdbcTemplate.queryForObject(
+                "SELECT listen_host FROM project_connection_checks WHERE check_id = ?", String.class, checkId));
     }
 
     @Test

@@ -92,6 +92,7 @@
 | V94 | project_coding_tasks.approval_requested_at / approval_expires_at | 编码任务待决变更审批的请求与截止时间。有效期内可批准，超时后自动拒绝并让节点继续；历史行为空值 |
 | V95 | server_upgrade_rollouts、server_upgrade_rollout_nodes | 节点滚动升级批次。按顺序逐台排空、检查在途工作、管理员确认后解除排空并切到下一台；可取消未完成节点 |
 | V96 | project_model_gateway_key_rotations | 项目模型网关 API Key 轮换审计。只记录前后版本、新密钥摘要和末四位掩码，不保存明文或密文 |
+| V97 | project_connection_checks.listen_host | 连接检查监听地址放宽到最长 253 字符，允许备份回执上报 DNS 主机名；节点拨测时解析并要求全部结果在回环或内网 |
 
 ## 3. 关键约束与幂等
 
