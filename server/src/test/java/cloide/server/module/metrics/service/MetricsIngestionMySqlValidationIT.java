@@ -10,6 +10,7 @@ import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
 import cloide.server.module.metrics.dto.MetricsReportPayload;
 import java.math.BigDecimal;
+import java.sql.Statement;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -29,6 +30,8 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ApplicationContextInitializer;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -62,12 +65,21 @@ class MetricsIngestionMySqlValidationIT {
     void setUp() {
         String unique = UUID.randomUUID().toString();
         String host = TEST_PREFIX + unique;
-        jdbcTemplate.update("""
-                INSERT INTO servers
-                (name, host, description, ssh_host, ssh_port, ssh_user, ssh_auth_type)
-                VALUES (?, ?, ?, ?, 22, 'validation', 'password')
-                """, host, host, TEST_PREFIX, host);
-        serverId = jdbcTemplate.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+        // 主键取自本次 INSERT 的生成键；连接池下另起 SELECT LAST_INSERT_ID() 可能换到别的连接。
+        KeyHolder keys = new GeneratedKeyHolder();
+        jdbcTemplate.update(connection -> {
+            var statement = connection.prepareStatement("""
+                    INSERT INTO servers
+                    (name, host, description, ssh_host, ssh_port, ssh_user, ssh_auth_type)
+                    VALUES (?, ?, ?, ?, 22, 'validation', 'password')
+                    """, Statement.RETURN_GENERATED_KEYS);
+            statement.setString(1, host);
+            statement.setString(2, host);
+            statement.setString(3, TEST_PREFIX);
+            statement.setString(4, host);
+            return statement;
+        }, keys);
+        serverId = keys.getKey().longValue();
         assertNotNull(serverId);
     }
 
@@ -143,7 +155,8 @@ class MetricsIngestionMySqlValidationIT {
                 metricsService.report(serverId, UUID.randomUUID().toString(),
                         payload(BASE_COLLECTED_AT.plusSeconds(1)));
             }));
-            assertTrue(newerTransactionLocked.await(5, TimeUnit.SECONDS));
+            assertTrue(newerTransactionLocked.await(5, TimeUnit.SECONDS),
+                    "newer transaction should lock the server row within timeout");
 
             Future<?> older = executor.submit(() -> metricsService.report(
                     serverId, UUID.randomUUID().toString(), payload(BASE_COLLECTED_AT)));
