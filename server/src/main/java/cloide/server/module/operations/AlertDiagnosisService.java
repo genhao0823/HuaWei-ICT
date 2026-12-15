@@ -194,6 +194,19 @@ public class AlertDiagnosisService {
         if ("repair".equals(row.suggestedAction) != (buildNode != null)) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
         }
+        // 和处置接口锁同一行告警，避免两份草案同时接受。同一告警只执行一次。
+        if (jdbc.queryForList(
+                "SELECT alert_id FROM project_alert_scopes WHERE project_id=? AND alert_id=? FOR UPDATE",
+                Long.class, project, alertId).isEmpty()) {
+            throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+        }
+        Integer accepted = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM project_alert_diagnoses
+                WHERE project_id=? AND alert_id=? AND status='accepted'
+                """, Integer.class, project, alertId);
+        if (accepted != null && accepted > 0) {
+            throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
+        }
         UUID release;
         try {
             release = UUID.fromString(row.releaseId);
