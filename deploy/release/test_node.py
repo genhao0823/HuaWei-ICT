@@ -241,6 +241,27 @@ class ReleaseTests(unittest.TestCase):
         self.addCleanup(lambda: setattr(node, "probe", real_probe))
         return calls
 
+    def test_rollback_release_returns_healthy_after_bad_version(self):
+        v1 = archive("index.html", b"orders-ready-v1")
+        self.enqueue(v1)
+        self.run_node()
+        self.assertEqual("healthy", self.central.receipts[-1]["status"])
+        first = os.readlink(self.root / "active")
+        bad = archive("index.html", b"not-ready-bad-v2")
+        self.enqueue(bad)
+        self.run_node()
+        self.assertEqual("failed", self.central.receipts[-1]["status"])
+        self.assertEqual(first, os.readlink(self.root / "active"))
+        self.assertEqual(b"orders-ready-v1", (self.root / "active" / "index.html").read_bytes())
+
+        # 显式回滚是新的代次，装回上一健康字节并重新通过业务探针。
+        self.enqueue(v1)
+        self.run_node()
+        self.assertEqual("healthy", self.central.receipts[-1]["status"])
+        second = os.readlink(self.root / "active")
+        self.assertNotEqual(first, second)
+        self.assertEqual(b"orders-ready-v1", (self.root / "active" / "index.html").read_bytes())
+
     def test_consumer_release_does_not_move_the_http_link(self):
         calls = self.patch_systemctl()
         consumer_probe = "http://127.0.0.1:9/consumer"
