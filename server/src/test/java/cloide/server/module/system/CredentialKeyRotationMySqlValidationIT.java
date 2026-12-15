@@ -1,6 +1,7 @@
 package cloide.server.module.system;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -45,6 +46,8 @@ class CredentialKeyRotationMySqlValidationIT {
     private static final long AI_USER_ID = 910020004L;
     private static final long PROJECT_ID = 910020005L;
     private static final long BOOTSTRAP_ID = 910020006L;
+    private static final String V2_PREFIX = "v2:";
+
     @Autowired
     private JdbcTemplate jdbc;
 
@@ -54,9 +57,15 @@ class CredentialKeyRotationMySqlValidationIT {
     @Autowired
     private CredentialCipher cipher;
 
+    private List<ServerCiphertextRow> existingServers = List.of();
+    private List<AiCiphertextRow> existingAiConfigs = List.of();
+    private List<GatewayCiphertextRow> existingGateways = List.of();
+    private List<BootstrapCiphertextRow> existingBootstrapStates = List.of();
+
     @BeforeEach
     void setUp() {
         cleanup();
+        snapshotExistingCiphertexts();
         SecurityContextHolder.getContext().setAuthentication(
                 new UsernamePasswordAuthenticationToken(
                         new AuthenticatedUser(ACTOR, "admin", "admin", "approved", null, null),
@@ -167,6 +176,9 @@ class CredentialKeyRotationMySqlValidationIT {
                 "project_id", PROJECT_ID));
         assertEquals(bootstrap, ciphertext("auth_bootstrap_state", "bootstrap_token_cipher",
                 "id", BOOTSTRAP_ID));
+
+        cleanup();
+        assertExistingCiphertextsRestoredToLegacyV1();
     }
 
     /** 验证后置表密文损坏时真实 MySQL 事务整体回滚，且清理后不留审计或半轮换数据。 */
@@ -218,6 +230,214 @@ class CredentialKeyRotationMySqlValidationIT {
         jdbc.update("DELETE FROM ai_user_provider_configs WHERE id = ?", AI_CONFIG_ID);
         jdbc.update("DELETE FROM project_model_gateways WHERE project_id = ?", PROJECT_ID);
         jdbc.update("DELETE FROM auth_bootstrap_state WHERE id = ?", BOOTSTRAP_ID);
+        restoreExistingCiphertexts();
+        convertRemainingV2CiphertextsToLegacyV1();
+    }
+
+    /**
+     * 共享 CI 验证库会被其他 IT 复用；先快照非本测试主键的既有密文行，
+     * 避免全库重加密把其他用例的数据永久留在 v2 密钥下。
+     */
+    private void snapshotExistingCiphertexts() {
+        existingServers = jdbc.query("""
+                SELECT id, ssh_password_encrypted, ssh_private_key_encrypted,
+                       ssh_private_key_passphrase_encrypted
+                FROM servers
+                WHERE id <> ?
+                  AND (ssh_password_encrypted IS NOT NULL
+                       OR ssh_private_key_encrypted IS NOT NULL
+                       OR ssh_private_key_passphrase_encrypted IS NOT NULL)
+                """, (rs, row) -> new ServerCiphertextRow(
+                rs.getLong("id"), rs.getString("ssh_password_encrypted"),
+                rs.getString("ssh_private_key_encrypted"),
+                rs.getString("ssh_private_key_passphrase_encrypted")), SERVER_ID);
+        existingAiConfigs = jdbc.query("""
+                SELECT id, api_key_ciphertext FROM ai_user_provider_configs
+                WHERE id <> ? AND api_key_ciphertext IS NOT NULL AND api_key_ciphertext <> ''
+                """, (rs, row) -> new AiCiphertextRow(
+                rs.getLong("id"), rs.getString("api_key_ciphertext")), AI_CONFIG_ID);
+        existingGateways = jdbc.query("""
+                SELECT project_id, api_key_ciphertext FROM project_model_gateways
+                WHERE project_id <> ? AND api_key_ciphertext IS NOT NULL
+                  AND api_key_ciphertext <> ''
+                """, (rs, row) -> new GatewayCiphertextRow(
+                rs.getLong("project_id"), rs.getString("api_key_ciphertext")), PROJECT_ID);
+        existingBootstrapStates = jdbc.query("""
+                SELECT id, bootstrap_token_cipher FROM auth_bootstrap_state
+                WHERE id <> ? AND bootstrap_token_cipher IS NOT NULL
+                  AND bootstrap_token_cipher <> ''
+                """, (rs, row) -> new BootstrapCiphertextRow(
+                rs.getLong("id"), rs.getString("bootstrap_token_cipher")), BOOTSTRAP_ID);
+    }
+
+    private void restoreExistingCiphertexts() {
+        for (ServerCiphertextRow snapshot : existingServers) {
+            ServerCiphertextRow current = jdbc.query("""
+                    SELECT id, ssh_password_encrypted, ssh_private_key_encrypted,
+                           ssh_private_key_passphrase_encrypted
+                    FROM servers WHERE id = ?
+                    """, (rs, row) -> new ServerCiphertextRow(
+                    rs.getLong("id"), rs.getString("ssh_password_encrypted"),
+                    rs.getString("ssh_private_key_encrypted"),
+                    rs.getString("ssh_private_key_passphrase_encrypted")), snapshot.id())
+                    .stream().findFirst().orElse(null);
+            if (current != null && !current.equals(snapshot)) {
+                jdbc.update("""
+                        UPDATE servers
+                        SET ssh_password_encrypted=?, ssh_private_key_encrypted=?,
+                            ssh_private_key_passphrase_encrypted=?
+                        WHERE id=?
+                        """, snapshot.password(), snapshot.privateKey(), snapshot.passphrase(),
+                        snapshot.id());
+            }
+        }
+        for (AiCiphertextRow snapshot : existingAiConfigs) {
+            String current = jdbc.queryForObject(
+                    "SELECT api_key_ciphertext FROM ai_user_provider_configs WHERE id = ?",
+                    String.class, snapshot.id());
+            if (!snapshot.ciphertext().equals(current)) {
+                jdbc.update("""
+                        UPDATE ai_user_provider_configs SET api_key_ciphertext=? WHERE id=?
+                        """, snapshot.ciphertext(), snapshot.id());
+            }
+        }
+        for (GatewayCiphertextRow snapshot : existingGateways) {
+            String current = jdbc.queryForObject(
+                    "SELECT api_key_ciphertext FROM project_model_gateways WHERE project_id = ?",
+                    String.class, snapshot.projectId());
+            if (!snapshot.ciphertext().equals(current)) {
+                jdbc.update("""
+                        UPDATE project_model_gateways SET api_key_ciphertext=? WHERE project_id=?
+                        """, snapshot.ciphertext(), snapshot.projectId());
+            }
+        }
+        for (BootstrapCiphertextRow snapshot : existingBootstrapStates) {
+            String current = jdbc.queryForObject(
+                    "SELECT bootstrap_token_cipher FROM auth_bootstrap_state WHERE id = ?",
+                    String.class, snapshot.id());
+            if (!snapshot.ciphertext().equals(current)) {
+                jdbc.update("""
+                        UPDATE auth_bootstrap_state SET bootstrap_token_cipher=? WHERE id=?
+                        """, snapshot.ciphertext(), snapshot.id());
+            }
+        }
+    }
+
+    /**
+     * 兜底：本类若在空库上首个运行，Spring 启动期的 BootstrapTokenServiceImpl 会用
+     * 当前 v2 配置生成 auth_bootstrap_state 行；清理时用当前密钥环解密并改回与应用
+     * 默认 application-test.yml 一致的 v1 密钥，防止后续默认 v1 的 IT 无法解密。
+     */
+    private void convertRemainingV2CiphertextsToLegacyV1() {
+        CredentialCipher legacy = legacyCipher();
+        List<ServerCiphertextRow> servers = jdbc.query("""
+                SELECT id, ssh_password_encrypted, ssh_private_key_encrypted,
+                       ssh_private_key_passphrase_encrypted
+                FROM servers
+                """, (rs, row) -> new ServerCiphertextRow(
+                rs.getLong("id"), rs.getString("ssh_password_encrypted"),
+                rs.getString("ssh_private_key_encrypted"),
+                rs.getString("ssh_private_key_passphrase_encrypted")));
+        for (ServerCiphertextRow row : servers) {
+            String password = toLegacyV1(row.password(),
+                    value -> cipher.decrypt(row.id(), "ssh_password", value),
+                    value -> legacy.encrypt(row.id(), "ssh_password", value));
+            String privateKey = toLegacyV1(row.privateKey(),
+                    value -> cipher.decrypt(row.id(), "ssh_private_key", value),
+                    value -> legacy.encrypt(row.id(), "ssh_private_key", value));
+            String passphrase = toLegacyV1(row.passphrase(),
+                    value -> cipher.decrypt(row.id(), "ssh_private_key_passphrase", value),
+                    value -> legacy.encrypt(row.id(), "ssh_private_key_passphrase", value));
+            if (!java.util.Objects.equals(password, row.password())
+                    || !java.util.Objects.equals(privateKey, row.privateKey())
+                    || !java.util.Objects.equals(passphrase, row.passphrase())) {
+                jdbc.update("""
+                        UPDATE servers
+                        SET ssh_password_encrypted=?, ssh_private_key_encrypted=?,
+                            ssh_private_key_passphrase_encrypted=?
+                        WHERE id=?
+                        """, password, privateKey, passphrase, row.id());
+            }
+        }
+        List<AiLegacyRow> aiConfigs = jdbc.query("""
+                SELECT id, user_id, api_key_ciphertext FROM ai_user_provider_configs
+                """, (rs, row) -> new AiLegacyRow(
+                rs.getLong("id"), rs.getLong("user_id"), rs.getString("api_key_ciphertext")));
+        for (AiLegacyRow row : aiConfigs) {
+            if (isV2Ciphertext(row.ciphertext())) {
+                String plaintext = cipher.decryptForUser(row.userId(), row.ciphertext());
+                String updated = legacy.encryptForUser(row.userId(), plaintext);
+                jdbc.update("""
+                        UPDATE ai_user_provider_configs SET api_key_ciphertext=? WHERE id=?
+                        """, updated, row.id());
+            }
+        }
+        List<GatewayLegacyRow> gateways = jdbc.query("""
+                SELECT project_id, api_key_ciphertext FROM project_model_gateways
+                """, (rs, row) -> new GatewayLegacyRow(
+                rs.getLong("project_id"), rs.getString("api_key_ciphertext")));
+        for (GatewayLegacyRow row : gateways) {
+            if (isV2Ciphertext(row.ciphertext())) {
+                String plaintext = cipher.decryptForProject(row.projectId(), row.ciphertext());
+                String updated = legacy.encryptForProject(row.projectId(), plaintext);
+                jdbc.update("""
+                        UPDATE project_model_gateways SET api_key_ciphertext=? WHERE project_id=?
+                        """, updated, row.projectId());
+            }
+        }
+        List<BootstrapCiphertextRow> bootstrapRows = jdbc.query("""
+                SELECT id, bootstrap_token_cipher FROM auth_bootstrap_state
+                """, (rs, row) -> new BootstrapCiphertextRow(
+                rs.getLong("id"), rs.getString("bootstrap_token_cipher")));
+        for (BootstrapCiphertextRow row : bootstrapRows) {
+            if (isV2Ciphertext(row.ciphertext())) {
+                String plaintext = cipher.decryptForBootstrap(row.ciphertext());
+                String updated = legacy.encryptForBootstrap(plaintext);
+                jdbc.update("""
+                        UPDATE auth_bootstrap_state SET bootstrap_token_cipher=? WHERE id=?
+                        """, updated, row.id());
+            }
+        }
+    }
+
+    private static String toLegacyV1(String current, java.util.function.Function<String, String> decrypt,
+            java.util.function.Function<String, String> encrypt) {
+        return isV2Ciphertext(current) ? encrypt.apply(decrypt.apply(current)) : current;
+    }
+
+    private static boolean isV2Ciphertext(String ciphertext) {
+        return ciphertext != null && !ciphertext.isBlank()
+                && ciphertext.startsWith(V2_PREFIX);
+    }
+
+    private void assertExistingCiphertextsRestoredToLegacyV1() {
+        CredentialCipher legacy = legacyCipher();
+        List<String> bootstrapCiphertexts = jdbc.queryForList("""
+                SELECT bootstrap_token_cipher FROM auth_bootstrap_state
+                WHERE bootstrap_token_cipher IS NOT NULL AND bootstrap_token_cipher <> ''
+                """, String.class);
+        for (String envelope : bootstrapCiphertexts) {
+            assertFalse(envelope.startsWith(V2_PREFIX));
+            legacy.decryptForBootstrap(envelope);
+        }
+        assertEquals(0, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM auth_bootstrap_state
+                WHERE bootstrap_token_cipher LIKE 'v2:%'
+                """, Integer.class));
+        assertEquals(0, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM servers
+                WHERE ssh_password_encrypted LIKE 'v2:%'
+                   OR ssh_private_key_encrypted LIKE 'v2:%'
+                   OR ssh_private_key_passphrase_encrypted LIKE 'v2:%'
+                """, Integer.class));
+        assertEquals(0, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM ai_user_provider_configs
+                WHERE api_key_ciphertext LIKE 'v2:%'
+                """, Integer.class));
+        assertEquals(0, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM project_model_gateways
+                WHERE api_key_ciphertext LIKE 'v2:%'
+                """, Integer.class));
     }
 
     private void seedFourTables(boolean corruptBootstrap) {
@@ -279,6 +499,25 @@ class CredentialKeyRotationMySqlValidationIT {
         return jdbc.queryForObject(
                 "SELECT " + column + " FROM " + table + " WHERE " + keyColumn + "=?",
                 String.class, key);
+    }
+
+    private record ServerCiphertextRow(long id, String password, String privateKey,
+            String passphrase) {
+    }
+
+    private record AiCiphertextRow(long id, String ciphertext) {
+    }
+
+    private record GatewayCiphertextRow(long projectId, String ciphertext) {
+    }
+
+    private record BootstrapCiphertextRow(long id, String ciphertext) {
+    }
+
+    private record AiLegacyRow(long id, long userId, String ciphertext) {
+    }
+
+    private record GatewayLegacyRow(long projectId, String ciphertext) {
     }
 
     static final class TargetDatabaseGuard
