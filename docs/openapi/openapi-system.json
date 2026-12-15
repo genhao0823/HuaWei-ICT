@@ -312,7 +312,7 @@
           "recovery"
         ],
         "summary": "Read the database ledger before leaving recovery mode",
-        "description": "Platform administrators read unfinished runs, releases, source syncs, middleware operations, merge runs, coding tasks, connection checks, application auth checks, active node drains, revoked agent token server ids, the latest healthy release recorded for each target and delivery link, workspaces that would resume or still hold an unexpired credential, and a database footprint: the latest successful schema version, row counts, project-environment assignments, and whether each live server is revoked, claimed, or unclaimed. http and consumer each keep their own newest healthy release. An unfinished release names its environment, service, and delivery link, so an open consumer is not labeled as the open site release. Connection checks include queued, accepted, and uncertain rows with only the dependency id, not hostnames. Application auth checks include queued, accepted, and uncertain rows with only the dependency id and executing middleware server id, not instance paths, credential values, or authentication details. Node drains list server id, requester, and UTC request time. Row counts are table rows, not backup bytes. schemaInstalledAt is the Flyway installed_on clock, not downtime or the recovery point. The response does not include logs, prompts, evidence bodies, token secrets, credential hashes, or hostnames. Redis sessions, live node connections, and changes that happened on the source after the backup are absent. Reading this ledger does not resume dispatch.",
+        "description": "Platform administrators read unfinished runs, releases, source syncs, middleware operations, merge runs, coding tasks, connection checks, application auth checks, active node drains, recorded node connection ownership rows, recorded node dispatch leases, revoked agent token server ids, the latest healthy release recorded for each target and delivery link, workspaces that would resume or still hold an unexpired credential, and a database footprint: the latest successful schema version, row counts, project-environment assignments, and whether each live server is revoked, claimed, or unclaimed. http and consumer each keep their own newest healthy release. An unfinished release names its environment, service, and delivery link, so an open consumer is not labeled as the open site release. Connection checks include queued, accepted, and uncertain rows with only the dependency id, not hostnames. Application auth checks include queued, accepted, and uncertain rows with only the dependency id and executing middleware server id, not instance paths, credential values, or authentication details. Node drains list server id, requester, and UTC request time. Connection owners are database rows from node_connection_owners (server id, central instance id, UTC claim time) and are not live socket status; dispatch leases are database rows from node_dispatch_leases (server id, holder, UTC expiry, and whether expired at read time) and do not resume dispatch. Row counts are table rows, not backup bytes. schemaInstalledAt is the Flyway installed_on clock, not downtime or the recovery point. The response does not include logs, prompts, evidence bodies, token secrets, credential hashes, or hostnames. Redis sessions, live node connections beyond recorded ownership rows, and changes that happened on the source after the backup are absent. Reading this ledger does not resume dispatch.",
         "operationId": "getRecoveryLedger",
         "security": [
           {
@@ -719,6 +719,8 @@
           "connectionChecks",
           "authChecks",
           "nodeDrains",
+          "connectionOwners",
+          "dispatchLeases",
           "deployments",
           "workspaceHolds",
           "footprint"
@@ -742,6 +744,8 @@
           "connectionChecks": { "$ref": "#/components/schemas/RecoveryBucket" },
           "authChecks": { "$ref": "#/components/schemas/RecoveryBucket" },
           "nodeDrains": { "$ref": "#/components/schemas/NodeDrains" },
+          "connectionOwners": { "$ref": "#/components/schemas/ConnectionOwners" },
+          "dispatchLeases": { "$ref": "#/components/schemas/DispatchLeases" },
           "deployments": { "$ref": "#/components/schemas/RecordedDeployments" },
           "workspaceHolds": { "$ref": "#/components/schemas/WorkspaceHolds" },
           "footprint": { "$ref": "#/components/schemas/RecoveryFootprint" }
@@ -899,6 +903,49 @@
           "serverId": { "type": "integer", "format": "int64" },
           "requestedBy": { "type": "integer", "format": "int64" },
           "requestedAt": { "type": "string", "description": "UTC time written with Z." }
+        }
+      },
+      "ConnectionOwners": {
+        "type": "object",
+        "required": ["total", "truncated", "items"],
+        "properties": {
+          "total": { "type": "integer", "format": "int64" },
+          "truncated": { "type": "boolean" },
+          "items": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ConnectionOwner" }
+          }
+        }
+      },
+      "ConnectionOwner": {
+        "type": "object",
+        "required": ["serverId", "instanceId", "claimedAt"],
+        "properties": {
+          "serverId": { "type": "integer", "format": "int64" },
+          "instanceId": { "type": "string", "description": "Central instance holding the recorded connection row." },
+          "claimedAt": { "type": "string", "description": "UTC time written with Z." }
+        }
+      },
+      "DispatchLeases": {
+        "type": "object",
+        "required": ["total", "truncated", "items"],
+        "properties": {
+          "total": { "type": "integer", "format": "int64" },
+          "truncated": { "type": "boolean" },
+          "items": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/DispatchLease" }
+          }
+        }
+      },
+      "DispatchLease": {
+        "type": "object",
+        "required": ["serverId", "holder", "leasedUntil", "expired"],
+        "properties": {
+          "serverId": { "type": "integer", "format": "int64" },
+          "holder": { "type": "string", "description": "Central instance holding the dispatch lease row." },
+          "leasedUntil": { "type": "string", "description": "UTC lease expiry time written with Z." },
+          "expired": { "type": "boolean", "description": "Computed when the ledger is read; does not resume dispatch." }
         }
       },
       "RevokedAgentTokens": {

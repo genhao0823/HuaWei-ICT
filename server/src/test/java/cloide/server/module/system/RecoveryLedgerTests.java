@@ -73,6 +73,8 @@ class RecoveryLedgerTests {
             var migrations = new ResourceDatabasePopulator();
             for (String file : List.of(
                     "V39__create_project_runs.sql",
+                    "V47__node_connection_ownership.sql",
+                    "V75__node_dispatch_leases.sql",
                     "V41__browser_workspaces.sql",
                     "V42__project_artifacts_and_releases.sql",
                     "V43__project_coding_tasks.sql", "V94__coding_approval_expiry.sql",
@@ -221,6 +223,16 @@ class RecoveryLedgerTests {
                         '2026-12-14 09:00:00','2026-12-14 08:12:00',NULL,'2026-12-14 08:12:05')
                 """);
         jdbc.update("""
+                INSERT INTO node_connection_owners(server_id,instance_id,session_id,claimed_at)
+                VALUES (9,'instance-live','session-9','2026-12-14 08:04:00'),
+                       (10,'instance-old','session-10','2026-12-14 08:07:00')
+                """);
+        jdbc.update("""
+                INSERT INTO node_dispatch_leases(server_id,holder,leased_until)
+                VALUES (9,'instance-live','2023-11-14 23:00:00'),
+                       (10,'instance-old','2023-11-14 22:13:00')
+                """);
+        jdbc.update("""
                 INSERT INTO server_drains(server_id,requested_by,requested_at)
                 VALUES (10,2,'2026-12-14 08:06:00')
                 """);
@@ -275,6 +287,22 @@ class RecoveryLedgerTests {
                 .andExpect(jsonPath("$.data.nodeDrains.items[0].serverId").value(10))
                 .andExpect(jsonPath("$.data.nodeDrains.items[0].requestedBy").value(2))
                 .andExpect(jsonPath("$.data.nodeDrains.items[0].requestedAt").value("2026-12-14T08:06:00Z"))
+                .andExpect(jsonPath("$.data.connectionOwners.total").value(2))
+                .andExpect(jsonPath("$.data.connectionOwners.truncated").value(false))
+                .andExpect(jsonPath("$.data.connectionOwners.items[0].serverId").value(9))
+                .andExpect(jsonPath("$.data.connectionOwners.items[0].instanceId").value("instance-live"))
+                .andExpect(jsonPath("$.data.connectionOwners.items[0].claimedAt").value("2026-12-14T08:04:00Z"))
+                .andExpect(jsonPath("$.data.connectionOwners.items[1].serverId").value(10))
+                .andExpect(jsonPath("$.data.connectionOwners.items[1].instanceId").value("instance-old"))
+                .andExpect(jsonPath("$.data.dispatchLeases.total").value(2))
+                .andExpect(jsonPath("$.data.dispatchLeases.truncated").value(false))
+                .andExpect(jsonPath("$.data.dispatchLeases.items[0].serverId").value(9))
+                .andExpect(jsonPath("$.data.dispatchLeases.items[0].holder").value("instance-live"))
+                .andExpect(jsonPath("$.data.dispatchLeases.items[0].leasedUntil").value("2023-11-14T23:00:00Z"))
+                .andExpect(jsonPath("$.data.dispatchLeases.items[0].expired").value(false))
+                .andExpect(jsonPath("$.data.dispatchLeases.items[1].serverId").value(10))
+                .andExpect(jsonPath("$.data.dispatchLeases.items[1].holder").value("instance-old"))
+                .andExpect(jsonPath("$.data.dispatchLeases.items[1].expired").value(true))
                 .andExpect(jsonPath("$.data.deployments.total").value(1))
                 .andExpect(jsonPath("$.data.deployments.items[0].releaseId").value("rel-done"))
                 .andExpect(jsonPath("$.data.deployments.items[0].sha256").value(CURRENT_DIGEST))
