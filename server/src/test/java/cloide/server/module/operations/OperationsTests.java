@@ -178,6 +178,10 @@ class OperationsTests {
     @AfterEach void logout() { SecurityContextHolder.clearContext(); }
 
     private String release(int generation,String status,String claimed,String reported,String previous) {
+        return release(generation, status, claimed, reported, previous, "http");
+    }
+
+    private String release(int generation,String status,String claimed,String reported,String previous,String delivery) {
         String id=UUID.randomUUID().toString(), artifact=UUID.randomUUID().toString();
         jdbc.update("""
                 INSERT INTO project_artifacts(id,project_id,run_id,repository,commit_sha,kind,sha256,byte_count,uploaded_by,created_at)
@@ -186,9 +190,9 @@ class OperationsTests {
                 artifact,UUID.randomUUID().toString(),Integer.toString(generation).repeat(40),Integer.toString(generation).repeat(64));
         jdbc.update("""
                 INSERT INTO project_releases(id,request_id,project_id,environment,service,server_id,generation,action,
-                artifact_id,previous_healthy_id,status,requested_by,created_at,claimed_at,reported_at)
-                VALUES(?,?,10,'test','api',11,?,'deploy',?,?,?,2,?,?,?)
-                """,id,UUID.randomUUID().toString(),generation,artifact,previous,status,claimed,claimed,reported);
+                artifact_id,previous_healthy_id,status,requested_by,created_at,claimed_at,reported_at,delivery)
+                VALUES(?,?,10,'test','api',11,?,'deploy',?,?,?,2,?,?,?,?)
+                """,id,UUID.randomUUID().toString(),generation,artifact,previous,status,claimed,claimed,reported,delivery);
         return id;
     }
     private void login(long id) {
@@ -199,10 +203,12 @@ class OperationsTests {
     @Test void frozenAttributionAndEvidenceDistinguishCurrentHealthyFromDesiredAndTimeCorrelation() throws Exception {
         mvc.perform(get(OPS+"/topology")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data[1].healthyRelease").value(current))
-                .andExpect(jsonPath("$.data[1].desiredRelease").value(later));
+                .andExpect(jsonPath("$.data[1].desiredRelease").value(later))
+                .andExpect(jsonPath("$.data[1].delivery").value("http"));
         mvc.perform(get(OPS+"/alerts/51")).andExpect(status().isOk()).andExpect(jsonPath("$.data.nearby.length()").value(2))
                 .andExpect(jsonPath("$.data.nearby[0].id").value(later))
                 .andExpect(jsonPath("$.data.healthyAtAlert[0].id").value(current))
+                .andExpect(jsonPath("$.data.healthyAtAlert[0].delivery").value("http"))
                 .andExpect(jsonPath("$.data.actions.length()").value(0))
                 .andExpect(jsonPath("$.data.recoveries.length()").value(1))
                 .andExpect(jsonPath("$.data.recoveries[0].operationId").value("44444444-4444-4444-4444-444444444444"))
@@ -215,6 +221,33 @@ class OperationsTests {
         mvc.perform(get("/api/projects/20/operations/alerts/51")).andExpect(status().isNotFound());
         mvc.perform(get("/api/projects/20/operations/alerts")).andExpect(jsonPath("$.data.length()").value(0));
         mvc.perform(get(OPS+"/alerts")).andExpect(status().isNotFound());
+    }
+
+    @Test void consumerHealthyLeavesTheHttpReleaseInTheServingLists() throws Exception {
+        String consumer = release(4, "healthy", "2026-11-12 09:50:00", "2026-11-12 09:50:00", current, "consumer");
+        mvc.perform(get(OPS + "/alerts/51")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.healthyAtAlert[?(@.delivery=='http')].id",
+                        org.hamcrest.Matchers.contains(current)))
+                .andExpect(jsonPath("$.data.healthyAtAlert[?(@.delivery=='consumer')].id",
+                        org.hamcrest.Matchers.contains(consumer)))
+                .andExpect(jsonPath("$.data.nearby[?(@.id=='" + consumer + "')].delivery",
+                        org.hamcrest.Matchers.contains("consumer")));
+        mvc.perform(get(OPS + "/topology")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[?(@.serverId==11 && @.delivery=='http')].healthyRelease",
+                        org.hamcrest.Matchers.contains(current)))
+                .andExpect(jsonPath("$.data[?(@.serverId==11 && @.delivery=='http')].desiredRelease",
+                        org.hamcrest.Matchers.contains(later)))
+                .andExpect(jsonPath("$.data[?(@.serverId==11 && @.delivery=='consumer')].healthyRelease",
+                        org.hamcrest.Matchers.contains(consumer)))
+                .andExpect(jsonPath("$.data[?(@.serverId==11 && @.delivery=='consumer')].desiredRelease",
+                        org.hamcrest.Matchers.contains(consumer)));
+        login(3);
+        mvc.perform(post(OPS + "/alerts/51/diagnoses").contentType("application/json")
+                        .content("{\"requestId\":\"" + UUID.randomUUID() + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.suggestedAction").value("repair"))
+                .andExpect(jsonPath("$.data.releaseId").value(current))
+                .andExpect(jsonPath("$.data.summary", org.hamcrest.Matchers.containsString("投递方式 http")));
     }
 
     @Test void topologyListsRegisteredMiddlewareAndDiskAlertsNameThatNode() throws Exception {

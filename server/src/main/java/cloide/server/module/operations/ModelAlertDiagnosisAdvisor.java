@@ -58,8 +58,9 @@ public class ModelAlertDiagnosisAdvisor implements AlertDiagnosisAdvisor {
     }
 
     private static AlertReleaseFacts.Candidate candidate(OperationsService.Change change, String place) {
+        String delivery = change.delivery() == null || change.delivery().isBlank() ? "http" : change.delivery();
         return new AlertReleaseFacts.Candidate(change.id(), change.service(), change.status(), change.commitSha(),
-                change.previousHealthyId(), place);
+                change.previousHealthyId(), delivery, place);
     }
 
     private static String number(BigDecimal value) {
