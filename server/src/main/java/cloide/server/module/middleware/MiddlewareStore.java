@@ -2,6 +2,7 @@ package cloide.server.module.middleware;
 
 import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
+import cloide.server.module.server.service.ServerDrains;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.sql.ResultSet;
@@ -103,6 +104,10 @@ class MiddlewareStore {
                 + " FROM project_middleware_operations WHERE server_id=? AND operation_id=? FOR UPDATE",
                 operationRow(), serverId, operationId)
                 .stream().findFirst().orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    }
+
+    boolean draining(long serverId) {
+        return ServerDrains.active(jdbc, serverId);
     }
 
     Optional<MiddlewareOperation> lockNext(long serverId) {

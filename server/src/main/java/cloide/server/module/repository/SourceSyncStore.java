@@ -2,6 +2,7 @@ package cloide.server.module.repository;
 
 import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
+import cloide.server.module.server.service.ServerDrains;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -58,6 +59,10 @@ public class SourceSyncStore {
     /** 不持锁读取目标节点上的同步，供授权/下载先锁定绑定行再锁定同步行。 */
     SourceSync readForNode(long serverId, String syncId) {
         return required(jdbc.query(COLUMNS + " WHERE server_id = ? AND sync_id = ?", ROW, serverId, syncId));
+    }
+
+    public boolean draining(long serverId) {
+        return ServerDrains.active(jdbc, serverId);
     }
 
     /** 中控待准备队列：最旧的 queued 优先，锁行防止两个调度实例重复生成。 */

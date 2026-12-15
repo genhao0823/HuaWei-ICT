@@ -60,7 +60,8 @@ class ReleaseServiceTests {
                 new ClassPathResource("db/migration/V85__artifact_source_toolchains.sql"),
                 new ClassPathResource("db/migration/V86__release_authorizations.sql"),
                 new ClassPathResource("db/migration/V78__project_service_dependencies.sql"),
-                new ClassPathResource("db/migration/V79__project_connection_checks.sql")).execute(source);
+                new ClassPathResource("db/migration/V79__project_connection_checks.sql"),
+                new ClassPathResource("db/migration/V87__server_drains.sql")).execute(source);
         jdbc = new JdbcTemplate(source);
         jdbc.execute("CREATE TABLE servers(id BIGINT,deleted INTEGER)");
         jdbc.execute("CREATE TABLE project_nodes(project_id BIGINT,server_id BIGINT, environment VARCHAR)");
@@ -265,6 +266,51 @@ class ReleaseServiceTests {
                 UUID.fromString(billing.id()), 11L, "billing")));
         assertNotEquals(other.id(), again.id());
         assertEquals("queued", again.status());
+    }
+
+    @Test void drainingNodeRefusesNewGenerationsAndLetsAnApplyingReleaseFinish() throws Exception {
+        var a = upload("a");
+        var first = commit(() -> releases.deploy(1, "test", request(a, 11)));
+        commit(() -> releases.claim(11, null, null, null));
+        report(11, first, "healthy");
+        var secondRequest = request(a, 11);
+        var second = commit(() -> releases.deploy(1, "test", secondRequest));
+        commit(() -> releases.claim(11, null, null, null));
+        report(11, second, "healthy");
+        drain(11);
+        Long generation = jdbc.queryForObject("""
+                SELECT generation FROM release_targets
+                WHERE project_id=1 AND environment='test' AND service='orders'
+                """, Long.class);
+        var blocked = assertThrows(BusinessException.class,
+                () -> commit(() -> releases.deploy(1, "test", request(a, 11))));
+        assertEquals(new ReleaseService.NodeDrain(11L, "node_draining"), blocked.getData());
+        var undo = assertThrows(BusinessException.class, () -> commit(() -> releases.rollback(1, "test", second.id(),
+                new ReleaseService.Retry(UUID.randomUUID()))));
+        assertEquals(new ReleaseService.NodeDrain(11L, "node_draining"), undo.getData());
+        assertEquals(generation, jdbc.queryForObject("""
+                SELECT generation FROM release_targets
+                WHERE project_id=1 AND environment='test' AND service='orders'
+                """, Long.class));
+        assertEquals(second.id(), commit(() -> releases.deploy(1, "test", secondRequest)).id());
+        jdbc.update("DELETE FROM server_drains WHERE server_id=11");
+        var waiting = commit(() -> releases.deploy(1, "test", request(a, 11)));
+        drain(11);
+        assertNull(commit(() -> releases.claim(11, null, null, null)));
+        assertEquals("cancelled", releases.list(1, "test").stream()
+                .filter(r -> r.id().equals(waiting.id())).findFirst().orElseThrow().status());
+        jdbc.update("DELETE FROM server_drains WHERE server_id=11");
+        var applying = commit(() -> releases.deploy(1, "test", request(a, 11)));
+        assertEquals("applying", commit(() -> releases.claim(11, null, null, null)).status());
+        drain(11);
+        assertEquals(applying.id(), commit(() -> releases.claim(11, null, null, null)).id());
+        assertEquals("applying", releases.list(1, "test").stream()
+                .filter(r -> r.id().equals(applying.id())).findFirst().orElseThrow().status());
+    }
+
+    private void drain(long server) {
+        jdbc.update("INSERT INTO server_drains(server_id,requested_by,requested_at) VALUES (?,?,?)",
+                server, 5L, LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
     }
 
     @Test void mismatchedArchitectureLeavesTheRunningVersionInPlace() throws Exception {

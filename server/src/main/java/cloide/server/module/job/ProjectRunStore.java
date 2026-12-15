@@ -2,6 +2,7 @@ package cloide.server.module.job;
 
 import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
+import cloide.server.module.server.service.ServerDrains;
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;
 import com.fasterxml.jackson.databind.annotation.JsonNaming;
 import java.time.LocalDateTime;
@@ -69,6 +70,10 @@ class ProjectRunStore {
 
     ProjectRun lockForNode(long serverId, String jobId) {
         return required(jdbc.query(COLUMNS + " WHERE server_id = ? AND job_id = ? FOR UPDATE", ROW, serverId, jobId));
+    }
+
+    boolean draining(long serverId) {
+        return ServerDrains.active(jdbc, serverId);
     }
 
     Optional<ProjectRun> lockNext(long serverId) {

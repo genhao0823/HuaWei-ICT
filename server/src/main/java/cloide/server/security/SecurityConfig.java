@@ -129,6 +129,7 @@ public class SecurityConfig {
                         .requestMatchers("/api/servers/*/ssh/**").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.PUT, "/api/servers/*").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.DELETE, "/api/servers/*").hasRole("ADMIN")
+                        .requestMatchers("/api/servers/*/drain").hasRole("ADMIN")
                         // 告警规则创建、更新和删除需要 admin 角色。
                         .requestMatchers(HttpMethod.POST, "/api/alerts/rules").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.PUT, "/api/alerts/rules/*").hasRole("ADMIN")
