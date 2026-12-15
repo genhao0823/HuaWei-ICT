@@ -75,7 +75,8 @@ class OperationsTests {
                     "V97__connection_check_dns_hostname.sql",
                     "V87__server_drains.sql",
                     "V80__project_alert_diagnoses.sql","V81__alert_diagnosis_log_excerpt.sql",
-                    "V82__alert_diagnosis_metric_excerpt.sql","V83__alert_diagnosis_recovery_excerpt.sql")) {
+                    "V82__alert_diagnosis_metric_excerpt.sql","V83__alert_diagnosis_recovery_excerpt.sql",
+                    "V101__project_runtime_observations.sql")) {
                 migrations.addScript(new ClassPathResource("db/migration/"+file));
             }
             migrations.execute(db);
@@ -107,10 +108,11 @@ class OperationsTests {
         @Bean ArtifactService artifacts() { return org.mockito.Mockito.mock(ArtifactService.class); }
         @Bean MetricsService metrics() { return org.mockito.Mockito.mock(MetricsService.class); }
         @Bean AlertDiagnosisAdvisor advisor() {
-            return (actor, detail, excerpt, metrics, recovery) -> {
+            return (actor, detail, excerpt, metrics, recovery, runtime) -> {
                 modelExcerpt.set(excerpt);
                 modelMetrics.set(metrics);
                 modelRecovery.set(recovery);
+                modelRuntime.set(runtime);
                 if (modelFails.get()) {
                     throw new IllegalStateException("model down");
                 }
@@ -125,6 +127,7 @@ class OperationsTests {
     static final AtomicReference<String> modelExcerpt = new AtomicReference<>();
     static final AtomicReference<String> modelMetrics = new AtomicReference<>();
     static final AtomicReference<String> modelRecovery = new AtomicReference<>();
+    static final AtomicReference<String> modelRuntime = new AtomicReference<>();
 
     @Autowired JdbcTemplate jdbc;
     @Autowired OperationsController controller;
@@ -173,6 +176,7 @@ class OperationsTests {
         modelExcerpt.set(null);
         modelMetrics.set(null);
         modelRecovery.set(null);
+        modelRuntime.set(null);
         org.mockito.Mockito.when(metrics.latestResources(org.mockito.ArgumentMatchers.any()))
                 .thenReturn(Optional.empty());
     }
@@ -582,6 +586,7 @@ class OperationsTests {
                 .andExpect(jsonPath("$.data.logExcerpt").value(nullValue()))
                 .andExpect(jsonPath("$.data.metricExcerpt").value(nullValue()))
                 .andExpect(jsonPath("$.data.recoveryExcerpt").value(nullValue()))
+                .andExpect(jsonPath("$.data.runtimeExcerpt").value(nullValue()))
                 .andExpect(jsonPath("$.data.status").value("drafted"))
                 .andExpect(jsonPath("$.data.actionId").value(nullValue()))
                 .andExpect(jsonPath("$.data.summary", org.hamcrest.Matchers.containsString(later)));
@@ -698,6 +703,42 @@ class OperationsTests {
         assertThat(excerpt.indexOf("cpu 80")).isLessThan(excerpt.indexOf("cpu 95"));
         assertThat(modelMetrics.get()).isEqualTo(excerpt);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM project_coding_tasks", Integer.class)).isZero();
+    }
+
+    @Test void recordedRuntimeObservationsInAlertWindowAreFrozenAndOtherNodesStayOut() throws Exception {
+        jdbc.update("""
+                INSERT INTO project_runtime_observations
+                  (observation_id,project_id,server_id,environment,service,kind,numeric_value,log_excerpt,observed_at,created_at)
+                VALUES
+                  ('rr-error',10,11,'test','api','error_rate',12.5,NULL,'2026-11-12 09:45:00','2026-11-12 09:45:00'),
+                  ('rr-backlog',10,11,'test','api','backlog',42,NULL,'2026-11-12 09:50:00','2026-11-12 09:50:00'),
+                  ('rr-log',10,11,'test','api','node_log',NULL,
+                   '2026-11-12 09:55:00 ERROR payment failed password=[secret]',
+                   '2026-11-12 09:55:00','2026-11-12 09:55:00'),
+                  ('rr-other-node',10,12,'test','api','error_rate',99,NULL,'2026-11-12 09:50:00','2026-11-12 09:50:00'),
+                  ('rr-other-project',20,11,'prod','api','error_rate',88,NULL,'2026-11-12 09:50:00','2026-11-12 09:50:00'),
+                  ('rr-old',10,11,'test','api','error_rate',77,NULL,'2026-11-12 09:00:00','2026-11-12 09:00:00')
+                """);
+        login(3);
+        var created = mvc.perform(post(OPS + "/alerts/51/diagnoses").contentType("application/json")
+                .content("{\"requestId\":\"" + UUID.randomUUID() + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.source").value("rules"))
+                .andExpect(jsonPath("$.data.runtimeExcerpt", org.hamcrest.Matchers.containsString(
+                        "error_rate api 12.5%")))
+                .andExpect(jsonPath("$.data.runtimeExcerpt", org.hamcrest.Matchers.containsString(
+                        "backlog api 42")))
+                .andExpect(jsonPath("$.data.runtimeExcerpt", org.hamcrest.Matchers.containsString(
+                        "node_log api")))
+                .andExpect(jsonPath("$.data.runtimeExcerpt", org.hamcrest.Matchers.containsString(
+                        "password=[secret]")));
+        String excerpt = com.jayway.jsonpath.JsonPath.read(created.andReturn().getResponse().getContentAsString(),
+                "$.data.runtimeExcerpt");
+        assertThat(excerpt).doesNotContain("99").doesNotContain("88").doesNotContain("77")
+                .doesNotContain("hunter2");
+        assertThat(excerpt.indexOf("error_rate api 12.5%")).isLessThan(excerpt.indexOf("backlog api 42"));
+        assertThat(excerpt.indexOf("backlog api 42")).isLessThan(excerpt.indexOf("node_log api"));
+        assertThat(modelRuntime.get()).isEqualTo(excerpt);
     }
 
     @Test void recordedRestoreChecksForThisAlertAreFrozenWithoutPathsOrBusinessIds() throws Exception {

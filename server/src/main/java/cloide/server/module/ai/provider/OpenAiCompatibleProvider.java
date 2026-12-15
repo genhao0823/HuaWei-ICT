@@ -101,6 +101,8 @@ public class OpenAiCompatibleProvider implements AiProvider {
             + "logExcerpt, when present, is a redacted job-log excerpt already stored for this project, node, and "
             + "environment. metricExcerpt, when present, is recorded host samples for that same node. "
             + "recoveryExcerpt, when present, counts restore checks already stored for this alert. "
+            + "runtimeExcerpt, when present, contains node-reported application error rates, message backlog, "
+            + "and redacted node logs already stored for this project, node, and environment. "
             + "None of them is a release list. Do not copy them into a release id. "
             + "Write summary and rationale in Chinese. They are shown to a person before anything runs.";
 
