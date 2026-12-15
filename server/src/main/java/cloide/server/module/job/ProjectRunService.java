@@ -4,6 +4,7 @@ import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
 import cloide.server.module.project.service.ProjectAccess;
 import cloide.server.module.repository.MergeBuildService;
+import cloide.server.module.system.ClusterInstanceIdentity;
 import cloide.server.module.repository.SourceBaselineService;
 import java.time.Clock;
 import java.time.LocalDateTime;
@@ -36,12 +37,18 @@ public class ProjectRunService {
     private final SourceBaselineService baselines;
     private final Clock clock;
     private final ObjectProvider<RunWakeupEvents> wakeups;
-    private final String dispatchHolder = UUID.randomUUID().toString();
+    private String dispatchHolder = UUID.randomUUID().toString();
     private ObjectProvider<MergeBuildService> mergeBuilds;
 
     @Autowired
     public void attachMergeBuilds(ObjectProvider<MergeBuildService> mergeBuilds) {
         this.mergeBuilds = mergeBuilds;
+    }
+
+    /** Spring 装配时与连接归属共用中控实例标识；手工单测仍各自使用独立随机值。 */
+    @Autowired(required = false)
+    void attachClusterIdentity(ClusterInstanceIdentity identity) {
+        if (identity != null) this.dispatchHolder = identity.id();
     }
 
     @Transactional

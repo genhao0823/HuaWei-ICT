@@ -1,6 +1,8 @@
 package cloide.server.websocket;
 
+import cloide.server.module.system.ClusterInstanceIdentity;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -10,10 +12,23 @@ import org.springframework.transaction.annotation.Transactional;
 @Component
 @ConditionalOnProperty(name="cloide.engineering.cluster-connections", havingValue="true")
 public class AgentConnectionOwnership {
-    private final String instance = UUID.randomUUID().toString();
+    private final String instance;
     private final JdbcTemplate db;
 
-    public AgentConnectionOwnership(JdbcTemplate db) { this.db = db; }
+    @Autowired
+    public AgentConnectionOwnership(JdbcTemplate db, ClusterInstanceIdentity identity) {
+        this(db, identity.id());
+    }
+
+    /** 单测与兼容构造：每个实例独立随机标识。 */
+    public AgentConnectionOwnership(JdbcTemplate db) {
+        this(db, UUID.randomUUID().toString());
+    }
+
+    private AgentConnectionOwnership(JdbcTemplate db, String instance) {
+        this.db = db;
+        this.instance = instance;
+    }
 
     @Transactional
     public void claim(long node, String session, Runnable reauthenticate) {

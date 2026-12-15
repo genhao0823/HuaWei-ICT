@@ -102,6 +102,7 @@
 | V104 | project_connection_auth_checks | 中间件节点验证依赖实例应用账号的检查记录。按 `(project_id, actor_id, request_id)` 幂等，保存检查节点/实例/类型、排队到终态、可空认证结果与有界失败说明；不保存凭据 |
 | V105 | project_connection_auth_checks 索引 | 新增 `(status, created_at, check_id)` 索引，支持恢复账本读取尚未收敛的应用账号认证检查 |
 | V106 | agent_token_audit_events | Agent Token 注册/轮换/撤销的只追加审计。只记录节点、动作、操作者和 UTC 时间，不保存 Token、摘要或宽限截止 |
+| V107 | cluster_instances | 每中控 JVM 的实例登记与心跳：实例 UUID、启动/心跳/停止 UTC 时间。实例 UUID 与连接归属和派发租约持有者一致，用于多实例故障核对 |
 
 ## 3. 关键约束与幂等
 
