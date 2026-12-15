@@ -55,7 +55,8 @@ class OperationsTests {
                     "V50__artifact_build_origin.sql","V68__artifact_source_architecture.sql","V69__release_holds.sql",
                     "V70__release_migration_phase.sql","V71__service_config_versions.sql",
                     "V43__project_coding_tasks.sql","V49__project_alert_maintenance.sql","V55__coding_snapshot_baselines.sql",
-                    "V57__middleware_operations.sql","V66__middleware_operation_alert.sql")) {
+                    "V57__middleware_operations.sql","V66__middleware_operation_alert.sql",
+                    "V78__project_service_dependencies.sql")) {
                 migrations.addScript(new ClassPathResource("db/migration/"+file));
             }
             migrations.execute(db);
@@ -211,6 +212,62 @@ class OperationsTests {
                 VALUES (?,?,10,2,11,?,'backup','postgres','logical','/mnt/backup/orders','succeeded',?,
                         CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6))
                 """, UUID.randomUUID().toString(), UUID.randomUUID().toString(), instanceId, evidence);
+    }
+
+    @Test void dependencyStaysInsideTheEnvironmentAndCanBeRemoved() throws Exception {
+        jdbc.update("INSERT INTO users VALUES(5,'user','approved')");
+        jdbc.update("INSERT INTO project_members VALUES(10,5,'viewer')");
+        jdbc.update("""
+                INSERT INTO project_middleware_instances
+                  (project_id,server_id,name,kind,instance_path,created_by,created_at)
+                VALUES (10,11,'orders-pg','postgres','/srv/cloide/orders-pg',2,CURRENT_TIMESTAMP(6)),
+                       (10,12,'orders-store','redis-persistent','/srv/cloide/orders-store',2,CURRENT_TIMESTAMP(6)),
+                       (20,11,'other-pg','postgres','/srv/other/pg',4,CURRENT_TIMESTAMP(6))
+                """);
+        long postgres = jdbc.queryForObject(
+                "SELECT id FROM project_middleware_instances WHERE project_id=10 AND name='orders-pg'", Long.class);
+        long store = jdbc.queryForObject(
+                "SELECT id FROM project_middleware_instances WHERE project_id=10 AND name='orders-store'", Long.class);
+        long other = jdbc.queryForObject(
+                "SELECT id FROM project_middleware_instances WHERE project_id=20 AND name='other-pg'", Long.class);
+        login(3);
+        var created = mvc.perform(post(OPS + "/dependencies").contentType("application/json")
+                .content(dependency(postgres, "test", "api"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.environment").value("test"))
+                .andExpect(jsonPath("$.data.service").value("api"))
+                .andExpect(jsonPath("$.data.kind").value("postgres"))
+                .andExpect(jsonPath("$.data.serverId").value(11))
+                .andExpect(jsonPath("$.data.instancePath").value("/srv/cloide/orders-pg"))
+                .andReturn();
+        int id = com.jayway.jsonpath.JsonPath.read(created.getResponse().getContentAsString(), "$.data.id");
+        mvc.perform(post(OPS + "/dependencies").contentType("application/json")
+                .content(dependency(postgres, "test", "api"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(id));
+        mvc.perform(post(OPS + "/dependencies").contentType("application/json")
+                .content(dependency(store, "test", "api"))).andExpect(status().isConflict());
+        mvc.perform(post(OPS + "/dependencies").contentType("application/json")
+                .content(dependency(other, "test", "api"))).andExpect(status().isNotFound());
+        mvc.perform(post(OPS + "/dependencies").contentType("application/json")
+                .content(dependency(postgres, "test", "missing"))).andExpect(status().isNotFound());
+        mvc.perform(get(OPS + "/dependencies")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1));
+        login(5);
+        mvc.perform(post(OPS + "/dependencies").contentType("application/json")
+                .content(dependency(postgres, "test", "api"))).andExpect(status().isForbidden());
+        mvc.perform(get(OPS + "/dependencies")).andExpect(jsonPath("$.data.length()").value(1));
+        login(4);
+        mvc.perform(get(OPS + "/dependencies")).andExpect(status().isNotFound());
+        login(3);
+        mvc.perform(delete(OPS + "/dependencies/" + id)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(id));
+        mvc.perform(delete(OPS + "/dependencies/" + id)).andExpect(status().isNotFound());
+        mvc.perform(get(OPS + "/dependencies")).andExpect(jsonPath("$.data.length()").value(0));
+    }
+
+    private static String dependency(long instanceId, String environment, String service) {
+        return """
+                {"environment":"%s","service":"%s","instanceId":%d}
+                """.formatted(environment, service, instanceId);
     }
 
     @Test void idempotentRepairUsesVerifiedReleaseCommitAndRequiresDevelopmentNode() throws Exception {

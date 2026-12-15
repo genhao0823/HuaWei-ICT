@@ -78,6 +78,7 @@
 | V75 | node_dispatch_leases | 节点派发租约。持有者才能发出或重发该节点的作业，30 秒后其它中控实例可以接管 |
 | V76 | project_runs.environment | 创建时冻结的项目环境。同一环境同时只派发一笔未终态作业；迁移前的空值不参与 |
 | V77 | middleware_upgrade_checks | 中间件升级前检查。记下当时的成功备份、同归档的成功恢复和镜像。不启动升级 |
+| V78 | project_service_dependencies | 同一环境下，已有发布目标的服务依赖哪一个已登记中间件。不表示连接已经测通 |
 
 ## 3. 关键约束与幂等
 

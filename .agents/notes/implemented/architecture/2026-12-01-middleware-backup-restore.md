@@ -22,6 +22,8 @@
 
 已登记实例出现在项目拓扑里，跟在原有发布行后面。`role` 为 `middleware`，`service` 是类型，`productImage` 只取该实例编号最大的一次成功备份。没有备份、证据不是对象、或镜像不是短文本时，这一项为空。另一个项目的实例不会出现。节点没有分配到该项目时也不出现。
 
+同一环境下，已经有发布目标的服务可以记下依赖哪一个实例。实例所在节点必须也分配在这个环境。测试上的服务不能指向只放在开发或生产节点上的库。同一条边再记一次返回原记录。去掉之后列表里不再出现。这只说明谁依赖谁，不说明端口通了，也不说明目录还剩多少空间。
+
 磁盘告警的详情列出同一项目、同一节点上的实例。CPU 和其他指标给出空列表。这里点名的是整机磁盘告警，不是某个实例目录还剩多少字节。成功恢复时，PostgreSQL 要能说明源库订单、目标订单以及源库仍可写入；PITR 还要包含恢复点名称、实际重放位置，以及点后被排除的订单。Redis 持久型核对键和剩余 TTL，缓存型只记录空缓存并以应用为准。RabbitMQ 分开给出拓扑核对和业务消息 ID。证据不合格时中控拒绝写入成功终态。
 
 ### 正确做法
@@ -37,6 +39,7 @@
 - 不要在没有受支持镜像和同归档的成功恢复时记下升级检查，也不要把它当成升级已经开始。
 - 不要让调用方另填一个版本。镜像只来自节点备份清单。
 - 不要把 CPU 或内存告警写成中间件容量告警，也不要在拓扑里编造还没备份过的镜像。
+- 不要把依赖记录写成连接已经测通，也不要让测试环境的服务指向另一个环境的实例。
 
 ## 考虑过的备选方案
 
@@ -45,6 +48,10 @@
 ### 为中间件另开一个拓扑接口
 
 可以不改现有发布行。运维已经从项目拓扑看节点上有什么，另开接口会让中间件继续缺席。所以中间件行接在原有发布行后面，用 `role` 区分。
+
+### 允许跨环境依赖
+
+测试上的订单服务有时会临时连生产库。那样一条记录分不清流量该留在哪个环境，也让误连生产库变得合法。所以依赖的服务和实例节点必须在同一个环境。
 
 ### 复用 job.execute
 
@@ -60,6 +67,7 @@ preview 当时止于 V53，本分支最初从 V54 追加。随后为与未合并
 - 节点必须先升级再写入 `middleware` 配置；未升级节点不会被派发。
 - 升级检查只记下一组已核验的备份和恢复，不启动升级，也不代替节点上的剩余磁盘检查。
 - 拓扑和磁盘告警只引用已经登记的实例。连接是否通、实例目录还剩多少空间，仍然要在节点上核对。
+- 服务依赖只约束同一环境。它不代替发布前的连通性检查。
 - 真实 Docker 中间件演练（`pitr_smoke.py` / `smoke.py`）仍是待验证项。
 - 迁移当时为 V57，可与未合并 A3 的 V54–V56 并行合入 preview；A4 从 V58 起。2026-12-14 恢复作业另加可空 `alert_id`（V66），不改 V57。
 
@@ -68,13 +76,15 @@ preview 当时止于 V53，本分支最初从 V54 追加。随后为与未合并
 - 中控：`sh ./mvnw -Dtest=MiddlewarePostgresTests,MiddlewareRedisRabbitTests,OperationsTests test`
 - 节点：`go test ./internal/middleware ./internal/jobs ./cmd/cloide-agent`
 - 契约与文档：`node scripts/check-openapi.mjs`、`node .agents/skills/hwict-docs/scripts/check-docs-links.mjs`、`node .agents/skills/hwict-notes/scripts/verify-agent-notes.mjs`
-- 计划与协议：[B2 计划](../../../../docs/plans/20261201-B2中间件备份恢复接入中控.md)、[升级前检查](../../../../docs/plans/20261215-中间件升级前检查.md)、[拓扑与磁盘告警](../../../../docs/plans/20261215-中间件拓扑与磁盘告警.md)、[middleware-ops-v1](../../../../docs/protocol/middleware-ops-v1.md)
+- 计划与协议：[B2 计划](../../../../docs/plans/20261201-B2中间件备份恢复接入中控.md)、[升级前检查](../../../../docs/plans/20261215-中间件升级前检查.md)、[拓扑与磁盘告警](../../../../docs/plans/20261215-中间件拓扑与磁盘告警.md)、[服务依赖](../../../../docs/plans/20261215-服务对中间件的依赖.md)、[middleware-ops-v1](../../../../docs/protocol/middleware-ops-v1.md)
 - 恢复证据原则仍见[有状态服务的恢复证据](2026-11-12-stateful-recovery-evidence.md)
 2026-12-14 在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=MiddlewarePostgresTests,MiddlewareRedisRabbitTests,OperationsTests test`。`MiddlewarePostgresTests` 6 项、`MiddlewareRedisRabbitTests` 3 项通过；修正夹具后 `OperationsTests` 3 项通过，时间 2026-12-14 16:08（Asia/Shanghai）。覆盖同一节点告警可关联、跨项目 404、跨节点 409、备份不能带告警，以及告警详情只列出关联恢复。同日 OpenAPI 20 份、决策笔记 30 篇、文档链接 193 篇通过。见[告警与恢复计划](../../../../docs/plans/20261214-告警与恢复作业.md)。隔离 MySQL 上的 V66 列类型没有在本机跑，CI 的 Verify Server 会跑 `MiddlewareMySqlValidationIT`。真实中间件演练没有做。
 
 2026-12-15 01:16（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=MiddlewarePostgresTests,MiddlewareRedisRabbitTests test`，12 项通过。同日 01:17 的全量 `sh ./mvnw -B -ntp test` 跑了 1209 项，其中 `SourceSyncTests` 22 项在 `start` 里因本机 Git 配置 `gpg.format=ssh` 被 JGit 拒绝，与这次中间件改动无关；其余没有失败。节点 `GOTOOLCHAIN=go1.26.11 go test ./internal/middleware/ ./internal/jobs/ ./cmd/cloide-agent/` 通过。同日 OpenAPI 20 份、决策笔记 30 篇、文档链接 237 篇通过。隔离 MySQL 上的 V77 没有在本机跑。
 
 2026-12-15 01:24（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=OperationsTests test`，4 项通过。01:26 的全量 `sh ./mvnw -B -ntp test` 跑了 1210 项；`SourceSyncTests` 22 项仍因本机 Git 配置 `gpg.format=ssh` 被 JGit 拒绝，与拓扑改动无关，其余没有失败。覆盖三种已登记实例出现在发布行之后、镜像取最近一次成功备份、磁盘告警只点名同节点实例、CPU 告警列表为空，以及另一项目的成员读不到这份拓扑。没有新增迁移。同日 OpenAPI 20 份、决策笔记 30 篇、文档链接 239 篇通过。实例目录剩余容量和连接检查没有做。
+
+2026-12-15 01:31（Asia/Shanghai）在 `server/` 运行 `sh ./mvnw -B -ntp -Dtest=OperationsTests test`，5 项通过。01:32 的全量跑了 1211 项；`SourceSyncTests` 22 项仍因本机 Git 配置 `gpg.format=ssh` 被 JGit 拒绝，与依赖记录无关，其余没有失败。覆盖同一环境才能记下、跨环境 409、别的项目实例 404、再记一次返回原记录、只读成员不能改、去掉后列表为空。同日 OpenAPI 20 份（运维 7 个端点）、决策笔记 30 篇、文档链接 241 篇通过。隔离 MySQL 上的 V78 没有在本机跑。连接检查没有做。
 
 - V57 隔离 MySQL IT：`MiddlewareMySqlValidationIT`（2026-12-03，见 [V57/V58 IT 日志](../../../../docs/logs/20261203-V57V58隔离MySQL集成测试.md)）。`MiddlewareStore` 读取时间原先用 `getTimestamp().toLocalDateTime()`，按 JVM 默认时区还原，要求 JVM 时区与 `DB_TIMEZONE` 一致。2026-12-12 起改为 `getObject(列, LocalDateTime.class)` 按字面量读，不再依赖任何时区，见[数据库会话时区固定为 UTC](2026-12-12-database-session-time-zone-utc.md)。
 
@@ -84,6 +94,7 @@ preview 当时止于 V53，本分支最初从 V54 追加。随后为与未合并
 - `server/src/main/resources/db/migration/V57__middleware_operations.sql`
 - `server/src/main/resources/db/migration/V66__middleware_operation_alert.sql`
 - `server/src/main/resources/db/migration/V77__middleware_upgrade_checks.sql`
+- `server/src/main/resources/db/migration/V78__project_service_dependencies.sql`
 - `agent/internal/middleware/`
 - `docs/openapi/openapi-middleware.json`
 - `docs/protocol/middleware-ops-v1.md`
