@@ -2,7 +2,10 @@ package cloide.server.module.job;
 
 import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
+import com.fasterxml.jackson.databind.PropertyNamingStrategies;
+import com.fasterxml.jackson.databind.annotation.JsonNaming;
 import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
@@ -106,6 +109,38 @@ class ProjectRunStore {
     void append(String jobId, int seq, String text) {
         jdbc.update("INSERT INTO project_run_logs (job_id, seq, log_text) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE seq = seq",
                 jobId, seq, text);
+    }
+
+    @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
+    public record RunStep(String stepKey, String phase, String detail, OffsetDateTime recordedAt) { }
+
+    private static final RowMapper<RunStep> STEP = (rs, n) -> new RunStep(
+            rs.getString("step_key"), rs.getString("phase"), rs.getString("detail"),
+            rs.getObject("recorded_at", LocalDateTime.class).atOffset(ZoneOffset.UTC));
+
+    List<RunStep> steps(String jobId) {
+        return jdbc.query("""
+                SELECT step_key, phase, detail, recorded_at FROM project_run_steps
+                WHERE job_id = ? ORDER BY recorded_at, step_key LIMIT 32
+                """, STEP, jobId);
+    }
+
+    Optional<RunStep> findStep(String jobId, String stepKey) {
+        return jdbc.query("""
+                SELECT step_key, phase, detail, recorded_at FROM project_run_steps
+                WHERE job_id = ? AND step_key = ?
+                """, STEP, jobId, stepKey).stream().findFirst();
+    }
+
+    int countSteps(String jobId) {
+        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM project_run_steps WHERE job_id = ?", Integer.class, jobId);
+        return count == null ? 0 : count;
+    }
+
+    void insertStep(String jobId, String stepKey, String phase, String detail, LocalDateTime recordedAt) {
+        jdbc.update("""
+                INSERT INTO project_run_steps (job_id, step_key, phase, detail, recorded_at) VALUES (?, ?, ?, ?, ?)
+                """, jobId, stepKey, phase, detail, recordedAt);
     }
 
     private static ProjectRun required(List<ProjectRun> rows) {

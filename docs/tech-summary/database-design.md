@@ -72,6 +72,7 @@
 | V69 | release_holds | 按项目、环境、服务暂停新的发布和回滚；没有行表示未暂停。已排队的发布仍可认领 |
 | V70 | project_releases.migration_phase | 发布声明的库结构步骤：none、expand 或 contract。历史行和未声明的发布为 none。中控不据此执行 SQL |
 | V71 | service_config_versions、service_config_entries、service_config_secret_refs、service_config_heads、project_releases.config_version_id | 环境配置版本只存非密钥项和密钥引用名。发布冻结当时的版本，未声明为空 |
+| V72 | project_run_steps | 作业已经到达中控的开始和外部效果。进度在日志，终态在 project_runs。一个作业最多 32 步 |
 
 ## 3. 关键约束与幂等
 

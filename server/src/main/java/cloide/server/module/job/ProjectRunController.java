@@ -35,6 +35,12 @@ public class ProjectRunController {
         return ApiResponse.success(service.read(projectId, jobId.toString()));
     }
 
+    @GetMapping("/{jobId}/steps")
+    public ApiResponse<List<ProjectRunStore.RunStep>> steps(@PathVariable @Positive long projectId,
+            @PathVariable UUID jobId) {
+        return ApiResponse.success(service.steps(projectId, jobId.toString()));
+    }
+
     @GetMapping("/{jobId}/logs")
     public ApiResponse<List<ProjectRunStore.LogLine>> logs(@PathVariable @Positive long projectId,
             @PathVariable UUID jobId, @RequestParam(defaultValue = "0") @Min(0) int after) {

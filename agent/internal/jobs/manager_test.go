@@ -302,3 +302,47 @@ func TestActiveJobCanBeCancelled(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestExecutionRecordsStartAndEffectBeforeTheResult(t *testing.T) {
+	dir, req := t.TempDir(), request()
+	m := openTest(t, dir, func(ctx context.Context, r Request, log func(string)) Result {
+		log("unit tests: 1 passed")
+		return Result{r.ID, "succeeded", 0, "unit tests: 1 passed"}
+	}, func(ctx context.Context, kind string, body any) error {
+		return nil
+	})
+	if err := m.Accept(req); err != nil {
+		t.Fatal(err)
+	}
+	m.Close()
+	saved, err := readRecord(recordDirectory(dir, "wss://control.example", 1), req.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Result == nil || saved.Result.Status != "succeeded" || len(saved.Steps) != 2 ||
+		saved.Steps[0].Key != "run" || saved.Steps[0].Phase != "started" || saved.Steps[0].Detail != "" ||
+		saved.Steps[1].Key != "test" || saved.Steps[1].Phase != "effect" || saved.Steps[1].Detail != "output" {
+		t.Fatalf("ledger = %+v steps %+v", saved.Result, saved.Steps)
+	}
+	steps := make(chan map[string]string, 4)
+	results := make(chan Result, 1)
+	next := openTest(t, dir, nil, func(ctx context.Context, kind string, body any) error {
+		if kind == "job.step" {
+			steps <- body.(map[string]string)
+		}
+		if kind == "job.result" {
+			results <- body.(Result)
+		}
+		return nil
+	})
+	defer next.Close()
+	next.poll()
+	first, second := receive(t, steps), receive(t, steps)
+	if first["step_key"] != "run" || first["phase"] != "started" || first["detail"] != "" ||
+		second["step_key"] != "test" || second["phase"] != "effect" || second["detail"] != "output" {
+		t.Fatalf("replay %v %v", first, second)
+	}
+	if got := receive(t, results); got.Status != "succeeded" {
+		t.Fatal(got)
+	}
+}

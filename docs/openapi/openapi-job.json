@@ -160,6 +160,40 @@
         }
       }
     },
+    "/api/projects/{projectId}/runs/{jobId}/steps": {
+      "get": {
+        "operationId": "listProjectRunSteps",
+        "summary": "读取已经到达中控的作业步骤",
+        "description": "最多 32 条，按记下时间和步骤名排序。没有步骤时列表为空。进度在日志接口，终态在作业本身。",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "integer", "format": "int64" }
+          },
+          {
+            "name": "jobId",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "操作成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/StepListResponse" }
+              }
+            }
+          },
+          "401": { "description": "需要登录" },
+          "403": { "description": "当前用户无项目授权" },
+          "404": { "description": "该项目资源不存在" }
+        }
+      }
+    },
     "/api/projects/{projectId}/runs/{jobId}/logs": {
       "get": {
         "operationId": "getProjectRunLogs",
@@ -391,6 +425,29 @@
           "status",
           "created_at"
         ]
+      },
+      "RunStep": {
+        "type": "object",
+        "required": ["step_key", "phase", "detail", "recorded_at"],
+        "properties": {
+          "step_key": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$" },
+          "phase": { "type": "string", "enum": ["started", "effect"] },
+          "detail": { "type": "string", "maxLength": 512 },
+          "recorded_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "StepListResponse": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": { "type": "integer" },
+          "message": { "type": "string" },
+          "data": {
+            "type": "array",
+            "maxItems": 32,
+            "items": { "$ref": "#/components/schemas/RunStep" }
+          }
+        }
       },
       "LogLine": {
         "type": "object",

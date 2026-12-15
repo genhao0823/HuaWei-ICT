@@ -149,9 +149,9 @@ func (m *Manager) poll() {
 		m.pending[r.Request.ID] = *r
 		m.unsaved = nil
 	}
-	results := make([]Result, 0, len(m.pending))
+	results := make([]record, 0, len(m.pending))
 	for _, r := range m.pending {
-		results = append(results, *r.Result)
+		results = append(results, r)
 	}
 	m.mu.Unlock()
 	// Negotiate on every connection before replay. Polling while active lets
@@ -160,8 +160,8 @@ func (m *Manager) poll() {
 		m.logger.Debug("job poll deferred", "error", err)
 		return
 	}
-	for _, result := range results {
-		if m.emit("job.result", result) != nil {
+	for _, saved := range results {
+		if m.replaySteps(saved) != nil || m.emit("job.result", *saved.Result) != nil {
 			return
 		}
 	}
@@ -188,9 +188,15 @@ func (m *Manager) Accept(req Request) error {
 			return errors.New("job ID already bound to different inputs")
 		}
 		if r.Result != nil {
+			if err = m.replaySteps(r); err != nil {
+				return err
+			}
 			return m.emit("job.result", *r.Result)
 		}
-		return m.emit("job.accepted", map[string]string{"job_id": req.ID})
+		if err = m.emit("job.accepted", map[string]string{"job_id": req.ID}); err != nil {
+			return err
+		}
+		return m.replaySteps(r)
 	case !errors.Is(err, os.ErrNotExist):
 		m.mu.Unlock()
 		return err
@@ -222,8 +228,18 @@ func (m *Manager) Accept(req Request) error {
 		if err := m.emit("job.accepted", map[string]string{"job_id": req.ID}); err != nil {
 			m.logger.Debug("job acceptance delivery deferred", "job_id", req.ID)
 		}
+		if err := m.noteStep(req.ID, Step{Key: "run", Phase: "started", Detail: ""}); err != nil {
+			m.logger.Debug("job start step deferred", "job_id", req.ID, "error", err)
+		}
 		seq := 0
+		var noted bool
 		result := m.execute(ctx, req, func(s string) {
+			if !noted {
+				noted = true
+				if err := m.noteStep(req.ID, Step{Key: "test", Phase: "effect", Detail: "output"}); err != nil {
+					m.logger.Debug("job effect step deferred", "job_id", req.ID, "error", err)
+				}
+			}
 			if seq >= 256 {
 				return
 			}
@@ -232,9 +248,14 @@ func (m *Manager) Accept(req Request) error {
 				m.logger.Debug("live job log unavailable", "job_id", req.ID)
 			}
 		})
-		r := record{Request: req, Result: &result}
 		m.mu.Lock()
 		m.active, m.cancel = "", nil
+		prior, readErr := readRecord(m.dir, req.ID)
+		var steps []Step
+		if readErr == nil {
+			steps = prior.Steps
+		}
+		r := record{Request: req, Result: &result, Steps: steps}
 		if err := saveRecord(m.dir, r); err != nil {
 			m.unsaved = &r
 			m.logger.Error("test result pending disk retry", "job_id", req.ID, "error", err)
@@ -289,4 +310,47 @@ func (m *Manager) Acknowledge(id string) error {
 	}
 	delete(m.pending, id)
 	return nil
+}
+
+func stepFrame(id string, step Step) map[string]string {
+	return map[string]string{"job_id": id, "step_key": step.Key, "phase": step.Phase, "detail": step.Detail}
+}
+
+func (m *Manager) replaySteps(saved record) error {
+	for _, step := range saved.Steps {
+		if err := m.emit("job.step", stepFrame(saved.Request.ID, step)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// noteStep 先把步骤写进节点账本，再发给中控。同一键已存在时只重发，不改内容。
+func (m *Manager) noteStep(id string, step Step) error {
+	m.mu.Lock()
+	saved, err := readRecord(m.dir, id)
+	if err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	for _, existing := range saved.Steps {
+		if existing.Key == step.Key {
+			m.mu.Unlock()
+			if existing.Phase != step.Phase || existing.Detail != step.Detail {
+				return errors.New("job step already recorded with different contents")
+			}
+			return m.emit("job.step", stepFrame(id, existing))
+		}
+	}
+	saved.Steps = append(saved.Steps, step)
+	if err = saveRecord(m.dir, saved); err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	if pending, ok := m.pending[id]; ok {
+		pending.Steps = saved.Steps
+		m.pending[id] = pending
+	}
+	m.mu.Unlock()
+	return m.emit("job.step", stepFrame(id, step))
 }

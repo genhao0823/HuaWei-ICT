@@ -8,6 +8,7 @@
 | `job.execute` | 中控 | `job_id` 为小写 UUID，`project_id` 为正整数，`repository` 为本地登记名，`commit_sha` 为 40 位小写十六进制提交，`deadline` 为 UTC RFC3339。重发保持原请求。 |
 | `job.accepted` | Agent | `job_id`。节点已把请求写入持久账本。 |
 | `job.log` | Agent | `job_id, seq, text`。序号从 1 到 256，单次发送最多 2048 字节的文本，最终报告保留有界输出。 |
+| `job.step` | Agent | `job_id, step_key, phase, detail`。`step_key` 匹配 `^[a-z][a-z0-9-]{0,62}$`，`phase` 为 `started` 或 `effect`，`detail` 最长 512 且不能含密钥材料。节点先写入自己的账本再发送。同一键的重发必须与第一次一致。中控在作业仍是 dispatched、running、cancelling 或 uncertain 时收下新步骤；进入 succeeded、failed、cancelled 后只接受原样重放。一个作业最多 32 步。进度仍用 `job.log`，结束仍用 `job.result`。 |
 | `job.cancel` | 中控 | `job_id`。先于派发到达时写入取消记录，在执行中到达时取消测试。 |
 | `job.result` | Agent | `job_id, status, exit_code, output`。状态为 `succeeded`、`failed`、`cancelled` 或 `uncertain`。正常退出保存真实退出码，未获得退出码时为 -1。 |
 | `job.result.ack` | 中控 | `job_id`。中控须先保存终态再发确认。Agent 停止主动重发，保留记录供后续重复派发对账。 |
