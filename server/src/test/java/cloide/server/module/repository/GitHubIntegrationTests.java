@@ -44,6 +44,7 @@ class GitHubIntegrationTests {
     private GitHubApp app;
     private KeyPair keys;
     private volatile boolean branch,pull;
+    private volatile long ordersRemoteId=8;
     private String created;
     private int createdBranches,createdPulls;
 
@@ -103,7 +104,7 @@ class GitHubIntegrationTests {
                     repo(8,"orders"),repo(9,"new"),
                     Map.of("id",10,"name","foreign","owner",Map.of("login","other"),
                             "private",true,"default_branch","main"))));
-            else if(p.equals("/repos/acme/orders")) reply(e,200,repo(8,"orders"));
+            else if(p.equals("/repos/acme/orders")) reply(e,200,repo(ordersRemoteId,"orders"));
             else if(p.equals("/repos/acme/new")) reply(e,created==null?404:200,repo(9,"new"));
             else if(p.equals("/repos/acme/template/generate")) {
                 assertTrue(body.path("private").asBoolean());created=body.get("description").asText();reply(e,201,repo(9,"new"));
@@ -193,6 +194,25 @@ class GitHubIntegrationTests {
         service.connect(1,"new",null);
         assertEquals("import",jdbc.queryForObject(
                 "SELECT entry_mode FROM project_repository_bindings WHERE remote_id=9 AND generation=2",String.class));
+    }
+    /** U22：同名仓库换 remote_id 撞 uk_github_full_name 时回滚，不留下孤儿活动绑定。 */
+    @Test void connectSameNameWithDifferentRemoteIdConflictsWithoutOrphanBinding() {
+        ordersRemoteId=1001;
+        var original=service.connect(1,"orders",null);
+        assertEquals(1001,original.remoteId());
+
+        ordersRemoteId=1002;
+        var error=assertThrows(BusinessException.class,()->service.connect(1,"orders",null));
+        assertEquals(ErrorCode.RESOURCE_CONFLICT,error.getErrorCode());
+
+        assertEquals(0,jdbc.queryForObject(
+                "SELECT COUNT(*) FROM project_repository_bindings WHERE remote_id=1002",Integer.class));
+        assertEquals(0,jdbc.queryForObject(
+                "SELECT COUNT(*) FROM project_github_repositories WHERE remote_id=1002",Integer.class));
+        assertEquals(1,jdbc.queryForObject(
+                "SELECT COUNT(*) FROM project_repository_bindings WHERE remote_id=1001 AND active=1",Integer.class));
+        assertEquals(1,jdbc.queryForObject(
+                "SELECT COUNT(*) FROM project_github_repositories WHERE remote_id=1001",Integer.class));
     }
     @Test void recoversRemoteSideEffectsAndWebhookUsesRawSignedBytes() throws Exception {
         service.connect(1,"orders",null);

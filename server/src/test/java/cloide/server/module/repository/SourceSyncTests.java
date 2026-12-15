@@ -24,6 +24,12 @@ import java.security.KeyPairGenerator;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import java.util.concurrent.atomic.AtomicReference;
 import org.eclipse.jgit.api.Git;
@@ -62,6 +68,8 @@ class SourceSyncTests {
     private final AtomicReference<Throwable> failure=new AtomicReference<>();
     private JdbcTemplate jdbc;
     private HttpServer server;
+    private GitHubApp app;
+    private TransactionTemplate tx;
     private SourceIdentityService identity;
     private SourceBundleStore bundleStore;
     private SourceBundleService bundles;
@@ -117,9 +125,9 @@ class SourceSyncTests {
         server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
         server.createContext("/",this::serve);
         server.start();
-        var app=new GitHubApp(json,Clock.systemUTC(),URI.create("http://127.0.0.1:"+server.getAddress().getPort()),
+        app=new GitHubApp(json,Clock.systemUTC(),URI.create("http://127.0.0.1:"+server.getAddress().getPort()),
                 "91",pem.toString(),17,"acme","acme/template","fixture-secret");
-        var tx=new TransactionTemplate(new org.springframework.jdbc.datasource.DataSourceTransactionManager(db));
+        tx=new TransactionTemplate(new org.springframework.jdbc.datasource.DataSourceTransactionManager(db));
         repositories=new RepositoryService(jdbc,access,app,null,null,json,tx);
         identity=new SourceIdentityService(jdbc,access,app,repositories,json,tx,Clock.systemUTC());
         bundleStore=new SourceBundleStore(temp.resolve("bundles").toString(),128*1024*1024);
@@ -201,6 +209,107 @@ class SourceSyncTests {
         when(capabilities.supportsAction(1,3,"source.sync.v1")).thenReturn(false);
         var error=assertThrows(BusinessException.class,()->service.create(1,UUID.randomUUID(),snapshot.snapshotId(),3));
         assertEquals(ErrorCode.SOURCE_SYNC_CAPABILITY_MISSING,error.getErrorCode());
+    }
+
+    /** U20：同参数并发创建，败者删除临时同步行后按锁定读收敛到赢家。 */
+    @Test void concurrentCreateWithSameParametersConvergesToWinnerAndDeletesLoserRow() throws Exception {
+        var snapshot=identity.snapshot(1,8,UUID.randomUUID(),"refs/heads/main",null);
+        UUID requestId=UUID.randomUUID();
+        CountDownLatch entered=new CountDownLatch(2), release=new CountDownLatch(1);
+        var racing=new SourceSyncService(new SourceSyncStore(jdbc),racingIdentity(entered,release),repositories,
+                bundles,bundleStore,capabilities,access,tx,Clock.systemUTC(),channel);
+        ExecutorService pool=Executors.newFixedThreadPool(2);
+        try {
+            Future<SourceSyncService.View> first=pool.submit(
+                    ()->racing.create(1,requestId,snapshot.snapshotId(),2));
+            Future<SourceSyncService.View> second=pool.submit(
+                    ()->racing.create(1,requestId,snapshot.snapshotId(),2));
+            try {
+                assertTrue(entered.await(10,TimeUnit.SECONDS),"两个并发创建应到达幂等记账屏障");
+            } finally {
+                release.countDown();
+            }
+            var a=first.get(10,TimeUnit.SECONDS);
+            var b=second.get(10,TimeUnit.SECONDS);
+            assertEquals(a.syncId(),b.syncId());
+            assertEquals(1L,jdbc.queryForObject("SELECT COUNT(*) FROM source_syncs",Long.class));
+            assertEquals(a.syncId(),jdbc.queryForObject("""
+                    SELECT result_id FROM repository_idempotent_requests
+                    WHERE operation='source-sync' AND request_id=?
+                    """,String.class,requestId.toString()));
+            assertEquals(1L,jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM source_syncs WHERE sync_id=?",Long.class,a.syncId()));
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(5,TimeUnit.SECONDS));
+        }
+    }
+
+    /** U20：异参数并发创建，败者不留下孤儿同步行，异参返回请求冲突。 */
+    @Test void concurrentCreateWithDifferentParametersConflictsAndLeavesNoLoserRow() throws Exception {
+        var snapshotA=identity.snapshot(1,8,UUID.randomUUID(),"refs/heads/main",null);
+        var snapshotB=identity.snapshot(1,8,UUID.randomUUID(),"refs/heads/main",null);
+        UUID requestId=UUID.randomUUID();
+        CountDownLatch entered=new CountDownLatch(2), release=new CountDownLatch(1);
+        var racing=new SourceSyncService(new SourceSyncStore(jdbc),racingIdentity(entered,release),repositories,
+                bundles,bundleStore,capabilities,access,tx,Clock.systemUTC(),channel);
+        ExecutorService pool=Executors.newFixedThreadPool(2);
+        try {
+            Future<SourceSyncService.View> first=pool.submit(
+                    ()->racing.create(1,requestId,snapshotA.snapshotId(),2));
+            Future<SourceSyncService.View> second=pool.submit(
+                    ()->racing.create(1,requestId,snapshotB.snapshotId(),2));
+            try {
+                assertTrue(entered.await(10,TimeUnit.SECONDS),"两个并发创建应到达幂等记账屏障");
+            } finally {
+                release.countDown();
+            }
+            List<SourceSyncService.View> successes=new ArrayList<>();
+            List<BusinessException> conflicts=new ArrayList<>();
+            for(Future<SourceSyncService.View> future:List.of(first,second)) {
+                try {
+                    successes.add(future.get(10,TimeUnit.SECONDS));
+                } catch(ExecutionException e) {
+                    assertInstanceOf(BusinessException.class,e.getCause());
+                    conflicts.add((BusinessException)e.getCause());
+                }
+            }
+            assertEquals(1,successes.size(),"只应有一个成功结果");
+            assertEquals(1,conflicts.size(),"只应有一个冲突结果");
+            var winner=successes.getFirst();
+            assertEquals(ErrorCode.SOURCE_REQUEST_CONFLICT,conflicts.getFirst().getErrorCode());
+            assertEquals(1L,jdbc.queryForObject("SELECT COUNT(*) FROM source_syncs",Long.class));
+            String onlySnapshot=jdbc.queryForObject("SELECT snapshot_id FROM source_syncs",String.class);
+            assertEquals(winner.snapshotId(),onlySnapshot);
+            String loserSnapshot=winner.snapshotId().equals(snapshotA.snapshotId())
+                    ?snapshotB.snapshotId():snapshotA.snapshotId();
+            assertEquals(0L,jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM source_syncs WHERE snapshot_id=?",Long.class,loserSnapshot));
+            assertEquals(winner.syncId(),jdbc.queryForObject("""
+                    SELECT result_id FROM repository_idempotent_requests
+                    WHERE operation='source-sync' AND request_id=?
+                    """,String.class,requestId.toString()));
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(5,TimeUnit.SECONDS));
+        }
+    }
+
+    private SourceIdentityService racingIdentity(CountDownLatch entered,CountDownLatch release) {
+        return new SourceIdentityService(jdbc,access,app,repositories,json,tx,Clock.systemUTC()) {
+            @Override void recordIdempotent(long project,String operation,UUID requestId,String digest,String resultId) {
+                entered.countDown();
+                try {
+                    if (!release.await(10,TimeUnit.SECONDS)) throw new IllegalStateException("等待并发屏障超时");
+                } catch(InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("等待并发屏障被中断",e);
+                }
+                super.recordIdempotent(project,operation,requestId,digest,resultId);
+            }
+        };
     }
 
     @Test void drainingNodeDoesNotPrepareAQueuedSync() {
@@ -590,5 +699,96 @@ class SourceSyncTests {
         service.prepareNext();
         assertEquals("cancelled",service.read(1,view.syncId()).state());
         assertEquals("binding_revoked",service.read(1,view.syncId()).lastError());
+    }
+
+    /** U21：peek 与锁同步行之间状态已被并发流转为 ready，next 不派发也不抛异常。 */
+    @Test void nextSkipsSyncThatBecomesReadyBetweenPeekAndLock() {
+        var view=createSync();
+        service.prepareNext();
+        var racing=new SourceSyncService(transitioningStore(view.syncId(),"ready"),identity,repositories,
+                bundles,bundleStore,capabilities,access,tx,Clock.systemUTC(),channel);
+        assertTrue(assertTimeoutPreemptively(Duration.ofSeconds(5),()->racing.next(2)).isEmpty());
+        assertEquals("ready",service.read(1,view.syncId()).state());
+        assertEquals(0,(long)jdbc.queryForObject(
+                "SELECT attempts FROM source_syncs WHERE sync_id=?",Long.class,view.syncId()));
+    }
+
+    /** U21：peek 与锁同步行之间状态已被并发取消，next 不派发也不抛异常。 */
+    @Test void nextSkipsSyncThatBecomesCancelledBetweenPeekAndLock() {
+        var view=createSync();
+        service.prepareNext();
+        var racing=new SourceSyncService(transitioningStore(view.syncId(),"cancelled"),identity,repositories,
+                bundles,bundleStore,capabilities,access,tx,Clock.systemUTC(),channel);
+        assertTrue(assertTimeoutPreemptively(Duration.ofSeconds(5),()->racing.next(2)).isEmpty());
+        assertEquals("cancelled",service.read(1,view.syncId()).state());
+        assertEquals(0,(long)jdbc.queryForObject(
+                "SELECT attempts FROM source_syncs WHERE sync_id=?",Long.class,view.syncId()));
+    }
+
+    /** 无锁候选之后、FOR UPDATE 之前模拟并发事务把目标同步流转到终态。 */
+    private SourceSyncStore transitioningStore(String targetSyncId,String newStatus) {
+        return new SourceSyncStore(jdbc) {
+            @Override SourceSync lockForNode(long serverId,String syncId) {
+                if (targetSyncId.equals(syncId)) {
+                    jdbc.update("UPDATE source_syncs SET status=? WHERE sync_id=?",newStatus,syncId);
+                }
+                return super.lockForNode(serverId,syncId);
+            }
+        };
+    }
+
+    /** U21：绑定已失效但未走解绑取消钩子时，next 先锁绑定行再锁同步行并改发取消。 */
+    @Test void nextSendsCancelWhenBindingWasRevokedWithoutUnlinkHook() {
+        var view=createSync();
+        service.prepareNext();
+        jdbc.update("""
+                UPDATE project_repository_bindings SET active=NULL,unlinked_at=CURRENT_TIMESTAMP(6),unlinked_by=0
+                WHERE remote_id=8 AND active=1
+                """);
+        var dispatch=service.next(2).orElseThrow();
+        assertEquals("source.sync.cancel",dispatch.type());
+        assertEquals("cancelled",service.read(1,view.syncId()).state());
+        assertEquals("binding_revoked",service.read(1,view.syncId()).lastError());
+    }
+
+    /** U21：处于 cancelling 的同步仍由 next 重发取消，不重复派发。 */
+    @Test void nextSendsCancelForCancellingSync() {
+        var view=createSync();
+        service.prepareNext();
+        jdbc.update("UPDATE source_syncs SET status='cancelling' WHERE sync_id=?",view.syncId());
+        var dispatch=service.next(2).orElseThrow();
+        assertEquals("source.sync.cancel",dispatch.type());
+        assertEquals("cancelling",service.read(1,view.syncId()).state());
+        assertEquals(0,(long)jdbc.queryForObject(
+                "SELECT attempts FROM source_syncs WHERE sync_id=?",Long.class,view.syncId()));
+    }
+
+    /** U23：滞留 preparing 回队时累计 attempts，达到上限后 prepareNext 收敛为 too_many_attempts。 */
+    @Test void stalePreparingRecoveryCountsAttemptsUntilTooManyAttempts() {
+        var view=createSync();
+        var crashingBundles=new SourceBundleService(app,bundleStore,temp.resolve("source").toUri()) {
+            @Override public Bundle produce(SourceIdentityService.Snapshot snapshot,RepositoryService.ActiveBinding binding) {
+                throw new IllegalStateException("模拟中控在 bundle 生成期间崩溃");
+            }
+        };
+        var crashingService=new SourceSyncService(new SourceSyncStore(jdbc),identity,repositories,
+                crashingBundles,bundleStore,capabilities,access,tx,Clock.systemUTC(),channel);
+        for(int attempt=1;attempt<=5;attempt++) {
+            assertThrows(IllegalStateException.class,crashingService::prepareNext);
+            assertEquals("preparing",jdbc.queryForObject(
+                    "SELECT status FROM source_syncs WHERE sync_id=?",String.class,view.syncId()));
+            // 模拟滞留超过十分钟，不依赖真实等待时间。
+            jdbc.update("UPDATE source_syncs SET updated_at='2000-01-01 00:00:00' WHERE sync_id=?",view.syncId());
+            crashingService.expireStale();
+            assertEquals("queued",jdbc.queryForObject(
+                    "SELECT status FROM source_syncs WHERE sync_id=?",String.class,view.syncId()));
+            assertEquals(attempt,jdbc.queryForObject(
+                    "SELECT attempts FROM source_syncs WHERE sync_id=?",Integer.class,view.syncId()));
+        }
+        crashingService.prepareNext();
+        var failed=service.read(1,view.syncId());
+        assertEquals("failed",failed.state());
+        assertEquals("too_many_attempts",failed.lastError());
+        assertEquals(5,failed.attempts());
     }
 }

@@ -80,36 +80,49 @@ public class RepositoryService {
         // GitHub HTTP 全部完成后才开短事务：远端等待期间不占用数据库连接（DataSourceTransactionManager 在事务开始即取连接）。
         tx.executeWithoutResult(status->{
             var existing=jdbc.query("SELECT * FROM project_github_repositories WHERE remote_id=? FOR UPDATE",REPO,id);
-            if (existing.isEmpty()) {
-                // 首次绑定或解绑后重绑：V44 活动行 + 新的绑定代次（generation 单调递增）。
+            if (!existing.isEmpty()) {
+                convergeExisting(existing.getFirst(),project,id,ownerName,repoName);
+                return;
+            }
+            try {
                 jdbc.update("""
                         INSERT INTO project_github_repositories(project_id,remote_id,owner_name,repo_name,default_branch,installation_id,linked_by)
-                        VALUES (?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE remote_id=remote_id
+                        VALUES (?,?,?,?,?,?,?)
                         """,project,id,ownerName,repoName,defaultBranch,app.installation(),access.principal().id());
-                try {
-                    // A5：新代次记下入口来源；模板新建另记模板全名与创建幂等键，供签收证据区分两种入口。
-                    jdbc.update("""
-                            INSERT INTO project_repository_bindings(project_id,remote_id,owner_name,repo_name,default_branch,installation_id,generation,active,linked_by,
-                              entry_mode,template_full_name,creation_request_id)
-                            SELECT ?,?,?,?,?,?,COALESCE(MAX(generation),0)+1,1,?,?,?,? FROM project_repository_bindings WHERE remote_id=?
-                            """,project,id,ownerName,repoName,defaultBranch,app.installation(),access.principal().id(),
-                            create?"template":"import",create?app.template():null,create?newRequest.toString():null,id);
-                } catch (org.springframework.dao.DuplicateKeyException e) {
-                    // 并发首绑：另一方已建立同代次活动绑定；归属一致按幂等成功收敛，否则拒绝。
-                    var winner=activeBinding(project,id);
-                    if (winner.projectId()!=project) throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND,e);
+            } catch (org.springframework.dao.DuplicateKeyException e) {
+                // ON DUPLICATE KEY 会掩盖 uk_github_full_name 冲突，这里显式区分两类撞键。
+                var winner=jdbc.query("SELECT * FROM project_github_repositories WHERE remote_id=? FOR UPDATE",REPO,id);
+                if (winner.isEmpty()) {
+                    // 同名仓库已被另一个 remote_id 占用：回滚事务，不能留下孤儿活动绑定。
+                    throw new BusinessException(ErrorCode.RESOURCE_CONFLICT,e);
                 }
-            } else {
-                Repository saved=existing.getFirst();
-                if (saved.projectId()!=project) throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
-                if (!saved.ownerName().equals(ownerName) || !saved.repoName().equals(repoName)) {
-                    // 仓库改名：按稳定 remote_id 核对后同步活动行与当前代次的名称。
-                    jdbc.update("UPDATE project_github_repositories SET owner_name=?,repo_name=? WHERE remote_id=?",ownerName,repoName,id);
-                    jdbc.update("UPDATE project_repository_bindings SET owner_name=?,repo_name=? WHERE remote_id=? AND active=1",ownerName,repoName,id);
-                }
+                // 同 remote_id 并发首绑：赢家已写入仓库行与绑定行，只按既有逻辑收敛，不再重复插绑定。
+                convergeExisting(winner.getFirst(),project,id,ownerName,repoName);
+                return;
+            }
+            try {
+                // A5：新代次记下入口来源；模板新建另记模板全名与创建幂等键，供签收证据区分两种入口。
+                jdbc.update("""
+                        INSERT INTO project_repository_bindings(project_id,remote_id,owner_name,repo_name,default_branch,installation_id,generation,active,linked_by,
+                          entry_mode,template_full_name,creation_request_id)
+                        SELECT ?,?,?,?,?,?,COALESCE(MAX(generation),0)+1,1,?,?,?,? FROM project_repository_bindings WHERE remote_id=?
+                        """,project,id,ownerName,repoName,defaultBranch,app.installation(),access.principal().id(),
+                        create?"template":"import",create?app.template():null,create?newRequest.toString():null,id);
+            } catch (org.springframework.dao.DuplicateKeyException e) {
+                // 并发首绑：另一方已建立同代次活动绑定；归属一致按幂等成功收敛，否则拒绝。
+                var winner=activeBinding(project,id);
+                if (winner.projectId()!=project) throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND,e);
             }
         });
         return find(project,id,false);
+    }
+    private void convergeExisting(Repository saved,long project,long id,String ownerName,String repoName) {
+        if (saved.projectId()!=project) throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+        if (!saved.ownerName().equals(ownerName) || !saved.repoName().equals(repoName)) {
+            // 仓库改名：按稳定 remote_id 核对后同步活动行与当前代次的名称。
+            jdbc.update("UPDATE project_github_repositories SET owner_name=?,repo_name=? WHERE remote_id=?",ownerName,repoName,id);
+            jdbc.update("UPDATE project_repository_bindings SET owner_name=?,repo_name=? WHERE remote_id=? AND active=1",ownerName,repoName,id);
+        }
     }
     @Transactional
     public void unlink(long project,long id) {
