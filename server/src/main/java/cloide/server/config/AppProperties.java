@@ -69,6 +69,10 @@ public class AppProperties {
     @Valid
     private final Release release = new Release();
 
+    /** 工程恢复模式：暂停新的发布、作业派发和编码认领，仍接收已派发工作的终态。 */
+    @Valid
+    private final Engineering engineering = new Engineering();
+
     /** AI 只读诊断配置，默认关闭且不影响现有监控链路。 */
     @Valid
     private final Ai ai = new Ai();
@@ -2161,9 +2165,31 @@ public class AppProperties {
         }
     }
 
+    /** 恢复模式默认关闭；启用后发布等写操作在进入派发前返回冲突。 */
+    public static class Engineering {
+
+        /** 是否处于恢复模式。 */
+        private boolean recovery = false;
+
+        /** 返回是否处于恢复模式。 */
+        public boolean isRecovery() {
+            return recovery;
+        }
+
+        /** 设置是否处于恢复模式。 */
+        public void setRecovery(boolean recovery) {
+            this.recovery = recovery;
+        }
+    }
+
     /** 获取发布收敛配置。 */
     public Release getRelease() {
         return release;
+    }
+
+    /** 获取工程恢复模式配置。 */
+    public Engineering getEngineering() {
+        return engineering;
     }
 
     /**

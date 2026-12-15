@@ -107,6 +107,46 @@
 | V109 | alert_notifications.event_type | 排程时冻结的通知类型（triggered/resolved），避免告警恢复后重试触发通知错发恢复文案；历史行默认 triggered |
 | V110 | credential_key_reencryptions | 企业凭据主密钥多版本轮换的存量重加密只追加审计。按 `(actor_id, request_id)` 幂等，记录目标密钥 ID、四张表重写/已为当前密钥计数与 UTC 时间，不保存密钥、明文凭据或密文原文 |
 | V111 | project_coding_tasks.parent_task_id / idx_coding_parent | 编码任务父子关系。顶层任务该列为空，子任务只继承父任务基准并可沿父任务收窄权限；`(project_id, parent_task_id, created_at)` 索引支持按父任务查询直属子任务 |
+| V112 | project_release_batches、project_release_batch_targets | 多节点滚动发布批次。按节点顺序逐台复用既有发布链路下发，同一服务同一投递链接同时只允许一个活动批次；任一节点失败、待核实或取消即自动止损或取消，不再向后续节点派发 |
+
+### 多节点滚动发布批次（V112）
+
+`project_release_batches` 保存批次冻结的制品、迁移声明、配置版本、投递链接与发起人；`project_release_batch_targets` 保存有序目标节点及每台节点已派发的发布 UUID，读取时 `LEFT JOIN project_releases` 实时展示底层发布状态与代次。应用层维护关联，不使用外键。
+
+**project_release_batches**
+
+| 列 | 类型 | 可空 | 说明 |
+|---|---|---|---|
+| `id` | `CHAR(36)` | 否 | 发布批次 UUID，主键 |
+| `request_id` | `CHAR(36)` | 否 | 调用方幂等请求标识 |
+| `project_id` | `BIGINT UNSIGNED` | 否 | 所属项目 |
+| `environment` | `VARCHAR(20)` | 否 | 目标环境：dev、test 或 prod |
+| `service` | `VARCHAR(64)` | 否 | 逻辑服务名 |
+| `artifact_id` | `CHAR(36)` | 否 | 本批次统一发布的制品 UUID |
+| `migration_phase` | `VARCHAR(16)` | 否 | 迁移阶段声明：none、expand 或 contract |
+| `config_version_id` | `CHAR(36)` | 是 | 绑定的环境配置版本 UUID；未绑定为空 |
+| `delivery` | `VARCHAR(16)` | 否 | 投递链接：http 或 consumer |
+| `status` | `VARCHAR(16)` | 否 | active、completed、halted 或 cancelled |
+| `halt_reason` | `VARCHAR(255)` | 是 | 自动止损原因；未止损为空 |
+| `requested_by` | `BIGINT UNSIGNED` | 否 | 发起批次的操作人 |
+| `created_at` | `DATETIME(6)` | 否 | UTC 创建时间 |
+| `finished_at` | `DATETIME(6)` | 是 | UTC 完成、止损或取消时间 |
+
+约束与索引：主键 `(id)`；唯一键 `uk_release_batch_request (project_id, requested_by, request_id)` 保证同一操作人同一请求号幂等；普通索引 `idx_release_batch_scope (project_id, environment, service, status, created_at)` 支持活动批次互斥检查与最近批次查询。
+
+**project_release_batch_targets**
+
+| 列 | 类型 | 可空 | 说明 |
+|---|---|---|---|
+| `batch_id` | `CHAR(36)` | 否 | 所属发布批次，与 `server_id` 组成主键 |
+| `server_id` | `BIGINT UNSIGNED` | 否 | 目标节点 |
+| `position` | `INT UNSIGNED` | 否 | 批次内从 1 开始的滚动顺序 |
+| `status` | `VARCHAR(16)` | 否 | pending、deploying、healthy、failed、uncertain 或 cancelled |
+| `release_id` | `CHAR(36)` | 是 | 已派发给该节点的发布 UUID |
+| `started_at` | `DATETIME(6)` | 是 | 派发该节点发布的 UTC 时间 |
+| `finished_at` | `DATETIME(6)` | 是 | 该节点健康、失败、待核实或取消的 UTC 时间 |
+
+约束与索引：主键 `(batch_id, server_id)`；唯一键 `uk_release_batch_position (batch_id, position)` 保证批次内顺序唯一；普通索引 `idx_release_batch_release (release_id)` 支持按底层发布反查目标。
 
 ## 3. 关键约束与幂等
 
