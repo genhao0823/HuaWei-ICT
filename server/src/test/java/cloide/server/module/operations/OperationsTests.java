@@ -72,6 +72,7 @@ class OperationsTests {
                     "V43__project_coding_tasks.sql","V94__coding_approval_expiry.sql","V49__project_alert_maintenance.sql","V55__coding_snapshot_baselines.sql",
                     "V57__middleware_operations.sql","V66__middleware_operation_alert.sql",
                     "V78__project_service_dependencies.sql","V79__project_connection_checks.sql",
+                    "V97__connection_check_dns_hostname.sql",
                     "V87__server_drains.sql",
                     "V80__project_alert_diagnoses.sql","V81__alert_diagnosis_log_excerpt.sql",
                     "V82__alert_diagnosis_metric_excerpt.sql","V83__alert_diagnosis_recovery_excerpt.sql")) {
@@ -488,6 +489,31 @@ class OperationsTests {
                 .andExpect(status().isForbidden());
         mvc.perform(get(OPS + "/dependencies/" + edge + "/connection-checks"))
                 .andExpect(jsonPath("$.data.length()").value(1));
+    }
+
+    @Test void releaseNodeCanDialAHostnameReportedByTheBackup() throws Exception {
+        String hostname = "orders-db-" + "a".repeat(52) + ".test.internal";
+        jdbc.update("""
+                INSERT INTO project_middleware_instances
+                  (project_id,server_id,name,kind,instance_path,created_by,created_at)
+                VALUES (10,11,'orders-dns','postgres','/srv/cloide/orders-dns',2,CURRENT_TIMESTAMP(6))
+                """);
+        long postgres = jdbc.queryForObject(
+                "SELECT id FROM project_middleware_instances WHERE name='orders-dns'", Long.class);
+        backup(postgres, "{\"sha256\":\"" + "ab".repeat(32) + "\",\"bytes\":4,\"listenHost\":\""
+                + hostname + "\",\"listenPort\":5432}");
+        login(3);
+        long edge = dependencyId(mvc.perform(post(OPS + "/dependencies").contentType("application/json")
+                .content(dependency(postgres, "test", "api"))).andExpect(status().isOk()));
+        mvc.perform(post(OPS + "/dependencies/" + edge + "/connection-checks")
+                .contentType("application/json").content("{\"requestId\":\"" + UUID.randomUUID() + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.appServerId").value(11))
+                .andExpect(jsonPath("$.data.listenHost").value(hostname))
+                .andExpect(jsonPath("$.data.listenPort").value(5432));
+        var dispatched = checks.next(11L).orElseThrow();
+        assertThat(dispatched.payload().get("host")).isEqualTo(hostname);
+        assertThat(dispatched.payload().get("port")).isEqualTo(5432);
     }
 
     @Test void consumerReleaseLeavesTheHttpNodeOnTheConnectionCheck() throws Exception {

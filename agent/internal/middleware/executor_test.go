@@ -133,3 +133,26 @@ dest.mkdir(parents=True, exist_ok=True)
 		t.Fatalf("listen evidence = %v", evidence)
 	}
 }
+
+func TestListenFromComposeAcceptsHostnameAndRejectsPublicAddress(t *testing.T) {
+	root := t.TempDir()
+	compose := `{"services":{"service":{"ports":[
+		{"target":5432,"published":"15432","host_ip":"8.8.8.8"},
+		{"target":6379,"published":"16379","host_ip":"orders-db.internal"}]}}}`
+	if err := os.WriteFile(filepath.Join(root, "compose.json"), []byte(compose), 0600); err != nil {
+		t.Fatal(err)
+	}
+	host, port, ok := listenFromCompose(root)
+	if !ok || host != "orders-db.internal" || port != 16379 {
+		t.Fatalf("hostname listen = %q %d %v", host, port, ok)
+	}
+	public := t.TempDir()
+	compose = `{"services":{"service":{"ports":[
+		{"target":5432,"published":"15432","host_ip":"8.8.8.8"}]}}}`
+	if err := os.WriteFile(filepath.Join(public, "compose.json"), []byte(compose), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if host, port, ok := listenFromCompose(public); ok {
+		t.Fatalf("public listen should be skipped: %q %d", host, port)
+	}
+}
