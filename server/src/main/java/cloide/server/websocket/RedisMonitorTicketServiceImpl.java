@@ -15,6 +15,7 @@ import java.time.ZoneOffset;
 import java.util.Base64;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
@@ -61,8 +62,12 @@ public class RedisMonitorTicketServiceImpl implements MonitorTicketService {
                     objectMapper.writeValueAsString(user), ticketTtl);
         } catch (JsonProcessingException exception) {
             // 用户快照为纯值 record，理论不可达；防御性处理避免伪造 ticket 值。
-            log.warn("monitor ticket serialize failed: {}", exception.getMessage());
+            log.warn("monitor ticket serialize failed: {}", exception.getClass().getSimpleName());
             throw new BusinessException(ErrorCode.UNAUTHORIZED);
+        } catch (DataAccessException exception) {
+            // 日志不携带 Redis key、用户快照或异常消息，避免 ticket 与凭据进入集中日志。
+            log.warn("monitor ticket Redis issue failed: {}", exception.getClass().getSimpleName());
+            throw new BusinessException(ErrorCode.REDIS_UNAVAILABLE, exception);
         }
         return new MonitorTicketVo(ticket, expiresAt.atOffset(ZoneOffset.UTC));
     }
@@ -73,14 +78,21 @@ public class RedisMonitorTicketServiceImpl implements MonitorTicketService {
         if (ticket == null || ticket.isBlank()) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED);
         }
-        String json = redisTemplate.opsForValue().getAndDelete(TICKET_KEY_PREFIX + ticket);
+        String json;
+        try {
+            json = redisTemplate.opsForValue().getAndDelete(TICKET_KEY_PREFIX + ticket);
+        } catch (DataAccessException exception) {
+            // 握手期间不能区分存储故障与无效票据，统一 fail-closed；日志只保留异常类型。
+            log.warn("monitor ticket Redis consume failed: {}", exception.getClass().getSimpleName());
+            throw new BusinessException(ErrorCode.UNAUTHORIZED, exception);
+        }
         if (json == null) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED);
         }
         try {
             return objectMapper.readValue(json, AuthenticatedUser.class);
         } catch (JsonProcessingException exception) {
-            log.warn("monitor ticket deserialize failed: {}", exception.getMessage());
+            log.warn("monitor ticket deserialize failed: {}", exception.getClass().getSimpleName());
             throw new BusinessException(ErrorCode.UNAUTHORIZED);
         }
     }

@@ -132,6 +132,7 @@ public class AiEgressPolicy {
                 || address.isLoopbackAddress()
                 || address.isSiteLocalAddress()
                 || isUniqueLocalIpv6(address)
+                || isRestrictedSpecialPurposeAddress(address)
                 || CLOUD_METADATA_ADDRESSES.contains(normalized);
         return forbidden
                 ? Verdict.block("endpoint 解析到受限地址（环回/私网/链路本地/云 metadata）")
@@ -169,6 +170,45 @@ public class AiEgressPolicy {
     private static boolean isUniqueLocalIpv6(InetAddress address) {
         byte[] bytes = address.getAddress();
         return bytes.length == 16 && (bytes[0] & 0xFE) == 0xFC;
+    }
+
+    /**
+     * 拦截 JDK 特殊地址谓词未覆盖的受限网段。IPv4 映射地址必须按其内嵌 IPv4
+     * 判定，否则 {@code ::ffff:100.64.0.1} 等表示会绕过 CGNAT 网段检查。
+     */
+    private static boolean isRestrictedSpecialPurposeAddress(InetAddress address) {
+        byte[] bytes = address.getAddress();
+        int ipv4Offset = -1;
+        if (bytes.length == 4) {
+            ipv4Offset = 0;
+        } else if (bytes.length == 16 && bytes[10] == (byte) 0xFF && bytes[11] == (byte) 0xFF) {
+            boolean mapped = true;
+            for (int index = 0; index < 10; index++) {
+                mapped &= bytes[index] == 0;
+            }
+            if (mapped) {
+                ipv4Offset = 12;
+            }
+        }
+        if (ipv4Offset >= 0) {
+            int first = Byte.toUnsignedInt(bytes[ipv4Offset]);
+            int second = Byte.toUnsignedInt(bytes[ipv4Offset + 1]);
+            return first == 0
+                    || (first == 100 && second >= 64 && second <= 127)
+                    || (first == 198 && (second == 18 || second == 19));
+        }
+        if (bytes.length != 16
+                || bytes[0] != 0x00 || bytes[1] != 0x64
+                || bytes[2] != (byte) 0xFF || bytes[3] != (byte) 0x9B) {
+            return false;
+        }
+        // IPv6 NAT64 well-known prefix 64:ff9b::/96 的前 32 位固定，后续 64 位为零。
+        for (int index = 4; index < 12; index++) {
+            if (bytes[index] != 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

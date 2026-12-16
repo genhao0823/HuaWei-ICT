@@ -164,7 +164,7 @@
           "ai-qa"
         ],
         "summary": "Ask an operations question with read-only tools",
-        "description": "Admin-only operations Q&A (F2, Java module ai, controller AiQaController). Assembly is gated by cloide.ai.enabled (404 while off) and the service additionally short-circuits with 50304 while cloide.ai.qa.enabled=false. The model may only call platform-registered read-only tools (server status, latest metrics, metrics history, alert records, command template whitelist, pending-approval command proposals); tool calls are bounded per request (cloide.ai.qa.max-tool-iterations, default 6) and every call is audited to ai_qa_runs.tool_calls_json. propose_command_run only creates pending_approval proposals rendered from the server-side template whitelist; nothing executes on any host until a human administrator approves. Per-admin fixed-window rate limit and a daily token budget (cloide.ai.qa.daily-token-budget, 0=unlimited) reject with 42906 before any provider call. Provider failures degrade: tool-assisted mode falls back to a no-tools single call, then to a deterministic server-aggregated summary (HTTP 200, model_used=false, degraded=true); the original error code is recorded in ai_qa_runs.error_code.",
+        "description": "Admin-only operations Q&A (F2, Java module ai, controller AiQaController). Assembly is gated by cloide.ai.enabled (404 while off) and the service additionally short-circuits with 50304 while cloide.ai.qa.enabled=false. The model may only call platform-registered read-only tools (server status, latest metrics, metrics history, alert records, command template whitelist, pending-approval command proposals); tool calls are bounded per request (cloide.ai.qa.max-tool-iterations, default 6) and every call is audited to ai_qa_runs.tool_calls_json. propose_command_run only creates pending_approval proposals rendered from the server-side template whitelist; nothing executes on any host until a human administrator approves. Per-admin fixed-window rate limit and a daily token budget (cloide.ai.qa.daily-token-budget, 0=unlimited) reject with 42906 before any provider call. Only AI_PROVIDER_UNAVAILABLE (50303), AI_PROVIDER_TIMEOUT (50401), AI_RESPONSE_INVALID (50305), and AI_RATE_LIMIT_REACHED (42906) degrade: tool-assisted mode falls back to a no-tools single call, then to a deterministic server-aggregated summary (HTTP 200, model_used=false, degraded=true). AI_PROVIDER_ENDPOINT_BLOCKED (50306), AI_DISABLED_OR_REDACTION_FAILED (50304), and other policy/business failures are returned directly and recorded as failed in ai_qa_runs; they are never converted into a successful fallback. Successful fallback audits remain completed; non-degradable failures are recorded with their real code in ai_qa_runs.error_code.",
         "operationId": "askAiQuestion",
         "x-contract-status": "implemented-code-level-pending-acceptance",
         "x-required-role": "admin",
@@ -791,22 +791,35 @@
         }
       },
       "AiProviderUnavailable": {
-        "description": "Provider is unavailable or rejected (50303). Current MVP behavior: converted to HTTP 200 deterministic fallback (model_used=false); 50303 is recorded in ai_diagnostic_runs.error_code. This response definition is retained for a future strict mode with fallback disabled.",
+        "description": "Provider request rejected. Transient AI_PROVIDER_UNAVAILABLE (50303) selects HTTP 200 deterministic fallback in the diagnosis and Q&A flows rather than an HTTP 502 response; diagnosis records this degradation reason in ai_diagnostic_runs.error_code. AI_PROVIDER_ENDPOINT_BLOCKED (50306) is never downgraded and is returned directly by diagnosis and Q&A as HTTP 502.",
         "content": {
           "application/json": {
             "schema": {
               "$ref": "#/components/schemas/ErrorResponse"
             },
-            "example": {
-              "code": 50303,
-              "message": "AI provider unavailable",
-              "data": null
+            "examples": {
+              "providerUnavailableDegraded": {
+                "value": {
+                  "code": 50303,
+                  "message": "AI provider unavailable",
+                  "data": null
+                },
+                "description": "Audit code only for diagnosis/Q&A deterministic fallback; not their HTTP response."
+              },
+              "endpointBlocked": {
+                "value": {
+                  "code": 50306,
+                  "message": "AI provider endpoint blocked",
+                  "data": null
+                },
+                "description": "Direct HTTP 502 response for a blocked personal provider endpoint."
+              }
             }
           }
         }
       },
       "AiDisabledOrRedactionFailed": {
-        "description": "Provider configuration invalid or fail-closed policy validation failed (50304). When the kill switch is off (cloide.ai.enabled=false) the endpoint does not exist and returns 404 instead; 50304 only occurs while enabled with an invalid provider configuration. Current MVP behavior: converted to HTTP 200 deterministic fallback (model_used=false) and recorded in ai_diagnostic_runs.error_code.",
+        "description": "Provider configuration invalid or fail-closed policy validation failed (50304). When the global kill switch is off (cloide.ai.enabled=false) the endpoint does not exist and returns 404 instead. Q&A also returns 50304 when its own kill switch is off. Diagnosis and Q&A return this policy/configuration error directly and mark the audit failed; health-report generation may instead persist a degraded facts-only report as documented on its operation.",
         "content": {
           "application/json": {
             "schema": {

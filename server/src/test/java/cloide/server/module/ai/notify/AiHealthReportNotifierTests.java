@@ -1,9 +1,11 @@
 package cloide.server.module.ai.notify;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -12,6 +14,7 @@ import cloide.server.config.AppProperties;
 import cloide.server.module.ai.vo.AiHealthReportVo;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -91,7 +94,53 @@ class AiHealthReportNotifierTests {
                 mailCaptor.getValue().getText().contains("succeeded"));
         org.junit.jupiter.api.Assertions.assertTrue(
                 mailCaptor.getValue().getText().contains("Disk peak on server #7"));
+        ArgumentCaptor<Object> payloadCaptor = ArgumentCaptor.forClass(Object.class);
+        verify(restTemplate).postForObject(eq("https://hooks.example.com/cloide"),
+                payloadCaptor.capture(), eq(String.class));
+        assertEquals(report.getId(), ((Map<?, ?>) payloadCaptor.getValue()).get("report_id"));
+    }
+
+    /** 邮件失败只隔离当前渠道，钉钉与 Webhook 仍按配置继续发送。 */
+    @Test
+    void dispatchShouldContinueDingtalkAndWebhookAfterEmailFailure() {
+        appProperties.getAi().getReport().setNotifyEnabled(true);
+        appProperties.getAi().getReport().setNotifyEmail("ops@example.com");
+        appProperties.getAi().getReport().setNotifyDingtalk("https://oapi.dingtalk.com/robot");
+        appProperties.getAi().getReport().setNotifyWebhook("https://hooks.example.com/cloide");
+        doThrow(new IllegalStateException("smtp down"))
+                .when(mailSender).send(any(SimpleMailMessage.class));
+
+        notifier.dispatch(report());
+
+        verify(mailSender).send(any(SimpleMailMessage.class));
+        verify(restTemplate).postForObject(eq("https://oapi.dingtalk.com/robot"), any(), eq(String.class));
         verify(restTemplate).postForObject(eq("https://hooks.example.com/cloide"), any(), eq(String.class));
+    }
+
+    /** 邮件收件人按逗号拆分后 trim，并过滤空项。 */
+    @Test
+    void dispatchShouldTrimRecipientsAndDropBlankItems() {
+        appProperties.getAi().getReport().setNotifyEnabled(true);
+        appProperties.getAi().getReport().setNotifyEmail(
+                " ops@example.com, ,backup@example.com, ,\t");
+
+        notifier.dispatch(report());
+
+        ArgumentCaptor<SimpleMailMessage> mailCaptor = ArgumentCaptor.forClass(SimpleMailMessage.class);
+        verify(mailSender).send(mailCaptor.capture());
+        assertArrayEquals(new String[] {"ops@example.com", "backup@example.com"},
+                mailCaptor.getValue().getTo());
+    }
+
+    /** 配置只有分隔符与空白时不调用邮件客户端。 */
+    @Test
+    void dispatchShouldSkipEmailWhenAllRecipientsAreBlank() {
+        appProperties.getAi().getReport().setNotifyEnabled(true);
+        appProperties.getAi().getReport().setNotifyEmail(" , , ,\t");
+
+        notifier.dispatch(report());
+
+        verify(mailSender, never()).send(any(SimpleMailMessage.class));
     }
 
     /** 发送异常只被吞掉：dispatch 不向上抛出。 */

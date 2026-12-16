@@ -33,7 +33,6 @@ import org.springframework.ai.openai.api.ResponseFormat;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.client.ClientHttpResponse;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.retry.RetryContext;
 import org.springframework.retry.RetryPolicy;
 import org.springframework.retry.backoff.ExponentialBackOffPolicy;
@@ -208,7 +207,7 @@ public class OpenAiCompatibleProvider implements AiProvider {
         if (preserveBuilderFactory) {
             apiBuilder.restClientBuilder(builder);
         } else {
-            SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
+            NoRedirectClientHttpRequestFactory requestFactory = new NoRedirectClientHttpRequestFactory();
             requestFactory.setConnectTimeout(ai.getConnectTimeoutMs());
             requestFactory.setReadTimeout(ai.getReadTimeoutMs());
             apiBuilder.restClientBuilder(builder.requestFactory(requestFactory));

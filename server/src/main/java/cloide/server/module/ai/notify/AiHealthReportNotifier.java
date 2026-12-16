@@ -2,6 +2,7 @@ package cloide.server.module.ai.notify;
 
 import cloide.server.config.AppProperties;
 import cloide.server.module.ai.vo.AiHealthReportVo;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -49,8 +50,8 @@ public class AiHealthReportNotifier {
         try {
             dispatch(report, appProperties.getAi().getReport());
         } catch (Exception exception) {
-            log.warn("AI health report notification failed, reportDate={}: {}",
-                    report.getReportDate(), exception.getMessage());
+            log.warn("AI health report notification failed, reportDate={}, exception={}",
+                    report.getReportDate(), exception.getClass().getSimpleName());
         }
     }
 
@@ -59,30 +60,56 @@ public class AiHealthReportNotifier {
         if (!config.isNotifyEnabled()) {
             return;
         }
-        boolean sent = false;
+        boolean attempted = false;
         if (mailSender.isPresent() && StringUtils.hasText(config.getNotifyEmail())) {
-            sendEmail(report, config);
-            sent = true;
+            try {
+                String[] recipients = emailRecipients(config.getNotifyEmail());
+                if (recipients.length > 0) {
+                    attempted = true;
+                    sendEmail(report, recipients);
+                }
+            } catch (Exception exception) {
+                log.warn("AI health report notification failed, channel=email, reportDate={}, exception={}",
+                        report.getReportDate(), exception.getClass().getSimpleName());
+            }
         }
         if (StringUtils.hasText(config.getNotifyDingtalk())) {
-            sendDingtalk(config.getNotifyDingtalk(), report);
-            sent = true;
+            attempted = true;
+            try {
+                sendDingtalk(config.getNotifyDingtalk(), report);
+            } catch (Exception exception) {
+                log.warn("AI health report notification failed, channel=dingtalk, reportDate={}, exception={}",
+                        report.getReportDate(), exception.getClass().getSimpleName());
+            }
         }
         if (StringUtils.hasText(config.getNotifyWebhook())) {
-            sendWebhook(config.getNotifyWebhook(), report);
-            sent = true;
+            attempted = true;
+            try {
+                sendWebhook(config.getNotifyWebhook(), report);
+            } catch (Exception exception) {
+                log.warn("AI health report notification failed, channel=webhook, reportDate={}, exception={}",
+                        report.getReportDate(), exception.getClass().getSimpleName());
+            }
         }
-        if (!sent) {
+        if (!attempted) {
             log.info("AI health report notification skipped: no channel configured, reportDate={}",
                     report.getReportDate());
         }
     }
 
+    /** 分隔后逐个清洗收件人；只含空项的配置等价于未配置邮件渠道。 */
+    private String[] emailRecipients(String configuredRecipients) {
+        return Arrays.stream(configuredRecipients.split(","))
+                .map(String::trim)
+                .filter(StringUtils::hasText)
+                .toArray(String[]::new);
+    }
+
     /** 发送报告通知邮件（纯文本：状态 + 摘要 + 关注点清单）。 */
-    private void sendEmail(AiHealthReportVo report, AppProperties.Ai.Report config) {
+    private void sendEmail(AiHealthReportVo report, String[] recipients) {
         SimpleMailMessage message = new SimpleMailMessage();
         message.setFrom(appProperties.getAlert().getMailFrom());
-        message.setTo(config.getNotifyEmail().split(","));
+        message.setTo(recipients);
         message.setSubject("[AI 报告] health report " + report.getReportDate()
                 + " (" + report.getStatus() + ")");
         message.setText(buildText(report));

@@ -1,13 +1,20 @@
 package cloide.server.websocket;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import cloide.server.config.AppProperties;
@@ -22,6 +29,7 @@ import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
@@ -111,6 +119,23 @@ class MonitorWebSocketHandlerTests {
         verify(relayService).relay(any(MonitorWebSocketSession.class), any(TerminalMessage.class));
     }
 
+    /** 终端消息结构无法转换时回送 40002，不调用中继且不断开 Monitor 连接。 */
+    @Test
+    void malformedTerminalMessageShouldReturnInvalidParameterWithoutClosing() throws Exception {
+        TerminalMonitorRelayService relayService = mock(TerminalMonitorRelayService.class);
+        TestContext ctx = new TestContext(relayService, null);
+        String payload = "{\"type\":\"terminal.open\",\"message_id\":\"terminal-malformed\","
+                + "\"timestamp\":{\"bad\":true},\"payload\":{\"server_id\":1,\"cols\":80,\"rows\":24}}";
+
+        ctx.sendText(payload);
+
+        JsonNode error = ctx.captureErrorFrame();
+        assertEquals("terminal-malformed", error.get("message_id").asText());
+        assertEquals(40002, error.get("payload").get("code").asInt());
+        verify(ctx.socket, never()).close(any(CloseStatus.class));
+        verify(relayService, never()).relay(any(MonitorWebSocketSession.class), any(TerminalMessage.class));
+    }
+
     /** 验证普通用户发送 terminal.open 回 40302 且不调用中继（终端通道仅 admin）。 */
     @Test
     void nonAdminTerminalOpenShouldReturnForbiddenWithoutRelaying() throws Exception {
@@ -139,6 +164,64 @@ class MonitorWebSocketHandlerTests {
         ctx.sendText("{\"type\":\"metrics.subscribe\",\"message_id\":\"ok\",\"payload\":{\"server_id\":1}}");
 
         verify(ctx.socket, never()).sendMessage(any(TextMessage.class));
+    }
+
+    /** 单会话关闭发生 I/O 异常时记录脱敏 WARN，并继续复核后续会话。 */
+    @Test
+    void recheckShouldContinueAfterSessionIoFailure() throws Exception {
+        verifyRecheckContinuesAfterFailure(new IOException("io-secret-marker"));
+    }
+
+    /** 单会话关闭发生运行时异常时同样不得阻断同批后续会话。 */
+    @Test
+    void recheckShouldContinueAfterSessionRuntimeFailure() throws Exception {
+        verifyRecheckContinuesAfterFailure(new IllegalStateException("runtime-secret-marker"));
+    }
+
+    private void verifyRecheckContinuesAfterFailure(Exception failure) throws Exception {
+        LegacyMonitorAccess access = mock(LegacyMonitorAccess.class);
+        when(access.enabled()).thenReturn(true);
+        when(access.allowed(any(AuthenticatedUser.class))).thenReturn(true);
+        MonitorWebSocketHandler handler = new MonitorWebSocketHandler(new ObjectMapper(), mock(ServerMapper.class),
+                new MonitorSubscriptionRegistry(), Clock.fixed(CONNECTED_AT, ZoneOffset.UTC),
+                null, null, null, null, new AppProperties(), access);
+        WebSocketSession failing = idleSocket("idle-failing");
+        WebSocketSession remaining = idleSocket("idle-remaining");
+        handler.afterConnectionEstablished(failing);
+        handler.afterConnectionEstablished(remaining);
+        when(access.allowed(any(AuthenticatedUser.class))).thenReturn(false);
+        doThrow(failure).when(failing).close(CloseStatus.POLICY_VIOLATION);
+        Logger logger = (Logger) LoggerFactory.getLogger(MonitorWebSocketHandler.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+
+        try {
+            handler.recheckIdleSessions();
+
+            verify(failing).close(CloseStatus.POLICY_VIOLATION);
+            verify(remaining).close(CloseStatus.POLICY_VIOLATION);
+            assertEquals(1, appender.list.size());
+            ILoggingEvent event = appender.list.get(0);
+            assertEquals(Level.WARN, event.getLevel());
+            assertTrue(event.getFormattedMessage().contains("idle-failing"));
+            assertTrue(event.getFormattedMessage().contains(failure.getClass().getSimpleName()));
+            assertFalse(event.getFormattedMessage().contains(failure.getMessage()));
+            assertNull(event.getThrowableProxy());
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
+    }
+
+    private WebSocketSession idleSocket(String sessionId) {
+        WebSocketSession socket = mock(WebSocketSession.class);
+        when(socket.getId()).thenReturn(sessionId);
+        when(socket.isOpen()).thenReturn(true);
+        Map<String, Object> attributes = new HashMap<>();
+        attributes.put("authenticated_user", TestContext.defaultUser());
+        when(socket.getAttributes()).thenReturn(attributes);
+        return socket;
     }
 
     /** 封装 MonitorWebSocketHandler 的测试上下文。 */

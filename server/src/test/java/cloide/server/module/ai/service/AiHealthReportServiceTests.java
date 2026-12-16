@@ -95,10 +95,14 @@ class AiHealthReportServiceTests {
                 List.of("Disk peak on server #7"), List.of("Snapshot-based offline list."),
                 usage()));
         when(reportMapper.upsertReport(any())).thenReturn(1);
+        AiHealthReportEntity saved = new AiHealthReportEntity();
+        saved.setId(42L);
+        when(reportMapper.selectByDate(REPORT_DATE)).thenReturn(saved);
 
         AiHealthReportVo vo = service.generate(REPORT_DATE, null);
 
         assertEquals(AiHealthReportService.STATUS_SUCCEEDED, vo.getStatus());
+        assertEquals(42L, vo.getId());
         assertEquals("test-model", vo.getModel());
         assertNotNull(vo.getSummary());
         assertEquals(List.of("Disk peak on server #7"), vo.getTopConcerns());
@@ -108,7 +112,9 @@ class AiHealthReportServiceTests {
         assertEquals(REPORT_DATE, captor.getValue().getReportDate());
         assertEquals(AiHealthReportService.STATUS_SUCCEEDED, captor.getValue().getStatus());
         assertNotNull(captor.getValue().getResultJson());
-        verify(notifier).dispatch(vo);
+        ArgumentCaptor<AiHealthReportVo> notificationCaptor = ArgumentCaptor.forClass(AiHealthReportVo.class);
+        verify(notifier).dispatch(notificationCaptor.capture());
+        assertEquals(42L, notificationCaptor.getValue().getId());
     }
 
     /** 调度路径 provider 缺席：降级为纯事实报告并落库，error_code=50304，不抛异常。 */

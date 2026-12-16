@@ -855,6 +855,12 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/MonitorTicketLimitExceeded"
+          },
+          "503": {
+            "$ref": "#/components/responses/MonitorTicketStorageUnavailable"
           }
         }
       }
@@ -2789,6 +2795,52 @@
             "example": {
               "code": 42900,
               "message": "ssh connection limit reached",
+              "data": null
+            }
+          }
+        }
+      },
+      "MonitorTicketLimitExceeded": {
+        "description": "Monitor pending ticket capacity reached; retry after older tickets expire",
+        "headers": {
+          "X-Request-ID": {
+            "$ref": "#/components/headers/XRequestId"
+          },
+          "X-Correlation-ID": {
+            "$ref": "#/components/headers/XCorrelationId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            },
+            "example": {
+              "code": 42909,
+              "message": "monitor ticket capacity reached",
+              "data": null
+            }
+          }
+        }
+      },
+      "MonitorTicketStorageUnavailable": {
+        "description": "Redis-backed Monitor ticket storage is unavailable",
+        "headers": {
+          "X-Request-ID": {
+            "$ref": "#/components/headers/XRequestId"
+          },
+          "X-Correlation-ID": {
+            "$ref": "#/components/headers/XCorrelationId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            },
+            "example": {
+              "code": 50302,
+              "message": "redis unavailable",
               "data": null
             }
           }

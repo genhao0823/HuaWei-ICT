@@ -12,6 +12,7 @@ import java.time.ZoneOffset;
 import java.util.Base64;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -29,32 +30,70 @@ public class MonitorTicketServiceImpl implements MonitorTicketService {
 
     private static final Duration DEFAULT_TICKET_TTL = Duration.ofSeconds(30);
     private static final int TICKET_BYTES = 32;
+    static final int MAX_PENDING_TICKETS = 4096;
     private final SecureRandom secureRandom = new SecureRandom();
     private final ConcurrentMap<String, TicketEntry> tickets = new ConcurrentHashMap<>();
+    private final AtomicInteger pendingTicketCount = new AtomicInteger();
     private final Duration ticketTtl;
     private final Clock clock;
+    private final int maxPendingTickets;
 
     /** Spring 组件扫描使用统一 UTC Clock，ticket 有效期 30 秒。 */
     // 多构造器场景下明确指定生产注入入口，避免 Spring 尝试寻找无参构造器。
     @Autowired
     public MonitorTicketServiceImpl(Clock clock) {
-        this(DEFAULT_TICKET_TTL, clock);
+        this(DEFAULT_TICKET_TTL, clock, MAX_PENDING_TICKETS);
     }
 
     /** 包私有构造，允许测试注入 TTL 和可控 Clock。 */
     MonitorTicketServiceImpl(Duration ticketTtl, Clock clock) {
+        this(ticketTtl, clock, MAX_PENDING_TICKETS);
+    }
+
+    /** 包私有构造，允许测试注入小容量，生产仍固定使用默认上限。 */
+    MonitorTicketServiceImpl(Duration ticketTtl, Clock clock, int maxPendingTickets) {
+        if (maxPendingTickets <= 0) {
+            throw new IllegalArgumentException("maxPendingTickets must be positive");
+        }
         this.ticketTtl = ticketTtl;
         this.clock = clock;
+        this.maxPendingTickets = maxPendingTickets;
     }
 
     /** 为已认证用户签发一次性 ticket。 */
     public MonitorTicketVo issue(AuthenticatedUser user) {
-        byte[] bytes = new byte[TICKET_BYTES];
-        secureRandom.nextBytes(bytes);
-        String ticket = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-        Instant expiresAt = Instant.now(clock).plus(ticketTtl);
-        tickets.put(ticket, new TicketEntry(user, expiresAt));
-        return new MonitorTicketVo(ticket, expiresAt.atOffset(ZoneOffset.UTC));
+        while (true) {
+            byte[] bytes = new byte[TICKET_BYTES];
+            secureRandom.nextBytes(bytes);
+            String ticket = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+            Instant expiresAt = Instant.now(clock).plus(ticketTtl);
+            reserveTicketSlot();
+            if (tickets.putIfAbsent(ticket, new TicketEntry(user, expiresAt)) == null) {
+                return new MonitorTicketVo(ticket, expiresAt.atOffset(ZoneOffset.UTC));
+            }
+            // 256 位随机值碰撞虽不可实际触发，仍释放预占槽位并重试，避免覆盖未消费票据。
+            pendingTicketCount.decrementAndGet();
+        }
+    }
+
+    /**
+     * 用 CAS 预占全局槽位，避免散列到不同 bin 的并发签发同时越过容量硬上限。
+     * 快路径不加全局锁；只有达到上限才执行过期清理。
+     */
+    private void reserveTicketSlot() {
+        while (true) {
+            int currentCount = pendingTicketCount.get();
+            if (currentCount >= maxPendingTickets) {
+                purgeExpiredTickets();
+                currentCount = pendingTicketCount.get();
+                if (currentCount >= maxPendingTickets) {
+                    throw new BusinessException(ErrorCode.MONITOR_TICKET_LIMIT_REACHED);
+                }
+            }
+            if (pendingTicketCount.compareAndSet(currentCount, currentCount + 1)) {
+                return;
+            }
+        }
     }
 
     /** 原子消费 ticket，过期或重复使用均视为未认证。 */
@@ -63,7 +102,11 @@ public class MonitorTicketServiceImpl implements MonitorTicketService {
             throw new BusinessException(ErrorCode.UNAUTHORIZED);
         }
         TicketEntry entry = tickets.remove(ticket);
-        if (entry == null || !entry.expiresAt().isAfter(Instant.now(clock))) {
+        if (entry == null) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED);
+        }
+        pendingTicketCount.decrementAndGet();
+        if (!entry.expiresAt().isAfter(Instant.now(clock))) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED);
         }
         return entry.user();
@@ -73,7 +116,11 @@ public class MonitorTicketServiceImpl implements MonitorTicketService {
     @Scheduled(fixedDelay = 60_000)
     public void purgeExpiredTickets() {
         Instant now = Instant.now(clock);
-        tickets.entrySet().removeIf(entry -> !entry.getValue().expiresAt().isAfter(now));
+        tickets.forEach((ticket, entry) -> {
+            if (!entry.expiresAt().isAfter(now) && tickets.remove(ticket, entry)) {
+                pendingTicketCount.decrementAndGet();
+            }
+        });
     }
 
     private record TicketEntry(AuthenticatedUser user, Instant expiresAt) {

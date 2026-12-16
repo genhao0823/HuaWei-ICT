@@ -33,7 +33,9 @@ public class MonitorTicketController {
             security = @SecurityRequirement(name = "bearerAuth"))
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Ticket issued"),
-            @ApiResponse(responseCode = "401", description = "Bearer JWT is missing, invalid, expired, or no longer authorized (40100)")
+            @ApiResponse(responseCode = "401", description = "Bearer JWT is missing, invalid, expired, or no longer authorized (40100)"),
+            @ApiResponse(responseCode = "429", description = "Pending ticket capacity reached; retry after older tickets expire (42909)"),
+            @ApiResponse(responseCode = "503", description = "Redis-backed ticket storage is unavailable (50302)")
     })
     @PostMapping("/monitor-ticket")
     public cloide.server.common.ApiResponse<MonitorTicketVo> issue(

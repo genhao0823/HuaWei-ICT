@@ -15,6 +15,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -34,6 +35,7 @@ import org.springframework.web.socket.handler.ConcurrentWebSocketSessionDecorato
  *       普通用户发送 terminal.* 帧回 40302 error 帧并保留连接。</li>
  * </ul></p>
  */
+@Slf4j
 @Component
 public class MonitorWebSocketHandler extends TextWebSocketHandler {
 
@@ -144,6 +146,9 @@ public class MonitorWebSocketHandler extends TextWebSocketHandler {
                 terminalRelayService.relay(monitorSession, terminalMessage);
             } catch (BusinessException exception) {
                 sendError(monitorSession, messageId, exception.getErrorCode());
+            } catch (JsonProcessingException exception) {
+                // 单个终端帧结构不合法不应中断已建立的 Monitor 连接。
+                sendError(monitorSession, messageId, ErrorCode.INVALID_REQUEST_PARAMETER);
             }
             return;
         }
@@ -193,14 +198,21 @@ public class MonitorWebSocketHandler extends TextWebSocketHandler {
 
     /** 被动接收指标的连接也定期复核，按同一管理员合并本次数据库查询。 */
     @Scheduled(fixedDelay = 10000)
-    public void recheckIdleSessions() throws IOException {
+    public void recheckIdleSessions() {
         if (!access.enabled()) {
             return;
         }
         Map<Long, Boolean> approved = new HashMap<>();
         for (MonitorWebSocketSession session : sessions.values()) {
-            if (!approved.computeIfAbsent(session.user().id(), ignored -> access.allowed(session.user()))) {
-                closeRevoked(session);
+            String sessionId = session.socketSession().getId();
+            try {
+                if (!approved.computeIfAbsent(session.user().id(), ignored -> access.allowed(session.user()))) {
+                    closeRevoked(session);
+                }
+            } catch (IOException | RuntimeException exception) {
+                // 单个会话的 I/O 或运行时失败不能阻断同批其他会话的权限复核。
+                log.warn("Monitor 会话权限复核失败，继续处理剩余会话: sessionId={}, exception={}",
+                        sessionId, exception.getClass().getSimpleName());
             }
         }
     }

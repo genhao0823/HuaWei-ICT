@@ -337,6 +337,12 @@ public class AiHealthReportService {
         if (reportMapper.upsertReport(entity) <= 0) {
             throw new BusinessException(ErrorCode.DATABASE_ERROR);
         }
+        // UPSERT 同时覆盖 insert 与同日 update，统一按业务键回读数据库主键；
+        // 单测或特殊 Mapper 实现未返回行/主键时保持 null，不影响既有生成主链路。
+        AiHealthReportEntity saved = reportMapper.selectByDate(vo.getReportDate());
+        if (saved != null && saved.getId() != null) {
+            vo.setId(saved.getId());
+        }
     }
 
     /**
@@ -368,7 +374,12 @@ public class AiHealthReportService {
     private AiHealthReportVo toVo(AiHealthReportEntity entity) {
         if (entity.getResultJson() != null) {
             try {
-                return objectMapper.readValue(entity.getResultJson(), AiHealthReportVo.class);
+                AiHealthReportVo vo = objectMapper.readValue(entity.getResultJson(), AiHealthReportVo.class);
+                // result_json 在主键回读前序列化，数据库主键列才是回看响应的权威来源。
+                if (entity.getId() != null) {
+                    vo.setId(entity.getId());
+                }
+                return vo;
             } catch (JsonProcessingException exception) {
                 log.warn("AI health report resultJson parse failed, id={}", entity.getId());
             }

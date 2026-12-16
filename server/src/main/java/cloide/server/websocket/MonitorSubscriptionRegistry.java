@@ -20,23 +20,27 @@ public class MonitorSubscriptionRegistry {
 
     /** 添加服务器订阅，重复订阅保持幂等。 */
     public void subscribe(MonitorWebSocketSession session, Long serverId) {
-        if (session.subscribedServerIds().add(serverId)) {
-            byServer.computeIfAbsent(serverId, ignored -> new ConcurrentHashMap<>())
-                    .put(session.socketSession().getId(), session);
-        }
+        String sessionId = session.socketSession().getId();
+        byServer.compute(serverId, (ignored, subscribers) -> {
+            // Set 与索引必须在同一 serverId 原子序列中更新，重复订阅也补写索引。
+            session.subscribedServerIds().add(serverId);
+            ConcurrentMap<String, MonitorWebSocketSession> current = subscribers == null
+                    ? new ConcurrentHashMap<>() : subscribers;
+            current.put(sessionId, session);
+            return current;
+        });
     }
 
     /** 移除服务器订阅。 */
     public void unsubscribe(MonitorWebSocketSession session, Long serverId) {
-        if (session.subscribedServerIds().remove(serverId)) {
-            ConcurrentMap<String, MonitorWebSocketSession> subscribers = byServer.get(serverId);
-            if (subscribers != null) {
-                subscribers.remove(session.socketSession().getId());
-                if (subscribers.isEmpty()) {
-                    byServer.remove(serverId, subscribers);
-                }
+        String sessionId = session.socketSession().getId();
+        byServer.compute(serverId, (ignored, subscribers) -> {
+            // 仅当 Set 确实发生移除时删除索引，空索引直接归还 null，避免残留空桶。
+            if (session.subscribedServerIds().remove(serverId) && subscribers != null) {
+                subscribers.remove(sessionId);
             }
-        }
+            return subscribers == null || subscribers.isEmpty() ? null : subscribers;
+        });
     }
 
     /** 移除连接的全部订阅。 */

@@ -99,6 +99,21 @@ class AiReadOnlyToolsTests {
         verify(serverService, never()).status(anyLong());
     }
 
+    /** 空 server_id 必须先进入统一业务参数校验，不能在 Map.of 组装调用审计时触发 NPE。 */
+    @Test
+    void nullServerIdShouldReturnErrorJsonForAllRequiredServerTools() {
+        AiQaToolContext.open(9L, 6);
+
+        assertEquals("{\"error\":\"invalid_request_parameter\"}", tools.getServerStatus(null));
+        assertEquals("{\"error\":\"invalid_request_parameter\"}", tools.getLatestMetrics(null));
+        assertEquals("{\"error\":\"invalid_request_parameter\"}", tools.getMetricsHistory(null, null, null));
+        assertEquals("{\"error\":\"invalid_request_parameter\"}", tools.proposeCommandRun(null, "check disk"));
+
+        verify(serverService, never()).status(any());
+        verify(metricsService, never()).latest(any());
+        verify(suggestionServiceProvider, never()).getIfAvailable();
+    }
+
     /** 指标历史工具对 minutes/maxPoints 做服务端 clamp，模型无法放大窗口。 */
     @Test
     void metricsHistoryShouldClampBounds() {
