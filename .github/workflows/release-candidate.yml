@@ -45,6 +45,7 @@ jobs:
           (cd worker && npm ci && npm test)
           (cd examples/orders/api && mvn -B -ntp verify)
           node scripts/check-openapi.mjs
+          node scripts/release/verify-governance-inputs.mjs
       - name: Assemble the two Linux kits
         shell: bash
         run: |
