@@ -12,7 +12,7 @@ import java.util.concurrent.ConcurrentMap;
 import org.springframework.stereotype.Component;
 
 /**
- * 按认证 WebSocket 会话限制 heartbeat 与 metrics.report，避免高频消息持续占用解析和数据库资源。
+ * 按认证 WebSocket 会话限制 heartbeat、metrics.report 与 Source Sync 消息，避免高频消息持续占用资源。
  *
  * <p>令牌桶由 Bucket4j 提供：按分钟补充速率匀速回填，突发容量上限吸收瞬时流量。</p>
  */
@@ -41,19 +41,25 @@ public class AgentMessageRateLimiter {
         return buckets(sessionId).metrics().tryConsume(1);
     }
 
+    /** 消耗一次 Source Sync 消息令牌；使用独立桶，不影响心跳和 Metrics 配额。 */
+    public boolean allowSourceSync(String sessionId) {
+        return buckets(sessionId).sourceSync().tryConsume(1);
+    }
+
     /** 在认证结束或连接关闭时删除会话级限流状态，防止 Map 持续增长。 */
     public void release(String sessionId) {
         sessionBuckets.remove(sessionId);
     }
 
-    /** 获取或创建指定会话的两类消息限流桶。 */
+    /** 获取或创建指定会话的三类消息限流桶。 */
     private SessionBuckets buckets(String sessionId) {
         return sessionBuckets.computeIfAbsent(sessionId, ignored -> new SessionBuckets(
                 createBucket(agent.getHeartbeatRatePerMinute(), agent.getHeartbeatBurst()),
-                createBucket(agent.getMetricsRatePerMinute(), agent.getMetricsBurst())));
+                createBucket(agent.getMetricsRatePerMinute(), agent.getMetricsBurst()),
+                createBucket(agent.getSourceSyncRatePerMinute(), agent.getSourceSyncBurst())));
     }
 
-    /** 按分钟补充速率与突发容量创建令牌桶，避免 heartbeat 占用 Metrics 配额。 */
+    /** 按分钟补充速率与突发容量创建令牌桶，由各类消息分别持有一个实例。 */
     private Bucket createBucket(int ratePerMinute, int burst) {
         return Bucket.builder()
                 .withCustomTimePrecision(timeMeter)
@@ -61,7 +67,7 @@ public class AgentMessageRateLimiter {
                 .build();
     }
 
-    /** 保存一个会话内两类业务消息的独立桶。 */
-    private record SessionBuckets(Bucket heartbeat, Bucket metrics) {
+    /** 保存一个会话内三类业务消息的独立桶，释放会话时一并清理。 */
+    private record SessionBuckets(Bucket heartbeat, Bucket metrics, Bucket sourceSync) {
     }
 }

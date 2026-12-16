@@ -257,6 +257,61 @@ class AppPropertiesTests {
         assertTrue(validator.validate(properties).isEmpty());
     }
 
+    /** Source Sync 默认每分钟 60 条，短时突发额度为 20 条。 */
+    @Test
+    void sourceSyncRateAndBurstShouldHaveDefaults() {
+        AppProperties properties = properties(VALID_TEST_SECRET, 24);
+
+        assertEquals(60, properties.getAgent().getSourceSyncRatePerMinute());
+        assertEquals(20, properties.getAgent().getSourceSyncBurst());
+        assertTrue(validator.validate(properties).isEmpty());
+    }
+
+    /** Source Sync 频率和突发额度可以独立设置自定义值。 */
+    @Test
+    void sourceSyncRateAndBurstShouldAcceptCustomValues() {
+        AppProperties properties = properties(VALID_TEST_SECRET, 24);
+        properties.getAgent().setSourceSyncRatePerMinute(120);
+        properties.getAgent().setSourceSyncBurst(40);
+
+        assertEquals(120, properties.getAgent().getSourceSyncRatePerMinute());
+        assertEquals(40, properties.getAgent().getSourceSyncBurst());
+        assertTrue(validator.validate(properties).isEmpty());
+    }
+
+    /** Source Sync 频率和突发额度接受 1 与 10000 两个边界值。 */
+    @Test
+    void sourceSyncRateAndBurstShouldAcceptBoundaries() {
+        AppProperties properties = properties(VALID_TEST_SECRET, 24);
+        properties.getAgent().setSourceSyncRatePerMinute(1);
+        properties.getAgent().setSourceSyncBurst(1);
+        assertTrue(validator.validate(properties).isEmpty());
+
+        properties.getAgent().setSourceSyncRatePerMinute(10000);
+        properties.getAgent().setSourceSyncBurst(10000);
+        assertTrue(validator.validate(properties).isEmpty());
+    }
+
+    /** Source Sync 频率和突发额度低于下限或高于上限时均拒绝启动。 */
+    @Test
+    void invalidSourceSyncRateAndBurstShouldFailValidation() {
+        AppProperties properties = properties(VALID_TEST_SECRET, 24);
+        properties.getAgent().setSourceSyncRatePerMinute(0);
+        assertViolation(properties, "agent.sourceSyncRatePerMinute");
+
+        properties.getAgent().setSourceSyncRatePerMinute(60);
+        properties.getAgent().setSourceSyncBurst(0);
+        assertViolation(properties, "agent.sourceSyncBurst");
+
+        properties.getAgent().setSourceSyncBurst(20);
+        properties.getAgent().setSourceSyncRatePerMinute(10001);
+        assertViolation(properties, "agent.sourceSyncRatePerMinute");
+
+        properties.getAgent().setSourceSyncRatePerMinute(60);
+        properties.getAgent().setSourceSyncBurst(10001);
+        assertViolation(properties, "agent.sourceSyncBurst");
+    }
+
     /** 后端审计 #24：连接数上限为 0 不能通过配置校验。 */
     @Test
     void nonPositiveAgentMaxConnectionsShouldFailValidation() {

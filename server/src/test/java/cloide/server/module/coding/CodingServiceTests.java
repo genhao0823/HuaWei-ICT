@@ -15,6 +15,8 @@ import java.util.UUID;
 import java.util.function.Supplier;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -52,6 +54,11 @@ class CodingServiceTests {
     Map<String,Object> poll(UUID task) {return commit(()->service.poll(4,new CodingNodeController.Poll(worker,2,"orders",task)));}
     int report(int seq,Map<String,Object> event) {
         return commit(()->service.record(4,new CodingNodeController.Receipt(worker,id,seq,json.valueToTree(event))));
+    }
+
+    private CodingService.Task createQueued(String prompt) {
+        return commit(()->service.create(2,new CodingController.Create(UUID.randomUUID(),4,"orders",
+                "b".repeat(40),prompt,null,false,null)));
     }
 
     /** 后端审计 #11：同一 requestId 重放时，带 FOR UPDATE 的读取返回已有任务；参数不同时返回冲突。 */
@@ -140,5 +147,59 @@ class CodingServiceTests {
         jdbc.update("INSERT INTO server_drains(server_id,requested_by,requested_at) VALUES (4,1,CURRENT_TIMESTAMP(6))");
         assertEquals("continue", poll(UUID.fromString(started)).get("action"));
         assertEquals("running", service.get(2, UUID.fromString(started)).status());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"running", "awaiting_approval", "cancelling"})
+    void anotherWorkersActiveTaskBlocksQueuedClaimUntilItReachesATerminalStatus(String activeStatus) {
+        jdbc.update("UPDATE project_coding_tasks SET status=?,worker_id=?,last_seq=3 WHERE task_id=?",
+                activeStatus,UUID.randomUUID().toString(),id.toString());
+        CodingService.Task queued=createQueued("在在途任务之后排队");
+
+        assertEquals(Map.of("action","idle"),poll(null));
+        assertEquals(activeStatus,service.get(2,id).status());
+        assertEquals("queued",service.get(2,UUID.fromString(queued.taskId())).status());
+
+        jdbc.update("UPDATE project_coding_tasks SET status='ready_for_review' WHERE task_id=?",id.toString());
+        Map<String,Object> claimed=poll(null);
+        assertEquals("start",claimed.get("action"));
+        assertEquals(queued.taskId(),claimed.get("taskId"));
+    }
+
+    @Test void lostStartResponseIsReplayedBeforeAnotherQueuedTask() {
+        CodingService.Task queued=createQueued("等待先行任务");
+        jdbc.update("UPDATE project_coding_tasks SET created_at='2000-01-01 00:00:00' WHERE task_id=?",id.toString());
+        Map<String,Object> first=poll(null);
+        assertEquals("start",first.get("action"));
+        assertEquals(id.toString(),first.get("taskId"));
+
+        Map<String,Object> replay=poll(null);
+        assertEquals("start",replay.get("action"));
+        assertEquals(id.toString(),replay.get("taskId"));
+        assertEquals("queued",service.get(2,UUID.fromString(queued.taskId())).status());
+
+        report(1,Map.of("type","started"));
+        assertEquals(Map.of("action","idle"),poll(null));
+        assertEquals("queued",service.get(2,UUID.fromString(queued.taskId())).status());
+    }
+
+    @Test void lostStartResponseStillChecksCancelledAncestors() {
+        CodingService.Task child=commit(()->service.create(2,new CodingController.Create(UUID.randomUUID(),4,
+                null,null,"子任务",null,null,null,id)));
+        jdbc.update("UPDATE project_coding_tasks SET status='cancelled' WHERE task_id=?",id.toString());
+        jdbc.update("UPDATE project_coding_tasks SET status='running',worker_id=?,last_seq=0 WHERE task_id=?",
+                worker.toString(),child.taskId());
+
+        Map<String,Object> recovered=poll(null);
+        assertEquals(Map.of("action","cancel","revoked",false,"lastSeq",0),recovered);
+        assertEquals("cancelling",service.get(2,UUID.fromString(child.taskId())).status());
+    }
+
+    @Test void lostStartResponseStillChecksRunPermission() {
+        assertEquals("start",poll(null).get("action"));
+        when(access.canRun(1,2,4)).thenReturn(false);
+
+        assertEquals(Map.of("action","idle"),poll(null));
+        assertEquals("cancelled",service.get(2,id).status());
     }
 }

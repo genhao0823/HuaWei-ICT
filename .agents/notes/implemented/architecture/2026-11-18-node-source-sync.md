@@ -23,16 +23,21 @@ A2 让一台没有任何项目源码的受管节点凭一次 API 请求取回批
 设计验收口径仍是：A2-01 半包与凭据过期后同一 syncId 只留下一个 ready 目录；A2-02 丢确认与错误节点回执被拒、原节点可重放；A2-03 空间不足或损坏时没有可执行半成品，原 ready 快照仍可读。节点侧断言在无访问令牌的校验子进程内执行 `rev-parse` 与 `sha256sum` 比对。
 
 8. **bundle 目录可配置**（2026-12-12 补充，后端审计 #25）：存储根取 `cloide.source-sync.directory`（环境变量 `SOURCE_BUNDLE_DIRECTORY`）。代码默认值是相对路径 `./data/source-bundles`，按进程工作目录解析；两种官方部署的工作目录都只读，所以 Docker 镜像和 systemd 单元都把它显式设为 `/var/lib/cloide/source-bundles`，这个目录归进程用户所有，compose 为它挂卷。存储类不在启动时校验目录可写：目录在第一次同步时才创建，配置错会在那次同步时失败，启动自检发现不了。约束：新增需要落盘的目录时，不要用相对进程工作目录的默认值，官方部署的工作目录只读。
+9. **同步控制帧与授权数量有界**（2026-12-16 补充，附录 A U24）：`source.sync.*` 使用独立的每会话令牌桶，默认每分钟 60 条、突发 20 条，不能消耗 heartbeat 或 `metrics.report` 配额，超限沿用 42902 后关闭。每次 `grant()` 在绑定行锁和同步行锁之后、新授权插入之前，按 `claimed_at DESC, grant_id DESC` 读取本同步的授权 ID 和到期时间，删除已到期的行，只保留最新两条仍有效的旧授权；插入后每个 `syncId` 至多三条有效授权。保留多条而不是只留最新一条，是为了让并发重试中已经拿到上一张短期授权的在途下载仍能完成。删除必须先显式查询 ID，再按 `sync_id + grant_id` 删除，不能用 MySQL 禁止的同表子查询 DELETE。
 
 ## 考虑过的备选方案
 
 - **节点直连 GitHub 同步**（中控只下发 token）：被否。长期读权限散布到每台节点，撤权要逐节点回收，且无法向审计证明节点日志和工作区不留长期密钥；对无法直连公网 Git 出口的内网节点也不可用。
 - **复用 `job.execute` 帧、把同步当作一种作业**：被否。作业协议承载的是沙箱化测试执行（超时、日志、退出码），同步是幂等内容分发（续传、摘要校验、目录安装），输入输出与故障语义都不同；混用会让旧 Agent 遇到未知输入且调度语义纠缠。
 - **分发 tarball 而非 Git bundle**：被否。tarball 丢失对象级校验（裸对象库上无法 `rev-parse` 验证 commit/tree），也无法与既有 `bare_git_dir` 检出工作流衔接。
+- **每个同步无限保留授权**：被否。到期扫描只能降低长期存量，无法约束同一有效期窗口内的高频重试，仍会让授权表无界增长。
+- **每次签发只保留最新一条授权**：被否。这会让已经取得上一张授权、尚在断点续传的节点收到 401；保留三张有效授权是给在途重试的明确小窗口，不是永久凭据累积。
 
 ## 后果
 
 调用方可以通过项目 API 把批准的快照装到空节点，节点拿不到 GitHub 长期凭据，撤权后进行中的同步和短期下载授权会失效。代价是中控必须能访问受信 Git 出口并承担 bundle 生成与分发；大仓库受字节数限额约束，超限返回明确容量结果，首版不做增量对象协商。JGit bundle 与过旧的节点 git 若不兼容，按容量或不支持分类返回错误。H2 单测不承担 MySQL 方言验证，V53 表避免 JSON 列以减少方言差异。正式双机、真实 WSS 登录和企业受信 Git 出口仍未验收，回环夹具不能代替这些环境。
+
+2026-12-16 的额外代价是同一同步第四张未过期授权签发时，最早一张旧授权会立即失效；调用方不能把短期授权当成任意数量、任意时长的下载凭据。授权清理在既有同步行锁下执行会增加一次按同步索引读取和至多数行删除，但不改变绑定行 → 同步行 → 授权行的锁顺序。独立限流桶使每会话多保存一个 Bucket4j 实例，关闭连接时仍由同一个 `release(sessionId)` 整组释放。
 
 ## 验证
 
@@ -49,9 +54,13 @@ sh ./mvnw -B -ntp -Pmysql-validation -Dit.test=SourceSyncMySqlValidationIT,Repos
 
 2026-11-25 回归（#01，H2 加回环夹具，`ProjectAccess` 用真实对象）：`SourceSyncTests.prepareShouldRunOnSchedulerThreadWithoutLoginPrincipal` 在全新线程里复现调度线程没有登录主体的条件，修复前落 `failed/internal`，修复后进入 `transferring`；`snapshotRowShouldStillRequireLoginPrincipal` 确认接口路径仍返回 `UNAUTHORIZED`。审查补遗另有 4 例覆盖出包、派发、领授权、取分段的授权复核，修复前全部失败。同时静态复核了全部 30 个 `@Scheduled` 方法（审计基线记为 29 个，漏了 `AgentConnectionRegistry.closeDisplacedSessions()` 的全限定名注解），只有 `prepareNext()` 会到达依赖登录主体的代码。验收步骤见[双机验收手册](../../../../docs/ops-manual/源码同步双机验收.md)场景 5。缺陷背景见[后端审计缺陷记录](../../../../docs/bug-fix/20261123-后端审计缺陷记录-第一轮.md) #01。
 
+2026-12-16 聚焦验证命令：`./mvnw test -Dtest='AgentWebSocketHandlerTests,AgentMessageRateLimiterTests,AppPropertiesTests,SourceSyncTests' -DargLine="-Djdk.attach.allowAttachSelf=true"`。H2 `SourceSyncTests` 检查封顶三条、最新三条下载、过期和超额旧授权 401、其它同步不受影响及绑定行 → 同步行 → 授权清理顺序；`SourceSyncMySqlValidationIT` 以真实 SELECT/DELETE/INSERT 和下载路径复核同一语义，仍受 `RUN_MYSQL_VALIDATION_TESTS=true` 与隔离库门控，不能把仅编译当作真实 MySQL 运行通过。
+
 ## 适用范围
 
 - `server/src/main/java/cloide/server/module/repository/`
+- `server/src/main/java/cloide/server/websocket/AgentMessageRateLimiter.java`
+- `server/src/main/java/cloide/server/websocket/AgentWebSocketHandler.java`
 - `server/src/main/resources/db/migration/V53__source_syncs.sql`
 - `agent/internal/syncs/`
 - [节点作业协议](../../../../docs/protocol/node-jobs-v1.md)

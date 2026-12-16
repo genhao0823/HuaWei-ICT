@@ -1,7 +1,9 @@
 package cloide.server.module.command;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -23,6 +25,7 @@ import cloide.server.module.command.entity.CommandRunEntity;
 import cloide.server.module.command.mapper.CommandRunMapper;
 import cloide.server.module.metrics.service.MetricsService;
 import cloide.server.module.server.service.ServerService;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -253,6 +256,71 @@ class CommandRunServiceTests {
                 "oversized stdout must be truncated before persisting");
     }
 
+    /** null 或非正字节上限均返回空串，不尝试访问原字符串。 */
+    @Test
+    void truncateShouldHandleNullAndNonPositiveLimit() {
+        assertEquals("", service.truncate(null, 8), "null 输入应返回空串");
+        assertEquals("", service.truncate("abc", 0), "零字节上限应返回空串");
+        assertEquals("", service.truncate("abc", -1), "负数字节上限应返回空串");
+        assertEquals("", service.truncate(null, 0), "null 与零上限组合也应安全返回空串");
+    }
+
+    /** ASCII 每字符一字节，边界前缀应精确且不超过上限。 */
+    @Test
+    void truncateShouldRespectAsciiByteBoundary() {
+        assertSafeTruncation("abcd", 1, "a");
+        assertSafeTruncation("abcd", 3, "abc");
+    }
+
+    /** 中文码点占三个 UTF-8 字节，切到其第 1/2 字节时只能保留此前完整前缀。 */
+    @Test
+    void truncateShouldNotSplitThreeByteCodePoint() {
+        assertSafeTruncation("A中B", 2, "A");
+        assertSafeTruncation("A中B", 3, "A");
+        assertSafeTruncation("A中B", 4, "A中");
+    }
+
+    /** emoji 是四字节代理对，任何部分字节上限都不能切出半个代理对或 U+FFFD。 */
+    @Test
+    void truncateShouldNotSplitFourByteEmoji() {
+        assertSafeTruncation("A😀B", 2, "A");
+        assertSafeTruncation("A😀B", 3, "A");
+        assertSafeTruncation("A😀B", 4, "A");
+        assertSafeTruncation("A😀B", 5, "A😀");
+    }
+
+    /** 原文不超过上限时保持同一字符串实例，避免无意义地修改正常输出。 */
+    @Test
+    void truncateShouldReturnOriginalWhenWithinLimit() {
+        String original = "A中😀";
+
+        assertSame(original, service.truncate(original, 8), "恰好达到字节上限时应原样返回");
+        assertSame(original, service.truncate(original, 9), "低于字节上限时应原样返回");
+        assertFalse(service.truncate(original, 8).contains("\uFFFD"), "未截断内容不应含替换字符");
+    }
+
+    /** 只有 stdout 被服务端截断时，即使 Agent 原标记为 false，落库结果也必须标记已截断。 */
+    @Test
+    void completeShouldMarkStdoutTruncatedByServer() throws Exception {
+        JsonNode result = completeWithResultLimit("exec-stdout", "A中B", "ok", 4);
+
+        assertEquals("A中", result.path("stdout").asText(), "stdout 应停在中文码点边界");
+        assertEquals("ok", result.path("stderr").asText(), "未超长的 stderr 应原样保留");
+        assertTrue(result.path("truncated").asBoolean(), "服务端截断 stdout 后 truncated 必须为 true");
+        assertResultTextSafe(result, "stdout", 4);
+    }
+
+    /** 只有 stderr 被服务端截断时，也必须独立触发截断标记并保护 emoji 代理对。 */
+    @Test
+    void completeShouldMarkStderrTruncatedByServer() throws Exception {
+        JsonNode result = completeWithResultLimit("exec-stderr", "ok", "C😀D", 4);
+
+        assertEquals("ok", result.path("stdout").asText(), "未超长的 stdout 应原样保留");
+        assertEquals("C", result.path("stderr").asText(), "stderr 不应保留不完整 emoji");
+        assertTrue(result.path("truncated").asBoolean(), "服务端截断 stderr 后 truncated 必须为 true");
+        assertResultTextSafe(result, "stderr", 4);
+    }
+
     /** 未知 execution_id 的结果静默忽略；终态行的迟到结果不再更新。 */
     @Test
     void completeShouldIgnoreUnknownOrSettledRuns() {
@@ -378,6 +446,52 @@ class CommandRunServiceTests {
 
         verify(runMapper).markTimeoutByIds(eq(List.of(4L)), eq(50402), any());
         verify(notifier, never()).notifyCompletion(any(), anyString());
+    }
+
+    /** 经真实 complete 路径捕获 result_json，避免只测辅助方法而漏掉回填接线。 */
+    private JsonNode completeWithResultLimit(String executionId, String stdout, String stderr, int maxBytes)
+            throws Exception {
+        appProperties.getAi().getCommand().setResultMaxBytes(maxBytes);
+        CommandRunEntity executing = pendingRun();
+        executing.setExecutionId(executionId);
+        executing.setStatus(CommandRunService.STATUS_EXECUTING);
+        when(runMapper.selectRunByExecutionId(executionId)).thenReturn(executing);
+        when(runMapper.completeRun(eq(executionId), eq(CommandRunService.STATUS_SUCCEEDED),
+                any(), eq(0), any(), eq(10L), eq(null), any())).thenReturn(1);
+        JsonNode payload = objectMapper.createObjectNode()
+                .put("execution_id", executionId)
+                .put("server_id", SERVER_ID)
+                .put("success", true)
+                .put("exit_code", 0)
+                .put("stdout", stdout)
+                .put("stderr", stderr)
+                .put("truncated", false)
+                .put("duration_ms", 10L);
+
+        service.complete(payload);
+
+        ArgumentCaptor<String> resultCaptor = ArgumentCaptor.forClass(String.class);
+        verify(runMapper).completeRun(eq(executionId), eq(CommandRunService.STATUS_SUCCEEDED),
+                resultCaptor.capture(), eq(0), any(), eq(10L), eq(null), any());
+        return objectMapper.readTree(resultCaptor.getValue());
+    }
+
+    private void assertSafeTruncation(String original, int maxBytes, String expected) {
+        String actual = service.truncate(original, maxBytes);
+
+        assertEquals(expected, actual, "截断结果应是预期的完整码点前缀");
+        assertTrue(original.startsWith(actual), "截断结果不得改写原前缀");
+        assertFalse(actual.contains("\uFFFD"), "截断不得引入 U+FFFD 替换字符");
+        assertTrue(actual.getBytes(StandardCharsets.UTF_8).length <= maxBytes,
+                "截断后的 UTF-8 字节数必须不超过上限");
+    }
+
+    private void assertResultTextSafe(JsonNode result, String field, int maxBytes) {
+        String value = result.path(field).asText();
+
+        assertFalse(value.contains("\uFFFD"), "落库文本不得含 U+FFFD 替换字符");
+        assertTrue(value.getBytes(StandardCharsets.UTF_8).length <= maxBytes,
+                "落库文本的 UTF-8 字节数必须不超过上限");
     }
 
     /** 拒绝仅对 pending 有效；重复拒绝或对已执行行拒绝返回状态冲突。 */

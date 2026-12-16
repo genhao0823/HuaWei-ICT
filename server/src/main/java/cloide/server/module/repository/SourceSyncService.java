@@ -11,7 +11,9 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -44,6 +46,7 @@ public class SourceSyncService {
 
     private static final String OPERATION = "source-sync";
     private static final int MAX_ATTEMPTS = 5;
+    private static final int MAX_ACTIVE_GRANTS_PER_SYNC = 3;
     private static final Set<String> DISPATCHABLE = Set.of("transferring","verifying","cancelling");
     static final Duration DEADLINE = Duration.ofHours(2);
     private static final Duration GRANT_TTL = Duration.ofMinutes(30);
@@ -306,6 +309,7 @@ public class SourceSyncService {
                 outcome.error = ErrorCode.RESOURCE_CONFLICT;
                 return;
             }
+            makeRoomForGrant(sync.syncId(), now);
             String grantId = UUID.randomUUID().toString();
             byte[] secretBytes = new byte[32];
             random.nextBytes(secretBytes);
@@ -319,6 +323,23 @@ public class SourceSyncService {
         });
         if (outcome.error != null) throw new BusinessException(outcome.error);
         return outcome.view;
+    }
+
+    /** 持有同步行锁时先删过期授权，再只为新授权保留最新两条有效授权。 */
+    private void makeRoomForGrant(String syncId, LocalDateTime now) {
+        List<SourceSyncStore.GrantExpiry> grants = store.listGrantExpiries(syncId);
+        List<String> deleteIds = new ArrayList<>();
+        int retained = 0;
+        for (SourceSyncStore.GrantExpiry grant : grants) {
+            if (!grant.expiresAt().isAfter(now)) {
+                deleteIds.add(grant.grantId());
+            } else if (retained < MAX_ACTIVE_GRANTS_PER_SYNC - 1) {
+                retained++;
+            } else {
+                deleteIds.add(grant.grantId());
+            }
+        }
+        store.deleteGrants(syncId, deleteIds);
     }
 
     /**

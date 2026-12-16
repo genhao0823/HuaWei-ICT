@@ -13,12 +13,18 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.BrokenBarrierException;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -36,6 +42,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 /**
  * 在显式隔离 MySQL 库中验证后端审计第一轮 #11：同一 requestId 的编码任务并发创建时，
  * 后到的事务读到先到的事务提交的行，返回同一个任务，不返回 500。
+ * 同时验证同仓库并发轮询只允许一个 worker 领取任务。
  *
  * <p>按 CodingServiceTests 的装配方式手工 new CodingService（mock ProjectAccess），JdbcTemplate
  * 用注入的 MySQL。两个事务各用自己的线程和连接，先后顺序由屏障固定。</p>
@@ -74,6 +81,7 @@ class CodingServiceMySqlValidationIT {
         access = mock(ProjectAccess.class);
         when(access.principal()).thenReturn(new cloide.server.security.AuthenticatedUser(
                 USER, "developer", "user", "approved", null, null));
+        when(access.canRun(USER, PROJECT, NODE)).thenReturn(true);
         service = new CodingService(jdbcTemplate, access, new ObjectMapper(), CLOCK,
                 new SourceBaselineService(jdbcTemplate, access, new SourceSyncStore(jdbcTemplate)), null);
     }
@@ -122,10 +130,62 @@ class CodingServiceMySqlValidationIT {
             assertEquals(winner.get(30, TimeUnit.SECONDS), loser.get(30, TimeUnit.SECONDS));
         } finally {
             releaseWinner.countDown();
-            pool.shutdownNow();
+            shutdown(pool);
         }
         assertEquals(1, jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM project_coding_tasks WHERE project_id = ?", Integer.class, PROJECT));
+    }
+
+    @Test
+    void concurrentWorkersPollTwoQueuedTasksButOnlyOneStartsOnMySql() throws Exception {
+        CodingService.Task firstTask = createQueued("first queued task");
+        CodingService.Task secondTask = createQueued("second queued task");
+        UUID firstWorker = UUID.randomUUID();
+        UUID secondWorker = UUID.randomUUID();
+        CyclicBarrier simultaneousPoll = new CyclicBarrier(2);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            // 两个线程分别绑定各自的事务和连接，在同一屏障释放后并发轮询同一仓库。
+            Future<Map<String, Object>> first = pool.submit(() -> {
+                await(simultaneousPoll);
+                return tx.execute(ignored -> txServicePoll(firstWorker));
+            });
+            Future<Map<String, Object>> second = pool.submit(() -> {
+                await(simultaneousPoll);
+                return tx.execute(ignored -> txServicePoll(secondWorker));
+            });
+
+            Map<String, Object> firstResult = first.get(30, TimeUnit.SECONDS);
+            Map<String, Object> secondResult = second.get(30, TimeUnit.SECONDS);
+            List<Map<String, Object>> results = List.of(firstResult, secondResult);
+            assertEquals(1, results.stream().filter(result -> "start".equals(result.get("action"))).count());
+            assertEquals(1, results.stream().filter(result -> "idle".equals(result.get("action"))).count());
+            Map<String, Object> dispatched = results.stream()
+                    .filter(result -> "start".equals(result.get("action"))).findFirst().orElseThrow();
+            assertTrue(Set.of(firstTask.taskId(), secondTask.taskId()).contains(dispatched.get("taskId")));
+            assertEquals(1, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM project_coding_tasks WHERE project_id=? AND status='running'",
+                    Integer.class, PROJECT));
+            assertEquals(1, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM project_coding_tasks WHERE project_id=? AND status='queued'",
+                    Integer.class, PROJECT));
+            String expectedWorker = "start".equals(firstResult.get("action"))
+                    ? firstWorker.toString() : secondWorker.toString();
+            assertEquals(expectedWorker, jdbcTemplate.queryForObject(
+                    "SELECT worker_id FROM project_coding_tasks WHERE project_id=? AND status='running'",
+                    String.class, PROJECT));
+        } finally {
+            shutdown(pool);
+        }
+    }
+
+    private Map<String, Object> txServicePoll(UUID worker) {
+        return service.poll(NODE, new CodingNodeController.Poll(worker, PROJECT, "orders", null));
+    }
+
+    private CodingService.Task createQueued(String prompt) {
+        return tx.execute(ignored -> service.create(PROJECT, new CodingController.Create(UUID.randomUUID(), NODE,
+                "orders", "a".repeat(40), prompt, null, false, null)));
     }
 
     private static void await(CountDownLatch latch) {
@@ -133,6 +193,27 @@ class CodingServiceMySqlValidationIT {
             if (!latch.await(30, TimeUnit.SECONDS)) {
                 throw new IllegalStateException("timed out waiting for the other transaction");
             }
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(exception);
+        }
+    }
+
+    private static void await(CyclicBarrier barrier) {
+        try {
+            barrier.await(30, TimeUnit.SECONDS);
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(exception);
+        } catch (BrokenBarrierException | TimeoutException exception) {
+            throw new IllegalStateException("并发轮询未能在同步点会合", exception);
+        }
+    }
+
+    private static void shutdown(ExecutorService pool) {
+        pool.shutdownNow();
+        try {
+            assertTrue(pool.awaitTermination(30, TimeUnit.SECONDS), "并发执行器应在超时前终止");
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException(exception);

@@ -23,6 +23,9 @@ import java.nio.file.Path;
 import java.security.KeyPairGenerator;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.*;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -574,6 +577,62 @@ class SourceSyncTests {
         service.finish(2,view.syncId(),"ready",commitSha,treeSha,grant.bundleSha256(),"installed");
         assertThrows(BusinessException.class,()->service.content(2,view.syncId(),grant.grantId(),grant.secret()));
         assertThrows(BusinessException.class,()->service.grant(2,view.syncId()));
+    }
+
+    @Test void grantCapsNewestActiveGrantsAndPurgesExpiredInBindingSyncGrantLockOrder() {
+        var view=createSync();
+        service.prepareNext();
+        var other=createSync();
+        service.prepareNext();
+        var store=spy(new SourceSyncStore(jdbc));
+        var orderedRepositories=spy(repositories);
+        Clock clock=Clock.fixed(Instant.parse("2026-12-16T10:00:00Z"),ZoneOffset.UTC);
+        var bounded=new SourceSyncService(store,identity,orderedRepositories,bundles,bundleStore,
+                capabilities,access,tx,clock,channel);
+        LocalDateTime now=LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);
+
+        var otherGrant=bounded.grant(2,other.syncId());
+        var oldest=bounded.grant(2,view.syncId());
+        jdbc.update("UPDATE source_sync_grants SET claimed_at=? WHERE grant_id=?",now.minusSeconds(40),oldest.grantId());
+        var expired=bounded.grant(2,view.syncId());
+        // 到期时刻等于 now 已不可下载；不能依赖数据库 CURRENT_TIME 或后台清理的 < 比较。
+        jdbc.update("UPDATE source_sync_grants SET expires_at=?,claimed_at=? WHERE grant_id=?",
+                now,now.minusSeconds(30),expired.grantId());
+        var second=bounded.grant(2,view.syncId());
+        jdbc.update("UPDATE source_sync_grants SET claimed_at=? WHERE grant_id=?",now.minusSeconds(20),second.grantId());
+        var third=bounded.grant(2,view.syncId());
+        jdbc.update("UPDATE source_sync_grants SET claimed_at=? WHERE grant_id=?",now.minusSeconds(10),third.grantId());
+        // 第二次签发已经删除到期行；后续签发无需重复删除，断言应贴近实际事务时序。
+        verify(store).deleteGrants(view.syncId(),List.of(expired.grantId()));
+        clearInvocations(orderedRepositories,store);
+        var fourth=bounded.grant(2,view.syncId());
+
+        assertEquals(3,jdbc.queryForObject("SELECT COUNT(*) FROM source_sync_grants WHERE sync_id=?",
+                Integer.class,view.syncId()));
+        assertEquals(List.of(fourth.grantId(),third.grantId(),second.grantId()),jdbc.queryForList("""
+                SELECT grant_id FROM source_sync_grants WHERE sync_id=?
+                ORDER BY claimed_at DESC,grant_id DESC
+                """,String.class,view.syncId()));
+        assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM source_sync_grants WHERE grant_id IN (?,?)",
+                Integer.class,oldest.grantId(),expired.grantId()));
+        for(var grant:List.of(fourth,third,second)) {
+            assertTrue(Files.isRegularFile(bounded.content(2,view.syncId(),grant.grantId(),grant.secret())));
+        }
+        assertEquals(ErrorCode.UNAUTHORIZED,assertThrows(BusinessException.class,
+                ()->bounded.content(2,view.syncId(),oldest.grantId(),oldest.secret())).getErrorCode());
+        assertEquals(ErrorCode.UNAUTHORIZED,assertThrows(BusinessException.class,
+                ()->bounded.content(2,view.syncId(),expired.grantId(),expired.secret())).getErrorCode());
+        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM source_sync_grants WHERE sync_id=?",
+                Integer.class,other.syncId()));
+        assertTrue(Files.isRegularFile(bounded.content(2,other.syncId(),otherGrant.grantId(),otherGrant.secret())));
+
+        var order=inOrder(orderedRepositories,store);
+        order.verify(orderedRepositories).lockActiveGeneration(1,8,view.generation());
+        order.verify(store).lockForNode(2,view.syncId());
+        order.verify(store).listGrantExpiries(view.syncId());
+        // 到期行已在前次签发回收；本次为保留最新两条有效旧授权，只删除最早的 oldest。
+        order.verify(store).deleteGrants(view.syncId(),List.of(oldest.grantId()));
+        order.verify(store).insertGrant(eq(fourth.grantId()),eq(view.syncId()),eq(2L),anyString(),any(),any());
     }
 
     @Test void stalePreparingConvergesAfterControlPlaneRestart() {

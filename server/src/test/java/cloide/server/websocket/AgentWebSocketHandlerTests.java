@@ -16,7 +16,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import cloide.server.common.ErrorCode;
 import cloide.server.config.AppProperties;
+import cloide.server.module.job.AgentJobChannel;
 import cloide.server.module.metrics.service.MetricsService;
+import cloide.server.module.repository.SourceSyncChannel;
 import cloide.server.module.server.entity.ServerEntity;
 import java.io.IOException;
 import java.time.Clock;
@@ -451,6 +453,234 @@ class AgentWebSocketHandlerTests {
         assertEquals("error", response.get("type").asText());
         assertEquals(ErrorCode.INVALID_REQUEST_PARAMETER.getCode(), response.get("payload").get("code").asInt());
         verifyNoInteractions(commandResultHandler);
+    }
+
+    /** 后端审计 U15：首次心跳发现 Token 并发撤销后返回 401，旧认证态不能处理后续业务帧。 */
+    @Test
+    void revokedTokenDuringInitialHeartbeatShouldClearAuthenticationAndRejectLaterFrames() throws Exception {
+        MutableClock clock = new MutableClock(CONNECTED_AT);
+        WebSocketSession socket = socket("agent-revoked-before-heartbeat");
+        AgentAuthenticationService authenticationService = mock(AgentAuthenticationService.class);
+        AgentHeartbeatService heartbeatService = mock(AgentHeartbeatService.class);
+        AgentConnectionRegistry registry = mock(AgentConnectionRegistry.class);
+        MetricsService metricsService = mock(MetricsService.class);
+        ServerEntity server = new ServerEntity();
+        server.setId(9101L);
+        when(authenticationService.authenticate(9101L, "test-token")).thenReturn(server);
+        doThrow(new IllegalStateException("heartbeat affected no rows"))
+                .when(heartbeatService).heartbeat(any(AgentWebSocketSession.class));
+        AppProperties properties = new AppProperties();
+        AgentConnectionLimiter connectionLimiter = new AgentConnectionLimiter(properties);
+        AgentWebSocketHandler handler = new AgentWebSocketHandler(new ObjectMapper().findAndRegisterModules(),
+                authenticationService, heartbeatService, registry, metricsService, clock, connectionLimiter,
+                new AgentMessageRateLimiter(properties, clock), null);
+        handler.afterConnectionEstablished(socket);
+
+        authenticate(handler, socket, 9101L);
+
+        JsonNode response = singleResponse(socket);
+        assertEquals(ErrorCode.UNAUTHORIZED.getCode(), response.at("/payload/code").asInt());
+        verify(socket).close(CloseStatus.POLICY_VIOLATION);
+        verify(registry, never()).replace(any());
+        assertEquals(1, connectionLimiter.unauthenticatedCount());
+        org.mockito.Mockito.clearInvocations(socket);
+
+        // 即使测试 Socket 尚未真实断开，持久指标通道也只能按未认证帧拒绝。
+        handler.handleTextMessage(socket, new TextMessage("""
+                {"type":"metrics.report","message_id":"85c7de88-d986-49a0-aefe-a06ea95e1326","payload":{}}
+                """));
+        JsonNode rejected = singleResponse(socket);
+        assertEquals(ErrorCode.INVALID_REQUEST_PARAMETER.getCode(), rejected.at("/payload/code").asInt());
+        verifyNoInteractions(metricsService);
+
+        handler.afterConnectionClosed(socket, CloseStatus.POLICY_VIOLATION);
+        verify(heartbeatService, never()).markOfflineOnDisconnect(any());
+        verify(registry, never()).remove(any());
+        assertEquals(0, connectionLimiter.admittedCount());
+        assertEquals(0, connectionLimiter.unauthenticatedCount());
+    }
+
+    /** 集群归属失败也必须清掉提前写入的认证态，由统一业务异常路径返回 401 并关闭。 */
+    @Test
+    void lostClusterOwnershipDuringAuthenticationShouldReturnUnauthorized() throws Exception {
+        MutableClock clock = new MutableClock(CONNECTED_AT);
+        WebSocketSession socket = socket("agent-cluster-ownership-lost");
+        AgentAuthenticationService authenticationService = mock(AgentAuthenticationService.class);
+        AgentHeartbeatService heartbeatService = mock(AgentHeartbeatService.class);
+        AgentConnectionRegistry registry = mock(AgentConnectionRegistry.class);
+        when(registry.clustered()).thenReturn(true);
+        when(registry.withOwnership(any(), any())).thenReturn(false);
+        ServerEntity server = new ServerEntity();
+        server.setId(9102L);
+        when(authenticationService.authenticate(9102L, "test-token")).thenReturn(server);
+        AgentWebSocketHandler handler = new AgentWebSocketHandler(new ObjectMapper(), authenticationService,
+                heartbeatService, registry, mock(MetricsService.class), clock);
+        handler.afterConnectionEstablished(socket);
+
+        authenticate(handler, socket, 9102L);
+        handler.handleTextMessage(socket, new TextMessage("{\"type\":\"heartbeat\",\"payload\":{}}"));
+
+        org.mockito.ArgumentCaptor<TextMessage> captor = org.mockito.ArgumentCaptor.forClass(TextMessage.class);
+        verify(socket, org.mockito.Mockito.times(2)).sendMessage(captor.capture());
+        assertEquals(ErrorCode.UNAUTHORIZED.getCode(),
+                new ObjectMapper().readTree(captor.getAllValues().get(0).getPayload()).at("/payload/code").asInt());
+        assertEquals(ErrorCode.INVALID_REQUEST_PARAMETER.getCode(),
+                new ObjectMapper().readTree(captor.getAllValues().get(1).getPayload()).at("/payload/code").asInt());
+        verify(registry, never()).replace(any());
+        verifyNoInteractions(heartbeatService);
+    }
+
+    /** 后端审计 U18：job 通道数据库故障返回 50001 和原消息 ID，连接与后续心跳保持可用。 */
+    @Test
+    void jobChannelDatabaseFailureShouldNotCloseAuthenticatedConnection() throws Exception {
+        MutableClock clock = new MutableClock(CONNECTED_AT);
+        WebSocketSession socket = socket("agent-job-database-error");
+        AgentAuthenticationService authenticationService = mock(AgentAuthenticationService.class);
+        AgentHeartbeatService heartbeatService = mock(AgentHeartbeatService.class);
+        AgentConnectionRegistry registry = mock(AgentConnectionRegistry.class);
+        when(registry.replace(any())).thenReturn(java.util.Optional.empty());
+        ServerEntity server = new ServerEntity();
+        server.setId(9201L);
+        when(authenticationService.authenticate(9201L, "test-token")).thenReturn(server);
+        AgentJobChannel jobChannel = mock(AgentJobChannel.class);
+        doThrow(new org.springframework.dao.DataAccessResourceFailureException("temporary database failure"))
+                .when(jobChannel).handle(any(), any());
+        AgentWebSocketHandler handler = businessHandler(clock, authenticationService, heartbeatService,
+                registry, null, jobChannel, null);
+        handler.afterConnectionEstablished(socket);
+        authenticate(handler, socket, 9201L);
+        org.mockito.Mockito.clearInvocations(socket);
+
+        handler.handleTextMessage(socket, new TextMessage("""
+                {"type":"job.result","message_id":"job-db-1","payload":{}}
+                """));
+        handler.handleTextMessage(socket, new TextMessage("""
+                {"type":"heartbeat","message_id":"hb-after-job-db","payload":{}}
+                """));
+
+        org.mockito.ArgumentCaptor<TextMessage> captor = org.mockito.ArgumentCaptor.forClass(TextMessage.class);
+        verify(socket, org.mockito.Mockito.times(2)).sendMessage(captor.capture());
+        JsonNode error = new ObjectMapper().readTree(captor.getAllValues().get(0).getPayload());
+        assertEquals(ErrorCode.DATABASE_ERROR.getCode(), error.at("/payload/code").asInt());
+        assertEquals("job-db-1", error.get("message_id").asText());
+        assertEquals("heartbeat.ack",
+                new ObjectMapper().readTree(captor.getAllValues().get(1).getPayload()).get("type").asText());
+        verify(socket, never()).close(any(CloseStatus.class));
+    }
+
+    /** 后端审计 U18：源码同步通道的非业务运行时异常返回 50000，而不是误报坏帧并断连。 */
+    @Test
+    void sourceSyncRuntimeFailureShouldNotCloseAuthenticatedConnection() throws Exception {
+        MutableClock clock = new MutableClock(CONNECTED_AT);
+        WebSocketSession socket = socket("agent-source-sync-runtime-error");
+        AgentAuthenticationService authenticationService = mock(AgentAuthenticationService.class);
+        AgentHeartbeatService heartbeatService = mock(AgentHeartbeatService.class);
+        AgentConnectionRegistry registry = mock(AgentConnectionRegistry.class);
+        when(registry.replace(any())).thenReturn(java.util.Optional.empty());
+        ServerEntity server = new ServerEntity();
+        server.setId(9202L);
+        when(authenticationService.authenticate(9202L, "test-token")).thenReturn(server);
+        SourceSyncChannel sourceSyncChannel = mock(SourceSyncChannel.class);
+        doThrow(new IllegalArgumentException("unexpected channel state"))
+                .when(sourceSyncChannel).handle(any(), any());
+        AgentWebSocketHandler handler = businessHandler(clock, authenticationService, heartbeatService,
+                registry, null, null, sourceSyncChannel);
+        handler.afterConnectionEstablished(socket);
+        authenticate(handler, socket, 9202L);
+        org.mockito.Mockito.clearInvocations(socket);
+
+        handler.handleTextMessage(socket, new TextMessage("""
+                {"type":"source.sync.progress","message_id":"sync-runtime-1","payload":{}}
+                """));
+
+        JsonNode error = singleResponse(socket);
+        assertEquals(ErrorCode.INTERNAL_SERVER_ERROR.getCode(), error.at("/payload/code").asInt());
+        assertEquals("sync-runtime-1", error.get("message_id").asText());
+        verify(socket, never()).close(any(CloseStatus.class));
+    }
+
+    /** 已认证会话上的非法 JSON 仍返回 40000 并以 1007 关闭，不能因保连接修复放松协议校验。 */
+    @Test
+    void authenticatedMalformedJsonShouldStillCloseAsBadData() throws Exception {
+        MutableClock clock = new MutableClock(CONNECTED_AT);
+        WebSocketSession socket = socket("agent-authenticated-malformed-json");
+        AgentAuthenticationService authenticationService = mock(AgentAuthenticationService.class);
+        AgentConnectionRegistry registry = mock(AgentConnectionRegistry.class);
+        when(registry.replace(any())).thenReturn(java.util.Optional.empty());
+        ServerEntity server = new ServerEntity();
+        server.setId(9203L);
+        when(authenticationService.authenticate(9203L, "test-token")).thenReturn(server);
+        AgentWebSocketHandler handler = new AgentWebSocketHandler(new ObjectMapper(), authenticationService,
+                mock(AgentHeartbeatService.class), registry, mock(MetricsService.class), clock);
+        handler.afterConnectionEstablished(socket);
+        authenticate(handler, socket, 9203L);
+        org.mockito.Mockito.clearInvocations(socket);
+
+        handler.handleTextMessage(socket, new TextMessage("{not-json"));
+
+        JsonNode error = singleResponse(socket);
+        assertEquals(ErrorCode.BAD_REQUEST.getCode(), error.at("/payload/code").asInt());
+        verify(socket).close(CloseStatus.BAD_DATA);
+    }
+
+    /** 后端审计 U24：源码同步独立桶超限返回 42902 并关闭，且不进入同步业务通道。 */
+    @Test
+    void sourceSyncRateLimitShouldSendErrorAndClose() throws Exception {
+        MutableClock clock = new MutableClock(CONNECTED_AT);
+        WebSocketSession socket = socket("agent-source-sync-rate-limit");
+        AgentAuthenticationService authenticationService = mock(AgentAuthenticationService.class);
+        AgentHeartbeatService heartbeatService = mock(AgentHeartbeatService.class);
+        AgentConnectionRegistry registry = mock(AgentConnectionRegistry.class);
+        AgentMessageRateLimiter rateLimiter = mock(AgentMessageRateLimiter.class);
+        when(rateLimiter.allowSourceSync(socket.getId())).thenReturn(false);
+        when(registry.replace(any())).thenReturn(java.util.Optional.empty());
+        ServerEntity server = new ServerEntity();
+        server.setId(9204L);
+        when(authenticationService.authenticate(9204L, "test-token")).thenReturn(server);
+        SourceSyncChannel sourceSyncChannel = mock(SourceSyncChannel.class);
+        AgentWebSocketHandler handler = businessHandler(clock, authenticationService, heartbeatService,
+                registry, rateLimiter, null, sourceSyncChannel);
+        handler.afterConnectionEstablished(socket);
+        authenticate(handler, socket, 9204L);
+        org.mockito.Mockito.clearInvocations(socket);
+
+        handler.handleTextMessage(socket, new TextMessage("""
+                {"type":"source.sync.ready","message_id":"sync-rate-1","payload":{"protocol_version":1}}
+                """));
+
+        JsonNode error = singleResponse(socket);
+        assertEquals(ErrorCode.AGENT_MESSAGE_RATE_LIMIT_REACHED.getCode(), error.at("/payload/code").asInt());
+        assertEquals("sync-rate-1", error.get("message_id").asText());
+        verify(socket).close(CloseStatus.POLICY_VIOLATION);
+        verifyNoInteractions(sourceSyncChannel);
+    }
+
+    /** 构造包含 job/source.sync 通道的业务测试 Handler，缺省依赖不参与被测路径。 */
+    private AgentWebSocketHandler businessHandler(Clock clock, AgentAuthenticationService authenticationService,
+            AgentHeartbeatService heartbeatService, AgentConnectionRegistry registry,
+            AgentMessageRateLimiter rateLimiter, AgentJobChannel jobChannel, SourceSyncChannel sourceSyncChannel) {
+        org.springframework.beans.factory.ObjectProvider<cloide.server.module.command.CommandResultHandler> commands =
+                mock(org.springframework.beans.factory.ObjectProvider.class);
+        org.springframework.beans.factory.ObjectProvider<cloide.server.module.middleware.MiddlewareChannel> middleware =
+                mock(org.springframework.beans.factory.ObjectProvider.class);
+        return new AgentWebSocketHandler(new ObjectMapper().findAndRegisterModules(), authenticationService,
+                heartbeatService, registry, mock(MetricsService.class), clock, null, rateLimiter,
+                null, null, null, commands, jobChannel, sourceSyncChannel, middleware,
+                mock(cloide.server.module.operations.LinkChannel.class));
+    }
+
+    /** 使用统一测试凭据完成认证；凭据只存在于内存 Mock，不写入日志或外部资源。 */
+    private void authenticate(AgentWebSocketHandler handler, WebSocketSession socket, long serverId) throws Exception {
+        handler.handleTextMessage(socket, new TextMessage("""
+                {"type":"agent.authenticate","payload":{"server_id":%d,"token":"test-token"}}
+                """.formatted(serverId)));
+    }
+
+    /** 读取当前 Socket 唯一一条响应，避免测试依赖异步投递或真实网络。 */
+    private JsonNode singleResponse(WebSocketSession socket) throws Exception {
+        org.mockito.ArgumentCaptor<TextMessage> captor = org.mockito.ArgumentCaptor.forClass(TextMessage.class);
+        verify(socket).sendMessage(captor.capture());
+        return new ObjectMapper().readTree(captor.getValue().getPayload());
     }
 
     private AgentWebSocketHandler handler(Clock clock) {
