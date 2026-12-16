@@ -55,9 +55,13 @@ public class GlobalExceptionHandler {
         ErrorCode errorCode = exception.getErrorCode();
         LOGGER.warn("Business exception: {}", errorCode.getMessage());
         ResponseEntity.BodyBuilder builder = ResponseEntity.status(errorCode.getHttpStatus());
-        if (errorCode == ErrorCode.LOGIN_RATE_LIMIT_REACHED) {
-            // 登录防爆破：告知客户端窗口秒数后再试。
-            builder.header("Retry-After", String.valueOf(loginLimitWindowSeconds));
+        Long retryAfterSeconds = exception.getRetryAfterSeconds();
+        if (retryAfterSeconds != null && retryAfterSeconds > 0) {
+            // 注册与登录共用错误码，优先使用实际触发限流的窗口秒数。
+            builder.header(HttpHeaders.RETRY_AFTER, String.valueOf(retryAfterSeconds));
+        } else if (errorCode == ErrorCode.LOGIN_RATE_LIMIT_REACHED) {
+            // 兼容未携带有效重试秒数的旧调用方，仍按登录窗口回退。
+            builder.header(HttpHeaders.RETRY_AFTER, String.valueOf(loginLimitWindowSeconds));
         }
         if (exception.getData() != null) {
             return builder.body(ApiResponse.error(errorCode, errorCode.getMessage(), exception.getData()));

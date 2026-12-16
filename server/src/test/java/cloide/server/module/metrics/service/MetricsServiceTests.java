@@ -1,6 +1,7 @@
 package cloide.server.module.metrics.service;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -12,6 +13,8 @@ import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
 import cloide.server.module.metrics.dto.MetricsReportPayload;
 import cloide.server.module.metrics.dto.ProcessSamplePayload;
+import cloide.server.module.metrics.entity.MetricsEntity;
+import cloide.server.module.metrics.entity.MetricsIngestionEntity;
 import cloide.server.module.metrics.mapper.MetricsMapper;
 import cloide.server.module.metrics.outbox.OutboxEnvelopeFactory;
 import cloide.server.module.metrics.outbox.OutboxService;
@@ -80,6 +83,48 @@ class MetricsServiceTests {
 
         verify(metricsMapper).insertMetric(any());
         verify(eventPublisher).publishEvent(any(MetricsService.MetricsReportedEvent.class));
+    }
+
+    /** 同一秒内较晚的微秒采样严格晚于已接受值，不应再被秒级精度误判为等值。 */
+    @Test
+    void sameSecondMicrosecondSamplesShouldBeAccepted() {
+        lockActiveServer();
+        when(metricsMapper.insertIngestion(any())).thenReturn(1);
+        when(metricsMapper.insertMetric(any())).thenReturn(1);
+        OffsetDateTime latest = COLLECTED_AT.plusNanos(100_000_000L);
+        OffsetDateTime incoming = COLLECTED_AT.plusNanos(600_000_000L);
+        when(metricsMapper.selectLatestCollectedAt(SERVER_ID)).thenReturn(latest.toLocalDateTime());
+
+        assertDoesNotThrow(() -> service.report(
+                SERVER_ID, UUID.randomUUID().toString(), payload(incoming)));
+
+        ArgumentCaptor<MetricsIngestionEntity> ingestionCaptor =
+                ArgumentCaptor.forClass(MetricsIngestionEntity.class);
+        ArgumentCaptor<MetricsEntity> metricCaptor = ArgumentCaptor.forClass(MetricsEntity.class);
+        verify(metricsMapper).insertIngestion(ingestionCaptor.capture());
+        verify(metricsMapper).insertMetric(metricCaptor.capture());
+        assertEquals(incoming.toLocalDateTime(), ingestionCaptor.getValue().getCollectedAt());
+        assertEquals(incoming.toLocalDateTime(), metricCaptor.getValue().getCollectedAt());
+    }
+
+    /** 上报纳秒在两条入库路径中均先截断到微秒，避免比较值与实际落库值不一致。 */
+    @Test
+    void nanosecondCollectedAtShouldBeTruncatedToMicrosForMetricAndIngestion() {
+        lockActiveServer();
+        when(metricsMapper.insertIngestion(any())).thenReturn(1);
+        when(metricsMapper.insertMetric(any())).thenReturn(1);
+        OffsetDateTime incoming = COLLECTED_AT.plusNanos(123_456_789L);
+        LocalDateTime expected = COLLECTED_AT.plusNanos(123_456_000L).toLocalDateTime();
+
+        service.report(SERVER_ID, UUID.randomUUID().toString(), payload(incoming));
+
+        ArgumentCaptor<MetricsIngestionEntity> ingestionCaptor =
+                ArgumentCaptor.forClass(MetricsIngestionEntity.class);
+        ArgumentCaptor<MetricsEntity> metricCaptor = ArgumentCaptor.forClass(MetricsEntity.class);
+        verify(metricsMapper).insertIngestion(ingestionCaptor.capture());
+        verify(metricsMapper).insertMetric(metricCaptor.capture());
+        assertEquals(expected, ingestionCaptor.getValue().getCollectedAt());
+        assertEquals(expected, metricCaptor.getValue().getCollectedAt());
     }
 
     /** 指标入库成功后，应与指标同事务登记 Outbox 待发布事件（MVP-10）。 */

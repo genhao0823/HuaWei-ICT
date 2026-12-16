@@ -1,14 +1,20 @@
 package cloide.server.module.ai.mapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cloide.server.module.ai.entity.AiHealthReportEntity;
+import cloide.server.module.ai.model.AlertStatisticsAggregate;
+import cloide.server.module.ai.model.MetricAggregates;
+import cloide.server.module.ai.model.OfflineServerRow;
+import cloide.server.module.ai.model.ServerInventoryAggregate;
+import cloide.server.module.ai.model.TopAlertServerRow;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.util.Map;
+import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -111,6 +117,12 @@ class AiHealthReportMySqlValidationIT {
                         'online', 1, 'DELETED-1')
                 """, TEST_SERVER_ID, TEST_SERVER_ID + 1);
         jdbcTemplate.update("""
+                INSERT INTO servers (id, name, host, ssh_host, ssh_user, ssh_auth_type, status,
+                                     agent_status, last_heartbeat_at, deleted, delete_token)
+                VALUES (?, 'offline-server', '10.0.0.3', '10.0.0.3', 'root', 'password', 'offline',
+                        'offline', '2026-09-10 20:30:40.123456', 0, 'ACTIVE')
+                """, TEST_SERVER_ID + 2);
+        jdbcTemplate.update("""
                 INSERT INTO metrics (server_id, cpu_percent, memory_percent, disk_percent, collected_at)
                 VALUES (?, 90.0, 40.0, 50.0, '2026-09-10 12:00:00'),
                        (?, 30.0, 60.0, 70.0, '2026-09-10 18:00:00')
@@ -126,35 +138,74 @@ class AiHealthReportMySqlValidationIT {
             LocalDateTime start = LocalDateTime.of(2026, 9, 10, 0, 0);
             LocalDateTime end = LocalDateTime.of(2026, 9, 11, 0, 0);
 
-            Map<String, Object> inventory = reportMapper.selectServerInventory();
-            org.junit.jupiter.api.Assertions.assertTrue(
-                    ((Number) inventory.get("total_count")).intValue() >= 1);
+            ServerInventoryAggregate inventory = reportMapper.selectServerInventory();
+            assertTrue(inventory.getTotalCount() >= 2);
 
-            Map<String, Object> metrics = reportMapper.selectMetricAggregates(start, end);
+            MetricAggregates metrics = reportMapper.selectMetricAggregates(start, end);
             // 软删服务器（gone-server）的采样被 JOIN deleted=0 排除：AVG/MAX CPU 取 live 的 90，
             // 磁盘同样不计入软删的 70%，MAX 取 live 的 50%。
-            assertEquals(90.0, ((Number) metrics.get("avg_cpu_percent")).doubleValue(), 0.01);
-            assertEquals(90.0, ((Number) metrics.get("max_cpu_percent")).doubleValue(), 0.01);
+            assertInstanceOf(Double.class, metrics.getAvgCpuPercent());
+            assertEquals(90.0, metrics.getAvgCpuPercent(), 0.01);
+            assertEquals(90.0, metrics.getMaxCpuPercent(), 0.01);
+            assertEquals(40.0, metrics.getAvgMemoryPercent(), 0.01);
+            assertEquals(40.0, metrics.getMaxMemoryPercent(), 0.01);
+            assertEquals(50.0, metrics.getAvgDiskPercent(), 0.01);
+            assertEquals(50.0, metrics.getMaxDiskPercent(), 0.01);
             assertEquals(TEST_SERVER_ID, reportMapper.selectMaxCpuServerId(start, end));
-            assertEquals(50.0, ((Number) metrics.get("max_disk_percent")).doubleValue(), 0.01);
 
-            Map<String, Object> alerts = reportMapper.selectAlertStatistics(start, end);
-            assertEquals(2, ((Number) alerts.get("total_triggered")).intValue());
-            assertEquals(1, ((Number) alerts.get("critical_count")).intValue());
-            assertEquals(1, ((Number) alerts.get("resolved_count")).intValue());
+            AlertStatisticsAggregate alerts = reportMapper.selectAlertStatistics(start, end);
+            assertEquals(2L, alerts.getTotalTriggered());
+            assertEquals(1L, alerts.getCriticalCount());
+            assertEquals(1L, alerts.getWarningCount());
+            assertEquals(1L, alerts.getResolvedCount());
 
-            var topServers = reportMapper.selectTopAlertServers(start, end, 10);
+            List<TopAlertServerRow> topServers = reportMapper.selectTopAlertServers(start, end, 10);
             assertEquals(1, topServers.size());
-            assertEquals("live-server", topServers.get(0).get("server_name"));
-            assertEquals(2, ((Number) topServers.get(0).get("alert_count")).intValue());
+            assertEquals(TEST_SERVER_ID, topServers.get(0).getServerId());
+            assertEquals("live-server", topServers.get(0).getServerName());
+            assertEquals(2L, topServers.get(0).getAlertCount());
+            assertEquals(1L, topServers.get(0).getCriticalCount());
+
+            OfflineServerRow offline = reportMapper.selectOfflineServers(50).stream()
+                    .filter(row -> TEST_SERVER_ID + 2 == row.getServerId())
+                    .findFirst().orElseThrow();
+            assertEquals("offline-server", offline.getServerName());
+            assertEquals("offline", offline.getAgentStatus());
+            assertInstanceOf(LocalDateTime.class, offline.getLastHeartbeatAt());
+            assertEquals(LocalDateTime.of(2026, 9, 10, 20, 30, 40, 123456000),
+                    offline.getLastHeartbeatAt());
         } finally {
             jdbcTemplate.update("DELETE FROM alert_records WHERE server_id IN (?, ?)",
                     TEST_SERVER_ID, TEST_SERVER_ID);
-            jdbcTemplate.update("DELETE FROM metrics WHERE server_id IN (?, ?)",
-                    TEST_SERVER_ID, TEST_SERVER_ID + 1);
-            jdbcTemplate.update("DELETE FROM servers WHERE id IN (?, ?)",
-                    TEST_SERVER_ID, TEST_SERVER_ID + 1);
+            jdbcTemplate.update("DELETE FROM metrics WHERE server_id IN (?, ?, ?)",
+                    TEST_SERVER_ID, TEST_SERVER_ID + 1, TEST_SERVER_ID + 2);
+            jdbcTemplate.update("DELETE FROM servers WHERE id IN (?, ?, ?)",
+                    TEST_SERVER_ID, TEST_SERVER_ID + 1, TEST_SERVER_ID + 2);
         }
+    }
+
+    /**
+     * MyBatis 默认 returnInstanceForEmptyRow=false：空指标日的聚合 SQL 虽返回一行，
+     * 但六个 AVG/MAX 映射列均为 NULL，因此 Mapper 返回 null，而非全 null 投影对象。
+     * 服务层必须将该 null 安全转换为空指标事实；对应无 NPE 回归由 Service 单测覆盖。
+     */
+    @Test
+    void emptyMetricDayShouldReturnNullForAllNullAggregateRow() {
+        LocalDate emptyDay = LocalDate.of(2026, 9, 9);
+        LocalDateTime start = emptyDay.atStartOfDay();
+        LocalDateTime end = start.plusDays(1);
+        Integer metricRows = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM metrics
+                WHERE collected_at >= ? AND collected_at < ?
+                """, Integer.class, start, end);
+        assertEquals(0, metricRows);
+
+        MetricAggregates metrics = reportMapper.selectMetricAggregates(start, end);
+
+        assertNull(metrics);
+        assertNull(reportMapper.selectMaxCpuServerId(start, end));
+        assertNull(reportMapper.selectMaxMemoryServerId(start, end));
+        assertNull(reportMapper.selectMaxDiskServerId(start, end));
     }
 
     /** 预算聚合：窗口内 total_tokens 求和，窗外行不计入。 */

@@ -1,8 +1,8 @@
 package cloide.server.config;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import jakarta.validation.Validation;
 import jakarta.validation.Validator;
@@ -10,7 +10,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * 验证应用 JWT、AES-GCM 和 SSH 配置的基础 Bean Validation 规则。
+ * 验证应用配置的 Bean Validation 规则与安全、清理、AI 默认值。
  */
 class AppPropertiesTests {
 
@@ -116,6 +116,87 @@ class AppPropertiesTests {
         assertFalse(validator.validate(properties).isEmpty());
     }
 
+    /** Metrics 与 ingestion 清理默认每小时错峰执行，单轮删除预算保持有界。 */
+    @Test
+    void metricsCleanupShouldHaveHourlyStaggeredDefaults() {
+        AppProperties properties = properties(VALID_TEST_SECRET, 24);
+
+        assertEquals("0 15 * * * ?", properties.getMetrics().getCleanupCron());
+        assertEquals("0 30 * * * ?", properties.getMetrics().getIngestionCleanupCron());
+        assertEquals(1000, properties.getMetrics().getCleanupBatchSize());
+        assertEquals(100, properties.getMetrics().getCleanupMaxBatchesPerRun());
+        assertEquals(1000, properties.getMetrics().getIngestionCleanupBatchSize());
+        assertEquals(100, properties.getMetrics().getIngestionCleanupMaxBatchesPerRun());
+    }
+
+    /** Metrics 单轮批次数允许配置到新的 5000 上限。 */
+    @Test
+    void metricsCleanupMaxBatchesShouldAcceptFiveThousand() {
+        AppProperties properties = properties(VALID_TEST_SECRET, 24);
+        properties.getMetrics().setCleanupMaxBatchesPerRun(5000);
+        properties.getMetrics().setIngestionCleanupMaxBatchesPerRun(5000);
+
+        assertTrue(validator.validate(properties).isEmpty());
+    }
+
+    /** Metrics 单轮批次数超过 5000 时启动校验失败。 */
+    @Test
+    void tooLargeMetricsCleanupMaxBatchesShouldFailValidation() {
+        AppProperties properties = properties(VALID_TEST_SECRET, 24);
+        properties.getMetrics().setCleanupMaxBatchesPerRun(5001);
+
+        assertViolation(properties, "metrics.cleanupMaxBatchesPerRun");
+    }
+
+    /** ingestion 单轮批次数必须为正且不能超过 5000。 */
+    @Test
+    void invalidIngestionCleanupMaxBatchesShouldFailValidation() {
+        AppProperties properties = properties(VALID_TEST_SECRET, 24);
+        properties.getMetrics().setIngestionCleanupMaxBatchesPerRun(0);
+        assertViolation(properties, "metrics.ingestionCleanupMaxBatchesPerRun");
+
+        properties.getMetrics().setIngestionCleanupMaxBatchesPerRun(5001);
+        assertViolation(properties, "metrics.ingestionCleanupMaxBatchesPerRun");
+    }
+
+    /** 初始化令牌 TTL 默认为 0，保持未配置时的兼容行为。 */
+    @Test
+    void bootstrapTokenTtlHoursShouldDefaultToZero() {
+        AppProperties properties = properties(VALID_TEST_SECRET, 24);
+
+        assertEquals(0, properties.getSecurity().getBootstrapTokenTtlHours());
+        assertTrue(validator.validate(properties).isEmpty());
+    }
+
+    /** 初始化令牌 TTL 接受 0 与 8760 小时两个边界。 */
+    @Test
+    void bootstrapTokenTtlHoursShouldAcceptBoundaries() {
+        AppProperties properties = properties(VALID_TEST_SECRET, 24);
+        properties.getSecurity().setBootstrapTokenTtlHours(0);
+        assertTrue(validator.validate(properties).isEmpty());
+
+        properties.getSecurity().setBootstrapTokenTtlHours(8760);
+        assertTrue(validator.validate(properties).isEmpty());
+    }
+
+    /** 初始化令牌 TTL 不能为负数。 */
+    @Test
+    void negativeBootstrapTokenTtlHoursShouldFailValidation() {
+        AppProperties properties = properties(VALID_TEST_SECRET, 24);
+        properties.getSecurity().setBootstrapTokenTtlHours(-1);
+
+        assertViolation(properties, "security.bootstrapTokenTtlHours");
+    }
+
+    /** 初始化令牌 TTL 不能超过 8760 小时。 */
+    @Test
+    void tooLargeBootstrapTokenTtlHoursShouldFailValidation() {
+        AppProperties properties = properties(VALID_TEST_SECRET, 24);
+        properties.getSecurity().setBootstrapTokenTtlHours(8761);
+
+        assertViolation(properties, "security.bootstrapTokenTtlHours");
+    }
+
     /** 验证终端清理调度配置的默认值。 */
     @Test
     void terminalCleanupConfigurationShouldHaveHourlyDefault() {
@@ -215,6 +296,114 @@ class AppPropertiesTests {
                 && violation.getMessage().equals("Agent unauthenticated connection limit must be at least one")));
     }
 
+    /** AI 关闭时，全局 Provider 的半配置和 URL 不影响个人 Provider 配置校验。 */
+    @Test
+    void disabledAiShouldAllowIncompleteGlobalProviderConfiguration() {
+        AppProperties properties = properties(VALID_TEST_SECRET, 24);
+        properties.getAi().setEnabled(false);
+        properties.getAi().setBaseUrl("http://model.example.test/v1");
+
+        assertTrue(validator.validate(properties).isEmpty());
+    }
+
+    /** AI 开启但全局 Provider 三项全空时可通过校验，供个人 Provider 或降级流程使用。 */
+    @Test
+    void enabledAiWithEmptyGlobalProviderShouldPassValidation() {
+        AppProperties properties = properties(VALID_TEST_SECRET, 24);
+        properties.getAi().setEnabled(true);
+
+        assertTrue(validator.validate(properties).isEmpty());
+    }
+
+    /** 仅配置 baseUrl 属于半配置，启动校验必须拒绝。 */
+    @Test
+    void enabledAiWithOnlyGlobalBaseUrlShouldFailValidation() {
+        AppProperties properties = properties(VALID_TEST_SECRET, 24);
+        properties.getAi().setEnabled(true);
+        properties.getAi().setBaseUrl("https://model.example.test/v1");
+
+        assertViolation(properties, "ai.globalProviderConfigConsistent");
+    }
+
+    /** 仅配置 apiKey 属于半配置，启动校验必须拒绝。 */
+    @Test
+    void enabledAiWithOnlyGlobalApiKeyShouldFailValidation() {
+        AppProperties properties = properties(VALID_TEST_SECRET, 24);
+        properties.getAi().setEnabled(true);
+        properties.getAi().setApiKey("test-api-key");
+
+        assertViolation(properties, "ai.globalProviderConfigConsistent");
+    }
+
+    /** 仅配置 model 属于半配置，启动校验必须拒绝。 */
+    @Test
+    void enabledAiWithOnlyGlobalModelShouldFailValidation() {
+        AppProperties properties = properties(VALID_TEST_SECRET, 24);
+        properties.getAi().setEnabled(true);
+        properties.getAi().setModel("test-model");
+
+        assertViolation(properties, "ai.globalProviderConfigConsistent");
+    }
+
+    /** 全局 Provider 的 baseUrl 与 model 已配置但 apiKey 缺失时仍是半配置。 */
+    @Test
+    void enabledAiWithMissingGlobalApiKeyShouldFailValidation() {
+        AppProperties properties = properties(VALID_TEST_SECRET, 24);
+        properties.getAi().setEnabled(true);
+        properties.getAi().setBaseUrl("https://model.example.test/v1");
+        properties.getAi().setModel("test-model");
+
+        assertViolation(properties, "ai.globalProviderConfigConsistent");
+    }
+
+    /** 未显式允许不安全 HTTP 时，即使三项齐全也拒绝明文端点。 */
+    @Test
+    void enabledAiWithHttpGlobalProviderShouldFailValidation() {
+        AppProperties properties = properties(VALID_TEST_SECRET, 24);
+        configureGlobalProvider(properties, "http://model.example.test/v1");
+
+        assertViolation(properties, "ai.globalProviderBaseUrlSchemeValid");
+    }
+
+    /** 显式允许不安全 HTTP 后，完整 HTTP 全局 Provider 配置通过校验。 */
+    @Test
+    void enabledAiWithHttpGlobalProviderShouldPassWhenExplicitlyAllowed() {
+        AppProperties properties = properties(VALID_TEST_SECRET, 24);
+        configureGlobalProvider(properties, "http://model.example.test/v1");
+        properties.getAi().setAllowInsecureHttp(true);
+
+        assertTrue(validator.validate(properties).isEmpty());
+    }
+
+    /** 完整的 HTTPS 全局 Provider 配置通过校验。 */
+    @Test
+    void enabledAiWithCompleteHttpsGlobalProviderShouldPassValidation() {
+        AppProperties properties = properties(VALID_TEST_SECRET, 24);
+        configureGlobalProvider(properties, "https://model.example.test/v1");
+
+        assertTrue(validator.validate(properties).isEmpty());
+    }
+
+    /** 非 openai-compatible 的全局 Provider 在启动校验阶段拒绝。 */
+    @Test
+    void enabledAiWithUnsupportedGlobalProviderShouldFailValidation() {
+        AppProperties properties = properties(VALID_TEST_SECRET, 24);
+        configureGlobalProvider(properties, "https://model.example.test/v1");
+        properties.getAi().setProvider("unsupported");
+
+        assertViolation(properties, "ai.globalProviderBaseUrlSchemeValid");
+    }
+
+    /** 不安全 HTTP 开关不能放宽到 FTP 等其他 scheme。 */
+    @Test
+    void enabledAiWithFtpGlobalProviderShouldFailEvenWhenInsecureAllowed() {
+        AppProperties properties = properties(VALID_TEST_SECRET, 24);
+        configureGlobalProvider(properties, "ftp://model.example.test/v1");
+        properties.getAi().setAllowInsecureHttp(true);
+
+        assertViolation(properties, "ai.globalProviderBaseUrlSchemeValid");
+    }
+
     /**
      * 创建测试所需的应用配置。
      *
@@ -228,5 +417,20 @@ class AppPropertiesTests {
         properties.getJwt().setExpireHours(expireHours);
         properties.getSecurity().setAesGcmKey(VALID_AES_GCM_KEY);
         return properties;
+    }
+
+    /** 配置完整的全局 Provider，具体 endpoint scheme 由各用例指定。 */
+    private void configureGlobalProvider(AppProperties properties, String baseUrl) {
+        properties.getAi().setEnabled(true);
+        properties.getAi().setBaseUrl(baseUrl);
+        properties.getAi().setApiKey("test-api-key");
+        properties.getAi().setModel("test-model");
+    }
+
+    /** 断言指定嵌套属性发生 Bean Validation 违规，避免被其他默认配置问题掩盖。 */
+    private void assertViolation(AppProperties properties, String propertyPath) {
+        assertTrue(validator.validate(properties).stream()
+                        .anyMatch(violation -> propertyPath.equals(violation.getPropertyPath().toString())),
+                () -> "Expected validation violation at " + propertyPath);
     }
 }

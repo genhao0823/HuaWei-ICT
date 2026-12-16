@@ -19,19 +19,21 @@ import org.springframework.stereotype.Component;
 public class RedisLoginRateLimiter implements LoginRateLimiter {
 
     private final RedisFixedWindowRateLimiter window;
+    private final long limitWindowSeconds;
 
     /** 注入 Redis 模板与登录限流参数。 */
     public RedisLoginRateLimiter(StringRedisTemplate redisTemplate, AppProperties appProperties) {
+        this.limitWindowSeconds = appProperties.getSecurity().getLoginLimitWindowSeconds();
         this.window = new RedisFixedWindowRateLimiter(redisTemplate, "cloide:login-limit:",
                 appProperties.getSecurity().getLoginLimitMaxAttempts(),
-                appProperties.getSecurity().getLoginLimitWindowSeconds());
+                limitWindowSeconds);
     }
 
-    /** 原子递增计数并保证首窗口 TTL；超过阈值抛 42905。 */
+    /** 原子递增计数并保证首窗口 TTL；超过阈值抛携带登录窗口秒数的 42905。 */
     @Override
     public void checkAttempt(String clientIp) {
         if (!window.tryAcquire(clientIp)) {
-            throw new BusinessException(ErrorCode.LOGIN_RATE_LIMIT_REACHED);
+            throw BusinessException.rateLimited(ErrorCode.LOGIN_RATE_LIMIT_REACHED, limitWindowSeconds);
         }
     }
 }

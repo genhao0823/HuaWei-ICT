@@ -46,7 +46,7 @@ public interface UserMapper extends BaseMapper<UserEntity> {
      *
      * @param page     分页参数（页码与每页数量，承载回写的 total）
      * @param status   审核状态过滤（pending/approved/rejected），null 时不过滤
-     * @param keyword  用户名模糊关键字，null 时不过滤
+     * @param keyword  已由业务入口按 ESCAPE '!' 转义的用户名模糊关键字，null 时不过滤
      * @return 当前页用户实体列表
      */
     List<UserEntity> selectPageUsers(

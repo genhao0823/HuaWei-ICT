@@ -40,6 +40,7 @@ class InMemoryLoginRateLimiterTests {
         BusinessException exception = assertThrows(BusinessException.class,
                 () -> limiter.checkAttempt("10.0.0.1"));
         assertEquals(ErrorCode.LOGIN_RATE_LIMIT_REACHED, exception.getErrorCode());
+        assertEquals(Long.valueOf(60L), exception.getRetryAfterSeconds());
     }
 
     /** 窗口过期后计数重置，再次尝试放行。 */

@@ -1,12 +1,13 @@
 package cloide.server.common;
 
 /**
- * 业务异常，携带稳定的 API 错误码；可选携带供客户端处理冲突的业务数据。
+ * 业务异常，携带稳定的 API 错误码；可选携带供客户端处理冲突的业务数据与重试等待秒数。
  */
 public class BusinessException extends RuntimeException {
 
     private final ErrorCode errorCode;
     private final transient Object data;
+    private final Long retryAfterSeconds;
 
     /**
      * 创建一个业务异常，根据错误码设置异常消息。
@@ -14,7 +15,7 @@ public class BusinessException extends RuntimeException {
      * @param errorCode 业务错误码，决定 HTTP 状态和响应文案
      */
     public BusinessException(ErrorCode errorCode) {
-        this(errorCode, null, null);
+        this(errorCode, null, null, null);
     }
 
     /**
@@ -24,7 +25,7 @@ public class BusinessException extends RuntimeException {
      * @param data      冲突上下文数据，序列化进错误响应的 data 字段；不得包含敏感值
      */
     public BusinessException(ErrorCode errorCode, Object data) {
-        this(errorCode, null, data);
+        this(errorCode, null, data, null);
     }
 
     /**
@@ -34,13 +35,25 @@ public class BusinessException extends RuntimeException {
      * @param cause     原始异常（如 DuplicateKeyException），保留技术原因便于排查
      */
     public BusinessException(ErrorCode errorCode, Throwable cause) {
-        this(errorCode, cause, null);
+        this(errorCode, cause, null, null);
     }
 
-    private BusinessException(ErrorCode errorCode, Throwable cause, Object data) {
+    private BusinessException(ErrorCode errorCode, Throwable cause, Object data, Long retryAfterSeconds) {
         super(errorCode.getMessage(), cause);
         this.errorCode = errorCode;
         this.data = data;
+        this.retryAfterSeconds = retryAfterSeconds;
+    }
+
+    /**
+     * 创建限流异常，重试等待秒数由实际触发限流的窗口决定。
+     *
+     * @param errorCode         业务错误码，保持原有限流错误码不变
+     * @param retryAfterSeconds 建议客户端等待的秒数；非正值由处理器按错误码执行既有回退规则
+     * @return 携带重试等待秒数的业务异常
+     */
+    public static BusinessException rateLimited(ErrorCode errorCode, long retryAfterSeconds) {
+        return new BusinessException(errorCode, null, null, retryAfterSeconds);
     }
 
     /**
@@ -59,5 +72,14 @@ public class BusinessException extends RuntimeException {
      */
     public Object getData() {
         return data;
+    }
+
+    /**
+     * 获取建议客户端等待的秒数；null 表示异常未携带该信息。
+     *
+     * @return 可空的重试等待秒数
+     */
+    public Long getRetryAfterSeconds() {
+        return retryAfterSeconds;
     }
 }

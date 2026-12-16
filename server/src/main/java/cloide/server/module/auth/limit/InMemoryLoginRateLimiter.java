@@ -19,19 +19,21 @@ import org.springframework.stereotype.Component;
 public class InMemoryLoginRateLimiter implements LoginRateLimiter {
 
     private final FixedWindowRateLimiter window;
+    private final long limitWindowSeconds;
 
     /** 注入登录限流参数与统一 UTC Clock。 */
     public InMemoryLoginRateLimiter(AppProperties appProperties, Clock clock) {
+        this.limitWindowSeconds = appProperties.getSecurity().getLoginLimitWindowSeconds();
         this.window = new FixedWindowRateLimiter(
                 appProperties.getSecurity().getLoginLimitMaxAttempts(),
-                Duration.ofSeconds(appProperties.getSecurity().getLoginLimitWindowSeconds()), clock);
+                Duration.ofSeconds(limitWindowSeconds), clock);
     }
 
-    /** 记录一次尝试；窗口内计数超过阈值抛 42905。 */
+    /** 记录一次尝试；窗口内计数超过阈值抛携带登录窗口秒数的 42905。 */
     @Override
     public void checkAttempt(String clientIp) {
         if (!window.tryAcquire(clientIp)) {
-            throw new BusinessException(ErrorCode.LOGIN_RATE_LIMIT_REACHED);
+            throw BusinessException.rateLimited(ErrorCode.LOGIN_RATE_LIMIT_REACHED, limitWindowSeconds);
         }
     }
 }

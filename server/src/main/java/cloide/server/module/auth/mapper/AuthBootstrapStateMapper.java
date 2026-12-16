@@ -19,7 +19,7 @@ public interface AuthBootstrapStateMapper {
     AuthBootstrapStateEntity selectForUpdate();
 
     /**
-     * 无锁读取唯一初始化状态行，供状态查询端点与启动令牌装配使用。
+     * 无锁读取唯一初始化状态行，仅供状态查询端点使用。
      *
      * <p>调用方不得基于本方法的结果做首管理员判定后的写操作——
      * 那类路径必须走 {@link #selectForUpdate()} 保证并发串行化。</p>
@@ -38,6 +38,21 @@ public interface AuthBootstrapStateMapper {
      * @return 更新行数（0 表示首管理员已初始化或状态行不存在）
      */
     int saveBootstrapToken(
+            @Param("cipher") String cipher,
+            @Param("generatedAt") LocalDateTime generatedAt);
+
+    /**
+     * 仅在尚未保存自动令牌时写入密文，避免并发实例覆盖先写入的令牌。
+     *
+     * <p>显式环境变量预置与过期轮换需要覆盖已有值，应使用
+     * {@link #saveBootstrapToken(String, LocalDateTime)}；本方法只作为冷启动自动生成的
+     * 第二道数据库条件守卫。</p>
+     *
+     * @param cipher 令牌 AES-256-GCM 密文信封
+     * @param generatedAt 令牌生成时间
+     * @return 更新行数（0 表示已有密文、首管理员已初始化或状态行不存在）
+     */
+    int saveBootstrapTokenIfEmpty(
             @Param("cipher") String cipher,
             @Param("generatedAt") LocalDateTime generatedAt);
 

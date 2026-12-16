@@ -26,7 +26,7 @@ class InMemoryRegisterRateLimiterTests {
     void setUp() {
         AppProperties properties = new AppProperties();
         properties.getSecurity().setRegisterLimitMaxAttempts(3);
-        properties.getSecurity().setRegisterLimitWindowSeconds(60);
+        properties.getSecurity().setRegisterLimitWindowSeconds(120);
         limiter = new InMemoryRegisterRateLimiter(properties, CLOCK);
     }
 
@@ -40,6 +40,7 @@ class InMemoryRegisterRateLimiterTests {
         BusinessException exception = assertThrows(BusinessException.class,
                 () -> limiter.checkAttempt("10.0.0.1"));
         assertEquals(ErrorCode.LOGIN_RATE_LIMIT_REACHED, exception.getErrorCode());
+        assertEquals(Long.valueOf(120L), exception.getRetryAfterSeconds());
     }
 
     /** 窗口过期后计数重置，再次尝试放行。 */

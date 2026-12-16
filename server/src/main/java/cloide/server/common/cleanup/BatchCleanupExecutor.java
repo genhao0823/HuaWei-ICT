@@ -60,6 +60,7 @@ public class BatchCleanupExecutor {
         long startedAt = System.nanoTime();
         int batchCount = 0;
         int deletedRows = 0;
+        int lastBatchDeleted = 0;
         try {
             while (batchCount < maxBatches) {
                 Integer deleted = transactionTemplate.execute(status ->
@@ -70,9 +71,12 @@ public class BatchCleanupExecutor {
                 }
                 batchCount++;
                 deletedRows += currentDeleted;
+                lastBatchDeleted = currentDeleted;
             }
             long durationMs = Duration.ofNanos(System.nanoTime() - startedAt).toMillis();
-            return Optional.of(new CleanupResult(cutoffTime, batchCount, deletedRows, durationMs));
+            // 不额外发起探测删除；达到上限且末批删满时保守标记，剩余数据留待下一轮清理。
+            boolean truncated = batchCount > 0 && batchCount >= maxBatches && lastBatchDeleted == batchSize;
+            return Optional.of(new CleanupResult(cutoffTime, batchCount, deletedRows, durationMs, truncated));
         } finally {
             running.set(false);
         }

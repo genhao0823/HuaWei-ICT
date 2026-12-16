@@ -384,6 +384,21 @@ public class AppProperties {
         public void setBootstrapToken(String bootstrapToken) {
             this.bootstrapToken = bootstrapToken;
         }
+
+        /** 首管理员初始化令牌有效期（小时）；0 表示不启用小时级 TTL，沿用原有令牌行为。 */
+        @Min(value = 0, message = "Bootstrap token TTL hours must not be negative")
+        @Max(value = 8760, message = "Bootstrap token TTL hours must not exceed 8760")
+        private int bootstrapTokenTtlHours = 0;
+
+        /** 获取首管理员初始化令牌有效期（小时）。 */
+        public int getBootstrapTokenTtlHours() {
+            return bootstrapTokenTtlHours;
+        }
+
+        /** 设置首管理员初始化令牌有效期（小时）。 */
+        public void setBootstrapTokenTtlHours(int bootstrapTokenTtlHours) {
+            this.bootstrapTokenTtlHours = bootstrapTokenTtlHours;
+        }
     }
 
     public static class Agent {
@@ -821,7 +836,7 @@ public class AppProperties {
 
         /** Metrics 清理任务 Cron 表达式。 */
         @NotBlank(message = "Metrics cleanup cron must not be blank")
-        private String cleanupCron = "0 0 3 * * ?";
+        private String cleanupCron = "0 15 * * * ?";
 
         /** 单次清理 SQL 删除的最大记录数。 */
         @Min(value = 1, message = "Metrics cleanup batch size must be at least one")
@@ -830,7 +845,7 @@ public class AppProperties {
 
         /** 单次定时任务允许执行的最大批次数。 */
         @Min(value = 1, message = "Metrics cleanup max batches must be at least one")
-        @Max(value = 1000, message = "Metrics cleanup max batches must not exceed 1000")
+        @Max(value = 5000, message = "Metrics cleanup max batches must not exceed 5000")
         private int cleanupMaxBatchesPerRun = 100;
 
         /** 指标幂等接收记录保留天数，须覆盖消息可能重投的最大窗口。 */
@@ -840,7 +855,7 @@ public class AppProperties {
 
         /** 指标幂等接收记录清理任务 Cron 表达式。 */
         @NotBlank(message = "Metrics ingestion cleanup cron must not be blank")
-        private String ingestionCleanupCron = "0 0 3 * * ?";
+        private String ingestionCleanupCron = "0 30 * * * ?";
 
         /** 指标幂等接收记录单次清理 SQL 删除的最大记录数。 */
         @Min(value = 1, message = "Metrics ingestion cleanup batch size must be at least one")
@@ -849,7 +864,7 @@ public class AppProperties {
 
         /** 指标幂等接收记录单次定时任务允许执行的最大批次数。 */
         @Min(value = 1, message = "Metrics ingestion cleanup max batches must be at least one")
-        @Max(value = 1000, message = "Metrics ingestion cleanup max batches must not exceed 1000")
+        @Max(value = 5000, message = "Metrics ingestion cleanup max batches must not exceed 5000")
         private int ingestionCleanupMaxBatchesPerRun = 100;
 
         /**
@@ -2212,6 +2227,29 @@ public class AppProperties {
         private String baseUrl;
         private String apiKey;
         private String model;
+
+        /** 全局 Provider 只允许完整配置或完全留空，半配置会掩盖个人 Provider 的降级意图。 */
+        @AssertTrue(message = "启用 AI 时，全局 Provider 的 baseUrl、apiKey、model 必须全部配置或全部留空")
+        public boolean isGlobalProviderConfigConsistent() {
+            if (!enabled) {
+                return true;
+            }
+            boolean allBlank = blank(baseUrl) && blank(apiKey) && blank(model);
+            boolean allConfigured = !blank(baseUrl) && !blank(apiKey) && !blank(model);
+            return allBlank || allConfigured;
+        }
+
+        /** 全局 Provider 配置非空时，在启动阶段拒绝不兼容 Provider 与不安全的 URL scheme。 */
+        @AssertTrue(message = "全局 Provider 必须为 openai-compatible，baseUrl 必须使用 https://；显式允许不安全 HTTP 时可使用 http://")
+        public boolean isGlobalProviderBaseUrlSchemeValid() {
+            if (!enabled || blank(baseUrl)) {
+                return true;
+            }
+            boolean secure = baseUrl.startsWith("https://");
+            boolean allowedInsecure = allowInsecureHttp && baseUrl.startsWith("http://");
+            return "openai-compatible".equals(provider) && (secure || allowedInsecure);
+        }
+
         @NotBlank(message = "AI prompt version must not be blank")
         private String promptVersion = "ai-diagnosis-v1";
         @Min(value = 100, message = "AI connect timeout must be at least 100 ms")
@@ -2330,6 +2368,10 @@ public class AppProperties {
         public void setAllowInsecureHttp(boolean value) { allowInsecureHttp = value; }
         public String getUserProviderEgressPolicy() { return userProviderEgressPolicy; }
         public void setUserProviderEgressPolicy(String value) { userProviderEgressPolicy = value; }
+
+        private boolean blank(String value) {
+            return value == null || value.isBlank();
+        }
 
         // 命令域 M1（审批制）子配置：独立于只读诊断的 kill switch 与治理参数。
         @Valid

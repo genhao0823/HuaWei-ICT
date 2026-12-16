@@ -3,12 +3,29 @@ package cloide.server.module.auth.mapper;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
+import cloide.server.config.AppProperties;
 import cloide.server.module.auth.entity.AuthBootstrapStateEntity;
+import cloide.server.module.auth.service.BootstrapTokenServiceImpl;
+import cloide.server.security.CredentialCipher;
+import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ApplicationContextInitializer;
@@ -16,14 +33,17 @@ import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.ContextConfiguration;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 在显式隔离 MySQL 库中验证 V37 首管理员一次性初始化令牌列的 DDL、
- * saveBootstrapToken / consumeBootstrapToken 的写入语义与 admin_initialized 守卫。
+ * saveBootstrapToken / saveBootstrapTokenIfEmpty / consumeBootstrapToken 的写入语义、
+ * admin_initialized 守卫与多实例首次启动的并发收敛。
  *
  * <p>H2 单测不承担「令牌密文列读写 + 条件守卫 UPDATE」在 MySQL 方言下的
- * 行为验证职责；本 IT 仅验证 Mapper 与迁移，不做端到端注册（并发不变量由
- * 行锁事务与既有首管理员并发验收保证）。</p>
+     * 行为验证职责；并发用例使用两个独立事务和相同开始屏障，明确验证数据库行锁
+     * 让第二个实例读到第一个实例已提交的密文，而不是覆盖它。</p>
  */
 @ActiveProfiles("test")
 @SpringBootTest
@@ -40,9 +60,33 @@ class AuthBootstrapTokenMySqlValidationIT {
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
+    @Autowired
+    private PlatformTransactionManager transactionManager;
+
+    @Autowired
+    private CredentialCipher credentialCipher;
+
+    @Autowired
+    private AppProperties appProperties;
+
+    private TransactionTemplate transactionTemplate;
+
     /** 每个用例前把状态行重置为待初始化并清空令牌列，保证用例互不依赖。 */
     @BeforeEach
     void resetStateRow() {
+        transactionTemplate = new TransactionTemplate(transactionManager);
+        appProperties.getSecurity().setBootstrapToken("");
+        appProperties.getSecurity().setBootstrapTokenTtlHours(0);
+        clearStateRow();
+    }
+
+    /** 即使并发用例断言失败也恢复干净状态，避免启动横幅令牌泄漏到其它 IT。 */
+    @AfterEach
+    void cleanStateRow() {
+        clearStateRow();
+    }
+
+    private void clearStateRow() {
         jdbcTemplate.update("""
                 UPDATE auth_bootstrap_state
                 SET admin_initialized = 0,
@@ -110,7 +154,83 @@ class AuthBootstrapTokenMySqlValidationIT {
         jdbcTemplate.update("UPDATE auth_bootstrap_state SET admin_initialized = 1 WHERE id = 1");
 
         assertEquals(0, authBootstrapStateMapper.saveBootstrapToken("v1:other", LocalDateTime.now()));
+        assertEquals(0, authBootstrapStateMapper.saveBootstrapTokenIfEmpty("v1:other", LocalDateTime.now()));
         assertEquals(SAMPLE_CIPHER, authBootstrapStateMapper.selectState().getBootstrapTokenCipher());
+    }
+
+    /** 冷启动条件写入只可取得空密文行；后到写入不得覆盖先写密文或消费时间。 */
+    @Test
+    void saveIfEmptyShouldAllowOnlyTheFirstWriter() {
+        LocalDateTime generatedAt = LocalDateTime.of(2026, 12, 16, 8, 0);
+        assertEquals(1, authBootstrapStateMapper.saveBootstrapTokenIfEmpty(SAMPLE_CIPHER, generatedAt));
+        jdbcTemplate.update("""
+                UPDATE auth_bootstrap_state
+                SET bootstrap_token_consumed_at = ?
+                WHERE id = 1
+                """, generatedAt);
+        jdbcTemplate.update("UPDATE auth_bootstrap_state SET bootstrap_token_cipher = '' WHERE id = 1");
+        assertEquals(1, authBootstrapStateMapper.saveBootstrapTokenIfEmpty(SAMPLE_CIPHER, generatedAt));
+
+        assertEquals(0, authBootstrapStateMapper.saveBootstrapTokenIfEmpty("v1:other", generatedAt));
+        AuthBootstrapStateEntity saved = authBootstrapStateMapper.selectState();
+        assertEquals(SAMPLE_CIPHER, saved.getBootstrapTokenCipher());
+        assertNull(saved.getBootstrapTokenConsumedAt());
+        assertEquals(generatedAt, saved.getBootstrapTokenGeneratedAt());
+    }
+
+    /**
+     * 两个模拟中控实例同时冷启动，均经真实 MyBatis、MySQL 行锁和独立事务执行。
+     * 行锁串行化后只有胜方需要加密新令牌；最终密文必须能还原为该胜方明文。
+     */
+    @Test
+    void concurrentEnsureTokenReadyShouldConvergeToOneCipher() throws Exception {
+        CredentialCipher recordingCipher = spy(credentialCipher);
+        Clock clock = Clock.fixed(Instant.parse("2026-12-16T08:00:00Z"), ZoneOffset.UTC);
+        BootstrapTokenServiceImpl first = new BootstrapTokenServiceImpl(
+                authBootstrapStateMapper, recordingCipher, appProperties, clock);
+        BootstrapTokenServiceImpl second = new BootstrapTokenServiceImpl(
+                authBootstrapStateMapper, recordingCipher, appProperties, clock);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> firstRun = executor.submit(() -> runEnsureTokenReady(first, ready, start));
+            Future<?> secondRun = executor.submit(() -> runEnsureTokenReady(second, ready, start));
+            assertTrue(ready.await(10, TimeUnit.SECONDS), "两个实例应在超时前同时到达启动屏障");
+            start.countDown();
+            firstRun.get(20, TimeUnit.SECONDS);
+            secondRun.get(20, TimeUnit.SECONDS);
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS), "并发执行器应在超时前终止");
+        }
+
+        ArgumentCaptor<String> plaintextCaptor = ArgumentCaptor.forClass(String.class);
+        verify(recordingCipher, times(1)).encryptForBootstrap(plaintextCaptor.capture());
+        String savedCipher = authBootstrapStateMapper.selectState().getBootstrapTokenCipher();
+        assertNotNull(savedCipher);
+        assertEquals(plaintextCaptor.getValue(), credentialCipher.decryptForBootstrap(savedCipher));
+    }
+
+    /** 在同一事务中执行生产方法，开启屏障只负责同时释放，不承担业务同步。 */
+    private void runEnsureTokenReady(
+            BootstrapTokenServiceImpl service, CountDownLatch ready, CountDownLatch start) {
+        ready.countDown();
+        await(start);
+        transactionTemplate.executeWithoutResult(status -> service.ensureTokenReady());
+    }
+
+    /** 并发测试使用有界等待，超时直接给出启动顺序未成立的诊断。 */
+    private static void await(CountDownLatch latch) {
+        try {
+            if (!latch.await(10, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("等待并发启动屏障超时");
+            }
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("并发启动测试被中断", exception);
+        }
     }
 
     /** 验证 admin_initialized=1 时令牌消费被守卫拒绝，密文保持原样。 */

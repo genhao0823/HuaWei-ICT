@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
@@ -17,7 +18,12 @@ import cloide.server.common.ErrorCode;
 import cloide.server.config.AppProperties;
 import cloide.server.module.ai.entity.AiHealthReportEntity;
 import cloide.server.module.ai.mapper.AiHealthReportMapper;
+import cloide.server.module.ai.model.AlertStatisticsAggregate;
 import cloide.server.module.ai.model.AiHealthReportFacts;
+import cloide.server.module.ai.model.MetricAggregates;
+import cloide.server.module.ai.model.OfflineServerRow;
+import cloide.server.module.ai.model.ServerInventoryAggregate;
+import cloide.server.module.ai.model.TopAlertServerRow;
 import cloide.server.module.ai.notify.AiHealthReportNotifier;
 import cloide.server.module.ai.provider.AiHealthReportSummary;
 import cloide.server.module.ai.provider.AiProvider;
@@ -26,10 +32,10 @@ import cloide.server.module.ai.vo.AiUsageVo;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.ZoneOffset;
-import java.util.HashMap;
+import java.util.Collections;
 import java.util.List;
-import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -245,7 +251,7 @@ class AiHealthReportServiceTests {
 
     /** 聚合事实白名单：离线清单/Top 告警服务器按行映射，无 host/IP 等敏感列。 */
     @Test
-    void aggregateShouldMapWhitelistRowsOnly() {
+    void aggregateShouldMapWhitelistRowsOnly() throws Exception {
         stubAggregation();
         when(aiProvider.summarizeDailyHealth(any())).thenAnswer(invocation -> {
             AiHealthReportFacts facts = invocation.getArgument(0);
@@ -255,53 +261,132 @@ class AiHealthReportServiceTests {
             assertEquals(66.7, facts.serverInventory().onlineRate(), 0.0001);
             assertEquals(1, facts.offlineServers().size());
             assertEquals("edge-9", facts.offlineServers().get(0).serverName());
+            assertEquals("2026-09-10T21:00", facts.offlineServers().get(0).lastHeartbeatAt());
+            assertEquals(41.5, facts.metricPeaks().avgCpuPercent());
+            assertEquals(88.0, facts.metricPeaks().maxCpuPercent());
+            assertEquals(55.0, facts.metricPeaks().avgMemoryPercent());
+            assertEquals(70.0, facts.metricPeaks().maxMemoryPercent());
+            assertEquals(60.0, facts.metricPeaks().avgDiskPercent());
+            assertEquals(91.0, facts.metricPeaks().maxDiskPercent());
             assertEquals(2, facts.alertStatistics().totalTriggered());
+            assertEquals(1, facts.alertStatistics().criticalCount());
+            assertEquals(1, facts.alertStatistics().warningCount());
+            assertEquals(1, facts.alertStatistics().resolvedCount());
+            assertEquals(1, facts.alertStatistics().unresolvedCount());
             assertEquals(1, facts.alertStatistics().topServers().size());
+            assertEquals("db-7", facts.alertStatistics().topServers().get(0).serverName());
             return new AiHealthReportSummary("ok", List.of(), List.of(), usage());
         });
         when(reportMapper.upsertReport(any())).thenReturn(1);
 
         service.generate(REPORT_DATE, null);
+
+        ArgumentCaptor<AiHealthReportEntity> persisted = ArgumentCaptor.forClass(AiHealthReportEntity.class);
+        verify(reportMapper).upsertReport(persisted.capture());
+        var factsJson = objectMapper.readTree(persisted.getValue().getResultJson()).path("facts");
+        assertEquals("2026-09-10T21:00",
+                factsJson.path("offline_servers").get(0).path("last_heartbeat_at").asText());
+        assertEquals(41.5, factsJson.path("metric_peaks").path("avg_cpu_percent").asDouble());
+        assertEquals(2, factsJson.path("alert_statistics").path("total_triggered").asInt());
     }
 
-    /** 桩定全部聚合查询的返回（HashMap 模拟 MyBatis Map 行）。 */
+    /** 聚合行整体或列表为 null 时，计数归零、指标保持 null，清单返回空集合。 */
+    @Test
+    void generateShouldHandleNullAggregateRowsAndLists() {
+        when(reportMapper.selectServerInventory()).thenReturn(null);
+        when(reportMapper.selectMetricAggregates(any(), any())).thenReturn(null);
+        when(reportMapper.selectAlertStatistics(any(), any())).thenReturn(null);
+        when(reportMapper.selectOfflineServers(50)).thenReturn(null);
+        when(reportMapper.selectTopAlertServers(any(), any(), any(Integer.class))).thenReturn(null);
+        when(aiProvider.summarizeDailyHealth(any())).thenAnswer(invocation -> {
+            AiHealthReportFacts facts = invocation.getArgument(0);
+            assertEquals(0, facts.serverInventory().totalCount());
+            assertEquals(0, facts.serverInventory().onlineCount());
+            assertEquals(0, facts.serverInventory().offlineCount());
+            assertEquals(0.0, facts.serverInventory().onlineRate());
+            assertNull(facts.metricPeaks().avgCpuPercent());
+            assertNull(facts.metricPeaks().maxMemoryPercent());
+            assertNull(facts.metricPeaks().maxDiskPercent());
+            assertEquals(0, facts.alertStatistics().totalTriggered());
+            assertEquals(0, facts.alertStatistics().unresolvedCount());
+            assertTrue(facts.offlineServers().isEmpty());
+            assertTrue(facts.alertStatistics().topServers().isEmpty());
+            return new AiHealthReportSummary("ok", List.of(), List.of(), usage());
+        });
+        when(reportMapper.upsertReport(any())).thenReturn(1);
+
+        AiHealthReportVo vo = service.generate(REPORT_DATE, null);
+
+        assertEquals(AiHealthReportService.STATUS_SUCCEEDED, vo.getStatus());
+    }
+
+    /** MySQL 空指标日返回全 null 投影行；清单中的 null 行同样不能中断报告。 */
+    @Test
+    void generateShouldPreserveNullMetricsAndSkipNullListEntries() {
+        when(reportMapper.selectServerInventory()).thenReturn(new ServerInventoryAggregate());
+        when(reportMapper.selectMetricAggregates(any(), any())).thenReturn(new MetricAggregates());
+        when(reportMapper.selectAlertStatistics(any(), any())).thenReturn(new AlertStatisticsAggregate());
+        when(reportMapper.selectOfflineServers(50))
+                .thenReturn(Collections.singletonList(null));
+        when(reportMapper.selectTopAlertServers(any(), any(), any(Integer.class)))
+                .thenReturn(Collections.singletonList(null));
+        when(aiProvider.summarizeDailyHealth(any())).thenAnswer(invocation -> {
+            AiHealthReportFacts facts = invocation.getArgument(0);
+            assertNull(facts.metricPeaks().avgCpuPercent());
+            assertNull(facts.metricPeaks().maxCpuPercent());
+            assertNull(facts.metricPeaks().avgMemoryPercent());
+            assertNull(facts.metricPeaks().maxMemoryPercent());
+            assertNull(facts.metricPeaks().avgDiskPercent());
+            assertNull(facts.metricPeaks().maxDiskPercent());
+            assertTrue(facts.offlineServers().isEmpty());
+            assertTrue(facts.alertStatistics().topServers().isEmpty());
+            return new AiHealthReportSummary("ok", List.of(), List.of(), usage());
+        });
+        when(reportMapper.upsertReport(any())).thenReturn(1);
+
+        AiHealthReportVo vo = service.generate(REPORT_DATE, null);
+
+        assertEquals(AiHealthReportService.STATUS_SUCCEEDED, vo.getStatus());
+    }
+
+    /** 桩定全部聚合查询的强类型投影。 */
     private void stubAggregation() {
-        Map<String, Object> inventory = new HashMap<>();
-        inventory.put("total_count", 3L);
-        inventory.put("online_count", 2L);
+        ServerInventoryAggregate inventory = new ServerInventoryAggregate();
+        inventory.setTotalCount(3L);
+        inventory.setOnlineCount(2L);
         when(reportMapper.selectServerInventory()).thenReturn(inventory);
 
-        Map<String, Object> offline = new HashMap<>();
-        offline.put("server_id", 9L);
-        offline.put("server_name", "edge-9");
-        offline.put("agent_status", "offline");
-        offline.put("last_heartbeat_at", "2026-09-10 21:00:00");
+        OfflineServerRow offline = new OfflineServerRow();
+        offline.setServerId(9L);
+        offline.setServerName("edge-9");
+        offline.setAgentStatus("offline");
+        offline.setLastHeartbeatAt(LocalDateTime.of(2026, 9, 10, 21, 0));
         when(reportMapper.selectOfflineServers(50)).thenReturn(List.of(offline));
 
-        Map<String, Object> metrics = new HashMap<>();
-        metrics.put("avg_cpu_percent", 41.5);
-        metrics.put("max_cpu_percent", 88.0);
-        metrics.put("avg_memory_percent", 55.0);
-        metrics.put("max_memory_percent", 70.0);
-        metrics.put("avg_disk_percent", 60.0);
-        metrics.put("max_disk_percent", 91.0);
+        MetricAggregates metrics = new MetricAggregates();
+        metrics.setAvgCpuPercent(41.5);
+        metrics.setMaxCpuPercent(88.0);
+        metrics.setAvgMemoryPercent(55.0);
+        metrics.setMaxMemoryPercent(70.0);
+        metrics.setAvgDiskPercent(60.0);
+        metrics.setMaxDiskPercent(91.0);
         when(reportMapper.selectMetricAggregates(any(), any())).thenReturn(metrics);
         when(reportMapper.selectMaxCpuServerId(any(), any())).thenReturn(7L);
         when(reportMapper.selectMaxMemoryServerId(any(), any())).thenReturn(8L);
         when(reportMapper.selectMaxDiskServerId(any(), any())).thenReturn(7L);
 
-        Map<String, Object> alerts = new HashMap<>();
-        alerts.put("total_triggered", 2L);
-        alerts.put("critical_count", 1L);
-        alerts.put("warning_count", 1L);
-        alerts.put("resolved_count", 1L);
+        AlertStatisticsAggregate alerts = new AlertStatisticsAggregate();
+        alerts.setTotalTriggered(2L);
+        alerts.setCriticalCount(1L);
+        alerts.setWarningCount(1L);
+        alerts.setResolvedCount(1L);
         when(reportMapper.selectAlertStatistics(any(), any())).thenReturn(alerts);
 
-        Map<String, Object> topServer = new HashMap<>();
-        topServer.put("server_id", 7L);
-        topServer.put("server_name", "db-7");
-        topServer.put("alert_count", 2L);
-        topServer.put("critical_count", 1L);
+        TopAlertServerRow topServer = new TopAlertServerRow();
+        topServer.setServerId(7L);
+        topServer.setServerName("db-7");
+        topServer.setAlertCount(2L);
+        topServer.setCriticalCount(1L);
         when(reportMapper.selectTopAlertServers(any(), any(), any(Integer.class)))
                 .thenReturn(List.of(topServer));
     }

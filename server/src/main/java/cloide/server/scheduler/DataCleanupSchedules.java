@@ -56,7 +56,7 @@ public class DataCleanupSchedules {
     private final ObjectProvider<AlertEvaluationService> alertEvaluation;
 
     /** 触发 Metrics 过期清理。 */
-    @Scheduled(cron = "${cloide.metrics.cleanup-cron:0 0 3 * * ?}")
+    @Scheduled(cron = "${cloide.metrics.cleanup-cron:0 15 * * * ?}")
     public void cleanupExpiredMetrics() {
         MetricsCleanupService service = metricsCleanup.getIfAvailable();
         if (service != null) {
@@ -65,7 +65,7 @@ public class DataCleanupSchedules {
     }
 
     /** 触发指标幂等接收记录过期清理。 */
-    @Scheduled(cron = "${cloide.metrics.ingestion-cleanup-cron:0 0 3 * * ?}")
+    @Scheduled(cron = "${cloide.metrics.ingestion-cleanup-cron:0 30 * * * ?}")
     public void cleanupExpiredIngestions() {
         IngestionCleanupService service = ingestionCleanup.getIfAvailable();
         if (service != null) {
@@ -186,8 +186,15 @@ public class DataCleanupSchedules {
     private void run(String jobLabel, Supplier<Optional<CleanupResult>> job) {
         try {
             job.get().ifPresentOrElse(
-                    result -> log.info("{} completed, cutoffTime={}, batchCount={}, deletedRows={}",
-                            jobLabel, result.cutoffTime(), result.batchCount(), result.deletedRows()),
+                    result -> {
+                        log.info("{} completed, cutoffTime={}, batchCount={}, deletedRows={}",
+                                jobLabel, result.cutoffTime(), result.batchCount(), result.deletedRows());
+                        if (result.truncated()) {
+                            log.warn("{} 单轮达到批次上限，仍有待清理过期数据，请调高频率或批次数上限；"
+                                            + "batchCount={}, deletedRows={}",
+                                    jobLabel, result.batchCount(), result.deletedRows());
+                        }
+                    },
                     () -> log.info("{} skipped because another run is active", jobLabel));
         } catch (RuntimeException exception) {
             log.error("{} failed", jobLabel, exception);

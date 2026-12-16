@@ -308,6 +308,19 @@ class ServerServiceTests {
         assertEquals(10, captor.getValue().getSize());
     }
 
+    /** 验证 LIKE 特殊字符在传入 Mapper 前恰好完成一次转义。 */
+    @Test
+    void listShouldEscapeLikeMetacharactersExactlyOnce() {
+        ServerQueryRequest request = new ServerQueryRequest();
+        request.setKeyword("a!%_b");
+        when(serverMapper.selectActiveServers(any(), eq("a!!!%!_b"), eq("id"), eq("desc")))
+                .thenReturn(List.of());
+
+        serverService.list(request);
+
+        verify(serverMapper).selectActiveServers(any(), eq("a!!!%!_b"), eq("id"), eq("desc"));
+    }
+
     /** 验证可选分页和排序字段为空时使用服务端默认值。 */
     @Test
     void listWithNullOptionalValuesShouldUseDefaults() {

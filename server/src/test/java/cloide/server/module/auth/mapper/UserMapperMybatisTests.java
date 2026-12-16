@@ -9,6 +9,7 @@ import com.baomidou.mybatisplus.annotation.DbType;
 import com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor;
 import com.baomidou.mybatisplus.extension.plugins.inner.PaginationInnerInterceptor;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import cloide.server.common.sql.SqlLikeEscaper;
 import cloide.server.security.JwtAuthenticationFilter;
 import cloide.server.security.JwtTokenService;
 import cloide.server.security.RedisTokenBlacklist;
@@ -29,6 +30,9 @@ import org.apache.ibatis.session.SqlSessionFactoryBuilder;
 import org.apache.ibatis.transaction.jdbc.JdbcTransactionFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -149,6 +153,33 @@ class UserMapperMybatisTests {
             assertEquals("alice", page.get(0).getUsername());
             assertEquals(1, pager.getTotal());
         }
+    }
+
+    /** %、!、_ 经业务层转义后都只能匹配字面值，不能继续充当 LIKE 模式。 */
+    @ParameterizedTest
+    @MethodSource("literalLikeKeywords")
+    void pageUsersWithEscapedKeywordShouldMatchMetacharactersLiterally(
+            String literal, String matchingUsername, String nonMatchingUsername) throws Exception {
+        try (SqlSession session = sqlSessionFactory.openSession(true)) {
+            UserMapper mapper = session.getMapper(UserMapper.class);
+            insertPending(mapper, matchingUsername);
+            insertPending(mapper, nonMatchingUsername);
+
+            Page<cloide.server.module.auth.entity.UserEntity> pager = new Page<>(1, 20);
+            List<cloide.server.module.auth.entity.UserEntity> page = mapper.selectPageUsers(
+                    pager, null, SqlLikeEscaper.escape(literal));
+
+            assertEquals(List.of(matchingUsername), page.stream().map(
+                    cloide.server.module.auth.entity.UserEntity::getUsername).toList());
+            assertEquals(1, pager.getTotal());
+        }
+    }
+
+    private static java.util.stream.Stream<Arguments> literalLikeKeywords() {
+        return java.util.stream.Stream.of(
+                Arguments.of("%", "alice%admin", "alice-admin"),
+                Arguments.of("!", "bob!admin", "bob-admin"),
+                Arguments.of("_", "carol_admin", "carol-admin"));
     }
 
     /** 后端审计 #08：审核可以撤回，已通过审核的普通用户可以被拒绝（停用）。 */

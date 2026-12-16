@@ -62,6 +62,7 @@ class RedisLoginRateLimiterTests {
         BusinessException exception = assertThrows(BusinessException.class,
                 () -> limiter.checkAttempt("10.0.0.1"));
         assertEquals(ErrorCode.LOGIN_RATE_LIMIT_REACHED, exception.getErrorCode());
+        assertEquals(Long.valueOf(60L), exception.getRetryAfterSeconds());
     }
 
     /** Redis 返回 null（不可用）时放行，与原实现兜底口径一致。 */
