@@ -70,7 +70,7 @@ public class AiReadOnlyTools {
                     + "of one managed server by its numeric server id.")
     public String getServerStatus(@ToolParam(description = "numeric server id, positive integer", required = true)
             Long serverId) {
-        return execute("get_server_status", Map.of("server_id", serverId), () -> {
+        return execute("get_server_status", Map.of("server_id", serverId == null ? "" : serverId), () -> {
             requireServerId(serverId);
             return objectMapper.writeValueAsString(serverService.status(serverId));
         });
@@ -82,7 +82,7 @@ public class AiReadOnlyTools {
                     + "of one managed server by its numeric server id.")
     public String getLatestMetrics(@ToolParam(description = "numeric server id, positive integer", required = true)
             Long serverId) {
-        return execute("get_latest_metrics", Map.of("server_id", serverId), () -> {
+        return execute("get_latest_metrics", Map.of("server_id", serverId == null ? "" : serverId), () -> {
             requireServerId(serverId);
             return objectMapper.writeValueAsString(metricsService.latest(serverId));
         });
@@ -101,7 +101,8 @@ public class AiReadOnlyTools {
         int boundedMinutes = minutes == null ? 30 : Math.min(Math.max(minutes, 1), 240);
         int boundedPoints = maxPoints == null ? 20 : Math.min(Math.max(maxPoints, 1), 50);
         return execute("get_metrics_history",
-                Map.of("server_id", serverId, "minutes", boundedMinutes, "max_points", boundedPoints), () -> {
+                Map.of("server_id", serverId == null ? "" : serverId,
+                        "minutes", boundedMinutes, "max_points", boundedPoints), () -> {
             requireServerId(serverId);
             OffsetDateTime end = OffsetDateTime.now(clock).withOffsetSameInstant(ZoneOffset.UTC);
             OffsetDateTime start = end.minusMinutes(boundedMinutes);
@@ -173,7 +174,7 @@ public class AiReadOnlyTools {
                     required = true) String intent) {
         String boundedIntent = intent == null ? "" : intent.trim();
         return execute("propose_command_run",
-                Map.of("server_id", serverId, "intent",
+                Map.of("server_id", serverId == null ? "" : serverId, "intent",
                         boundedIntent.length() > 100 ? boundedIntent.substring(0, 100) + "..." : boundedIntent),
                 () -> {
             requireServerId(serverId);

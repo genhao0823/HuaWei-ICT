@@ -2,6 +2,7 @@ package cloide.server.module.ai.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -11,6 +12,7 @@ import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -40,6 +42,8 @@ import java.time.ZoneOffset;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
@@ -253,5 +257,126 @@ class AiQaServiceTests {
         assertTrue(result.isModelUsed());
         assertTrue(result.isDegraded());
         verify(chatClient, never()).ask(anyString());
+    }
+
+    /** 工具路径仅对四类临时 provider 故障进入无工具降级。 */
+    @ParameterizedTest
+    @EnumSource(value = ErrorCode.class, names = {"AI_PROVIDER_UNAVAILABLE", "AI_PROVIDER_TIMEOUT",
+            "AI_RESPONSE_INVALID", "AI_RATE_LIMIT_REACHED"})
+    void toolPathAllowedFailuresShouldFallBackToNoTools(ErrorCode code) {
+        when(chatClient.ask(anyString())).thenThrow(new BusinessException(code));
+        when(fallbackProvider.askWithoutTools(anyString(), anyString()))
+                .thenReturn(new AiQaAnswer("降级回答", new AiUsageVo()));
+
+        AiQaVo result = service.ask(ACTOR_ID, null, "整体情况如何");
+
+        assertTrue(result.isModelUsed());
+        assertTrue(result.isDegraded());
+        assertEquals("降级回答", result.getAnswer());
+        verify(auditMapper).completeRun(any(AiQaRunEntity.class));
+        verify(auditMapper, never()).failRun(any());
+    }
+
+    /** 无工具路径仅对四类临时 provider 故障进入确定性降级。 */
+    @ParameterizedTest
+    @EnumSource(value = ErrorCode.class, names = {"AI_PROVIDER_UNAVAILABLE", "AI_PROVIDER_TIMEOUT",
+            "AI_RESPONSE_INVALID", "AI_RATE_LIMIT_REACHED"})
+    void noToolsAllowedFailuresShouldReturnDeterministicFallback(ErrorCode code) {
+        stubQaResolution(null, fallbackProvider);
+        when(fallbackProvider.askWithoutTools(anyString(), anyString())).thenThrow(new BusinessException(code));
+
+        AiQaVo result = service.ask(ACTOR_ID, null, "整体情况如何");
+
+        assertFalse(result.isModelUsed());
+        assertTrue(result.isDegraded());
+        verify(auditMapper).completeRun(any(AiQaRunEntity.class));
+        verify(auditMapper, never()).failRun(any());
+    }
+
+    /** 工具路径遇到出口拦截、禁用或其他业务拒绝时不得调用无工具降级。 */
+    @ParameterizedTest
+    @EnumSource(value = ErrorCode.class, names = {"AI_PROVIDER_ENDPOINT_BLOCKED",
+            "AI_DISABLED_OR_REDACTION_FAILED", "INVALID_REQUEST_PARAMETER"})
+    void toolPathNonDegradableFailuresShouldFailAuditAndRethrow(ErrorCode code) {
+        BusinessException failure = new BusinessException(code);
+        when(chatClient.ask(anyString())).thenThrow(failure);
+
+        BusinessException thrown = assertThrows(BusinessException.class,
+                () -> service.ask(ACTOR_ID, null, "整体情况如何"));
+
+        assertSame(failure, thrown);
+        verify(fallbackProvider, never()).askWithoutTools(anyString(), anyString());
+        ArgumentCaptor<AiQaRunEntity> captor = ArgumentCaptor.forClass(AiQaRunEntity.class);
+        verify(auditMapper).failRun(captor.capture());
+        assertEquals(code.getCode(), captor.getValue().getErrorCode());
+        verify(auditMapper, never()).completeRun(any());
+    }
+
+    /** 无工具路径遇到出口拦截、禁用或其他业务拒绝时同样不得吞异常。 */
+    @ParameterizedTest
+    @EnumSource(value = ErrorCode.class, names = {"AI_PROVIDER_ENDPOINT_BLOCKED",
+            "AI_DISABLED_OR_REDACTION_FAILED", "INVALID_REQUEST_PARAMETER"})
+    void noToolsNonDegradableFailuresShouldFailAuditAndRethrow(ErrorCode code) {
+        stubQaResolution(null, fallbackProvider);
+        BusinessException failure = new BusinessException(code);
+        when(fallbackProvider.askWithoutTools(anyString(), anyString())).thenThrow(failure);
+
+        BusinessException thrown = assertThrows(BusinessException.class,
+                () -> service.ask(ACTOR_ID, null, "整体情况如何"));
+
+        assertSame(failure, thrown);
+        ArgumentCaptor<AiQaRunEntity> captor = ArgumentCaptor.forClass(AiQaRunEntity.class);
+        verify(auditMapper).failRun(captor.capture());
+        assertEquals(code.getCode(), captor.getValue().getErrorCode());
+        verify(auditMapper, never()).completeRun(any());
+    }
+
+    /** 无工具 provider 的非预期运行时异常保留既有确定性降级语义。 */
+    @Test
+    void noToolsRuntimeFailureShouldReturnDeterministicFallback() {
+        stubQaResolution(null, fallbackProvider);
+        when(fallbackProvider.askWithoutTools(anyString(), anyString()))
+                .thenThrow(new IllegalStateException("provider crashed"));
+
+        AiQaVo result = service.ask(ACTOR_ID, null, "整体情况如何");
+
+        assertFalse(result.isModelUsed());
+        assertTrue(result.isDegraded());
+        verify(auditMapper).completeRun(any(AiQaRunEntity.class));
+        verify(auditMapper, never()).failRun(any());
+    }
+
+    /** 完成审计时的非预期异常必须改写为失败终态，并原样向调用方抛出。 */
+    @Test
+    void unexpectedCompletionFailureShouldFailAuditAndRethrowOriginal() {
+        when(chatClient.ask(anyString())).thenReturn(new AiQaAnswer("正常", new AiUsageVo()));
+        RuntimeException completionFailure = new IllegalStateException("completion database unavailable");
+        when(auditMapper.completeRun(any(AiQaRunEntity.class))).thenThrow(completionFailure);
+
+        RuntimeException thrown = assertThrows(RuntimeException.class,
+                () -> service.ask(ACTOR_ID, null, "整体情况如何"));
+
+        assertSame(completionFailure, thrown);
+        ArgumentCaptor<AiQaRunEntity> captor = ArgumentCaptor.forClass(AiQaRunEntity.class);
+        verify(auditMapper).failRun(captor.capture());
+        assertEquals(ErrorCode.INTERNAL_SERVER_ERROR.getCode(), captor.getValue().getErrorCode());
+    }
+
+    /** failRun 失败作为 suppressed 附加，不能覆盖完成审计的原异常或返回成功。 */
+    @Test
+    void failureAuditFailureShouldNotReplaceOriginalOrReturnSuccess() {
+        when(chatClient.ask(anyString())).thenReturn(new AiQaAnswer("正常", new AiUsageVo()));
+        RuntimeException completionFailure = new IllegalStateException("completion database unavailable");
+        RuntimeException auditFailure = new IllegalStateException("failure audit database unavailable");
+        when(auditMapper.completeRun(any(AiQaRunEntity.class))).thenThrow(completionFailure);
+        Mockito.doThrow(auditFailure).when(auditMapper).failRun(any(AiQaRunEntity.class));
+
+        RuntimeException thrown = assertThrows(RuntimeException.class,
+                () -> service.ask(ACTOR_ID, null, "整体情况如何"));
+
+        assertSame(completionFailure, thrown);
+        assertEquals(1, thrown.getSuppressed().length);
+        assertSame(auditFailure, thrown.getSuppressed()[0]);
+        verify(auditMapper, times(1)).failRun(any(AiQaRunEntity.class));
     }
 }

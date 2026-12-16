@@ -105,7 +105,7 @@ public class AiDiagnosisService {
                 completeAudit(audit, result, elapsed(started));
                 return result;
             } catch (BusinessException exception) {
-                failAudit(audit, exception.getErrorCode(), elapsed(started));
+                failAuditPreservingOriginal(audit, exception.getErrorCode(), elapsed(started), exception);
                 if (exception.getErrorCode() == ErrorCode.AI_PROVIDER_UNAVAILABLE
                         || exception.getErrorCode() == ErrorCode.AI_PROVIDER_TIMEOUT
                         || exception.getErrorCode() == ErrorCode.AI_RESPONSE_INVALID
@@ -119,6 +119,17 @@ public class AiDiagnosisService {
                 failAudit(audit, ErrorCode.AI_DISABLED_OR_REDACTION_FAILED, elapsed(started));
             }
             throw new BusinessException(ErrorCode.AI_DISABLED_OR_REDACTION_FAILED, exception);
+        } catch (BusinessException exception) {
+            // 内层已尝试失败收尾时不再重复写；completeAudit 等后置步骤的业务异常仍需按原码收尾。
+            if (audit != null && !"failed".equals(audit.getStatus())) {
+                failAuditPreservingOriginal(audit, exception.getErrorCode(), elapsed(started), exception);
+            }
+            throw exception;
+        } catch (RuntimeException exception) {
+            if (audit != null && !"failed".equals(audit.getStatus())) {
+                failAuditPreservingOriginal(audit, ErrorCode.INTERNAL_SERVER_ERROR, elapsed(started), exception);
+            }
+            throw exception;
         } finally {
             permits.release();
         }
@@ -230,6 +241,21 @@ public class AiDiagnosisService {
     private void failAudit(AiDiagnosticRunEntity audit, ErrorCode code, long duration) {
         audit.setStatus("failed"); audit.setErrorCode(code.getCode()); audit.setDurationMs(duration);
         audit.setCompletedAt(java.time.LocalDateTime.now(clock)); auditMapper.failRun(audit);
+    }
+
+    /** 审计收尾失败时保留原始故障，并用独立错误日志暴露审计未落终态的运行记录。 */
+    private void failAuditPreservingOriginal(AiDiagnosticRunEntity audit, ErrorCode code,
+            long duration, RuntimeException original) {
+        try {
+            failAudit(audit, code, duration);
+        } catch (RuntimeException auditFailure) {
+            if (auditFailure != original) {
+                original.addSuppressed(auditFailure);
+            }
+            log.error("AI diagnosis audit finalization failed, runId={}, errorCode={}",
+                    audit.getId(), code.getCode(), auditFailure);
+            throw original;
+        }
     }
 
     /**

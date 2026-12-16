@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cloide.server.config.AppProperties;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -52,6 +53,52 @@ class AiEgressPolicyTests {
         assertTrue(policy.check("https://[fd00::1]/v1").reason().contains("受限地址"));
         assertTrue(policy.check("https://[fe80::1]/v1").reason().contains("受限地址"));
         assertTrue(policy.check("https://[fd00:ec2::254]/v1").reason().contains("受限地址"));
+    }
+
+    /** 0.0.0.0/8 的两端均拦截，紧邻网段外的公网地址不受影响。 */
+    @Test
+    void zeroIpv4RangeBoundariesShouldBeBlocked() {
+        assertFalse(policy.check("https://0.0.0.0/v1").allowed());
+        assertFalse(policy.check("https://0.255.255.255/v1").allowed());
+        assertTrue(policy.check("https://1.0.0.0/v1").allowed());
+    }
+
+    /** CGNAT 100.64.0.0/10 的上下边界与两侧相邻地址分别拦截、放行。 */
+    @Test
+    void cgnatIpv4RangeBoundariesShouldBeBlocked() {
+        assertFalse(policy.check("https://100.64.0.0/v1").allowed());
+        assertFalse(policy.check("https://100.127.255.255/v1").allowed());
+        assertTrue(policy.check("https://100.63.255.255/v1").allowed());
+        assertTrue(policy.check("https://100.128.0.0/v1").allowed());
+    }
+
+    /** 基准测试 198.18.0.0/15 的上下边界与两侧相邻地址分别拦截、放行。 */
+    @Test
+    void benchmarkingIpv4RangeBoundariesShouldBeBlocked() {
+        assertFalse(policy.check("https://198.18.0.0/v1").allowed());
+        assertFalse(policy.check("https://198.19.255.255/v1").allowed());
+        assertTrue(policy.check("https://198.17.255.255/v1").allowed());
+        assertTrue(policy.check("https://198.20.0.0/v1").allowed());
+    }
+
+    /** NAT64 well-known 64:ff9b::/96 只覆盖本网段，不能误伤前后相邻地址。 */
+    @Test
+    void nat64Ipv6RangeBoundariesShouldBeBlocked() {
+        assertFalse(policy.check("https://[64:ff9b::]/v1").allowed());
+        assertFalse(policy.check("https://[64:ff9b::ffff:ffff]/v1").allowed());
+        assertTrue(policy.check("https://[64:ff9a:ffff:ffff:ffff:ffff:ffff:ffff]/v1").allowed());
+        assertTrue(policy.check("https://[64:ff9b:0:1::]/v1").allowed());
+    }
+
+    /** IPv4 映射写法按内嵌地址执行全部已有与新增检查，公共映射地址仍可放行。 */
+    @Test
+    void ipv4MappedRestrictedLiteralsShouldBeBlocked() {
+        for (String address : List.of(
+                "::ffff:127.0.0.1", "::ffff:10.1.2.3", "::ffff:169.254.169.254",
+                "::ffff:0.1.2.3", "::ffff:100.64.0.1", "::ffff:198.19.255.255")) {
+            assertFalse(policy.check("https://[" + address + "]/v1").allowed(), address);
+        }
+        assertTrue(policy.check("https://[::ffff:93.184.216.34]/v1").allowed());
     }
 
     /** localhost 域名经解析落在环回地址，必须拦截。 */

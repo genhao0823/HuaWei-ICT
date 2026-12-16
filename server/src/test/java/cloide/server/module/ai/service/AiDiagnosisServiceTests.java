@@ -3,6 +3,7 @@ package cloide.server.module.ai.service;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -261,6 +262,60 @@ class AiDiagnosisServiceTests {
         verify(auditMapper, never()).completeRun(any());
     }
 
+    /** provider 非预期异常必须落 50000 失败审计，并向调用方原样抛出。 */
+    @Test
+    void unexpectedProviderFailureShouldFailAuditAndRethrowOriginal() {
+        prepareProviderCall();
+        RuntimeException providerFailure = new IllegalStateException("provider crashed");
+        when(aiProvider.diagnose(any(), any())).thenThrow(providerFailure);
+
+        RuntimeException thrown = assertThrows(RuntimeException.class,
+                () -> service.diagnose(ACTOR_ID, SERVER_ID, "why high?", 0));
+
+        assertSame(providerFailure, thrown);
+        ArgumentCaptor<AiDiagnosticRunEntity> captor = ArgumentCaptor.forClass(AiDiagnosticRunEntity.class);
+        verify(auditMapper).failRun(captor.capture());
+        assertEquals("failed", captor.getValue().getStatus());
+        assertEquals(ErrorCode.INTERNAL_SERVER_ERROR.getCode(), captor.getValue().getErrorCode());
+        verify(auditMapper, never()).completeRun(any());
+    }
+
+    /** 非降级业务异常按原错误码收尾，不能被外层 RuntimeException 分支重复改写。 */
+    @Test
+    void endpointBlockedShouldRethrowAndFailAuditOnceWithOriginalCode() {
+        prepareProviderCall();
+        BusinessException blocked = new BusinessException(ErrorCode.AI_PROVIDER_ENDPOINT_BLOCKED);
+        when(aiProvider.diagnose(any(), any())).thenThrow(blocked);
+
+        BusinessException thrown = assertThrows(BusinessException.class,
+                () -> service.diagnose(ACTOR_ID, SERVER_ID, "why high?", 0));
+
+        assertSame(blocked, thrown);
+        ArgumentCaptor<AiDiagnosticRunEntity> captor = ArgumentCaptor.forClass(AiDiagnosticRunEntity.class);
+        verify(auditMapper).failRun(captor.capture());
+        assertEquals(ErrorCode.AI_PROVIDER_ENDPOINT_BLOCKED.getCode(), captor.getValue().getErrorCode());
+        verify(auditMapper, never()).completeRun(any());
+    }
+
+    /** failRun 自身失败也不能覆盖 provider 原异常，更不能被当成成功的确定性降级。 */
+    @Test
+    void auditFailureShouldPreserveUnexpectedProviderFailure() {
+        prepareProviderCall();
+        RuntimeException providerFailure = new IllegalStateException("provider crashed");
+        RuntimeException auditFailure = new IllegalStateException("audit database unavailable");
+        when(aiProvider.diagnose(any(), any())).thenThrow(providerFailure);
+        doThrow(auditFailure).when(auditMapper).failRun(any(AiDiagnosticRunEntity.class));
+
+        RuntimeException thrown = assertThrows(RuntimeException.class,
+                () -> service.diagnose(ACTOR_ID, SERVER_ID, "why high?", 0));
+
+        assertSame(providerFailure, thrown);
+        assertEquals(1, thrown.getSuppressed().length);
+        assertSame(auditFailure, thrown.getSuppressed()[0]);
+        verify(auditMapper).failRun(any(AiDiagnosticRunEntity.class));
+        verify(auditMapper, never()).completeRun(any());
+    }
+
     /** 历史窗口请求只透传固定上限查询，并将历史采样加入证据。 */
     @Test
     void historyWindowShouldReadBoundedMetricsHistory() {
@@ -353,6 +408,14 @@ class AiDiagnosisServiceTests {
         status.setStatus("online");
         status.setAgentStatus("online");
         when(serverService.status(SERVER_ID)).thenReturn(status);
+    }
+
+    private void prepareProviderCall() {
+        allowActiveServer();
+        when(metricsService.latest(SERVER_ID)).thenReturn(metrics());
+        when(alertRecordService.listRecords(SERVER_ID, null, 1, 20)).thenReturn(emptyAlerts());
+        when(auditMapper.insertRun(any())).thenReturn(1);
+        resolveToGlobalProvider();
     }
 
     private MetricsLatestVo metrics() {

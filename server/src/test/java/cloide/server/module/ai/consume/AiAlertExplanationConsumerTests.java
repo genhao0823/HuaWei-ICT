@@ -1,5 +1,6 @@
 package cloide.server.module.ai.consume;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -9,6 +10,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -33,6 +35,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.amqp.AmqpRejectAndDontRequeueException;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.MessageProperties;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -185,6 +188,25 @@ class AiAlertExplanationConsumerTests {
         assertThrows(BusinessException.class, () -> consumer.onMessage(envelopeMessage()));
 
         verify(consumeRecordMapper, never()).upsertConsumed(any());
+        verifyNoInteractions(explanationNotifier);
+    }
+
+    /** 并发重复插入时先回滚原事务，再独立落 consumed，不重试也不重复通知。 */
+    @Test
+    void duplicateExplanationInsertCompensatesAsConsumedWithoutNotification() {
+        when(consumeRecordMapper.existsConsumed(AiAlertExplanationConsumer.CONSUMER_NAME, EVENT_ID))
+                .thenReturn(false);
+        when(explanationService.explain(any(AiAlertFacts.class))).thenReturn(new AiAlertExplanationVo());
+        doThrow(new DuplicateKeyException("uk_ai_alert_explanations_record"))
+                .when(explanationService).save(any(), any(), any(), anyLong());
+
+        assertDoesNotThrow(() -> consumer.onMessage(envelopeMessage()));
+
+        verify(transactionTemplate, times(2)).executeWithoutResult(any(Consumer.class));
+        verify(consumeRecordMapper).upsertConsumed(argThat(record ->
+                AiAlertExplanationConsumer.CONSUMER_NAME.equals(record.getConsumer())
+                        && EVENT_ID.equals(record.getEventId())
+                        && ConsumeStatus.CONSUMED.ruleValue().equals(record.getStatus())));
         verifyNoInteractions(explanationNotifier);
     }
 

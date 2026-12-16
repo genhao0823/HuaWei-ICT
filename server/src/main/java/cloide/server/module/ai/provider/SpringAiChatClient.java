@@ -4,18 +4,21 @@ import cloide.server.common.ErrorCode;
 import cloide.server.config.AppProperties;
 import cloide.server.module.ai.tools.AiReadOnlyTools;
 import cloide.server.module.ai.vo.AiUsageVo;
+import java.nio.charset.StandardCharsets;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.metadata.ChatResponseMetadata;
 import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.openai.OpenAiChatModel;
 import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.ai.openai.api.OpenAiApi;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.http.converter.HttpMessageConversionException;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 
 /**
@@ -80,7 +83,7 @@ public class SpringAiChatClient {
         this.ai = effectiveAi;
         this.tools = tools;
         this.egressPolicy = egressPolicy;
-        SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
+        NoRedirectClientHttpRequestFactory requestFactory = new NoRedirectClientHttpRequestFactory();
         requestFactory.setConnectTimeout(ai.getConnectTimeoutMs());
         requestFactory.setReadTimeout(ai.getReadTimeoutMs());
         // completionsPath 显式对齐 OpenAiCompatibleProvider：baseUrl 由配置完整提供
@@ -130,19 +133,31 @@ public class SpringAiChatClient {
                 throw new AiProviderException(ErrorCode.AI_PROVIDER_TIMEOUT, exception);
             }
             throw new AiProviderException(ErrorCode.AI_PROVIDER_UNAVAILABLE, exception);
+        } catch (HttpMessageConversionException | RestClientException exception) {
+            throw new AiProviderException(ErrorCode.AI_RESPONSE_INVALID, exception);
         }
         if (response == null || response.getResults() == null || response.getResults().isEmpty()) {
             throw new AiProviderException(ErrorCode.AI_RESPONSE_INVALID);
         }
-        String content = response.getResults().get(0).getOutput().getText();
-        if (content == null || content.isBlank() || content.length() > MAX_ANSWER_CHARS) {
+        var result = response.getResults().get(0);
+        if (result == null || result.getOutput() == null) {
             throw new AiProviderException(ErrorCode.AI_RESPONSE_INVALID);
         }
-        return new AiQaAnswer(content.trim(), toUsage(response.getMetadata().getUsage()));
+        String content = result.getOutput().getText();
+        if (content == null || content.isBlank() || content.length() > MAX_ANSWER_CHARS
+                || content.getBytes(StandardCharsets.UTF_8).length > ai.getMaxResponseBytes()) {
+            throw new AiProviderException(ErrorCode.AI_RESPONSE_INVALID);
+        }
+        ChatResponseMetadata metadata = response.getMetadata();
+        if (metadata == null) {
+            throw new AiProviderException(ErrorCode.AI_RESPONSE_INVALID);
+        }
+        return new AiQaAnswer(content.trim(), toUsage(metadata));
     }
 
-    private AiUsageVo toUsage(Usage usage) {
+    private AiUsageVo toUsage(ChatResponseMetadata metadata) {
         AiUsageVo usageVo = new AiUsageVo();
+        Usage usage = metadata.getUsage();
         if (usage == null) {
             return usageVo;
         }

@@ -22,6 +22,7 @@ import org.springframework.amqp.AmqpRejectAndDontRequeueException;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -115,11 +116,21 @@ public class AiAlertExplanationConsumer {
             throw exception;
         }
         long durationMs = Duration.ofNanos(System.nanoTime() - started).toMillis();
-        // 业务事务：解释落库与消费幂等记录同事务提交；返回后容器 ACK。
-        transactionTemplate.executeWithoutResult(status -> {
-            explanationService.save(envelope.eventId(), facts, explanation, durationMs);
-            insertConsumeRecord(envelope);
-        });
+        // 正常路径仍由同一事务保证解释与消费记录原子提交；重复键必须离开事务回调后处理，
+        // 否则事务代理若已标记 rollback-only，回调内吞异常只会在提交时变成 UnexpectedRollbackException。
+        try {
+            transactionTemplate.executeWithoutResult(status -> {
+                explanationService.save(envelope.eventId(), facts, explanation, durationMs);
+                insertConsumeRecord(envelope);
+            });
+        } catch (DuplicateKeyException duplicate) {
+            // 并发消费者已插入同一告警的唯一解释：原事务已回滚，再以独立事务按既有 upsert
+            // 语义插入 consumed 或把 failed 翻转为 consumed。重复方不重试、不重复通知。
+            log.info("explanation insert idempotent hit, eventId={}, recordId={}",
+                    envelope.eventId(), facts.recordId());
+            transactionTemplate.executeWithoutResult(status -> insertConsumeRecord(envelope));
+            return;
+        }
         // 事务已提交：解释已可回看，补充通知为尽力而为——在专用有界线程池异步发送，
         // 不阻塞消费线程；饱和/失败只记日志（与命令事后通知同一执行器与语义）。
         try {

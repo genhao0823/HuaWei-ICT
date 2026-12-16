@@ -2,6 +2,7 @@ package cloide.server.module.ai.provider;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.content;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
@@ -14,6 +15,7 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import com.sun.net.httpserver.HttpServer;
 import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
 import cloide.server.config.AppProperties;
@@ -24,10 +26,13 @@ import cloide.server.module.ai.model.ReleaseActionChoice;
 import cloide.server.module.ai.vo.AiAlertExplanationVo;
 import cloide.server.module.ai.vo.AiDiagnosisVo;
 import cloide.server.module.ai.vo.AiEvidenceVo;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpMethod;
@@ -127,6 +132,50 @@ class OpenAiCompatibleProviderTests {
 
         assertEquals(ErrorCode.AI_PROVIDER_ENDPOINT_BLOCKED, exception.getErrorCode());
         mockServer.verify();
+    }
+
+    /** 非保留 Builder 路径必须使用禁重定向工厂，不能把请求转交给另一个端点。 */
+    @Test
+    void shouldNotFollowRedirectWhenProviderOwnsRequestFactory() throws Exception {
+        AtomicInteger redirectedCalls = new AtomicInteger();
+        HttpServer upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        upstream.createContext("/v1/chat/completions", exchange -> {
+            try {
+                exchange.getResponseHeaders().add("Location", "/redirected/chat/completions");
+                exchange.sendResponseHeaders(HttpStatus.FOUND.value(), -1);
+            } finally {
+                exchange.close();
+            }
+        });
+        upstream.createContext("/redirected/chat/completions", exchange -> {
+            redirectedCalls.incrementAndGet();
+            byte[] body = openAiSuccessBody().getBytes(StandardCharsets.UTF_8);
+            try {
+                exchange.getResponseHeaders().add("Content-Type", MediaType.APPLICATION_JSON_VALUE);
+                exchange.sendResponseHeaders(HttpStatus.OK.value(), body.length);
+                exchange.getResponseBody().write(body);
+            } finally {
+                exchange.close();
+            }
+        });
+        upstream.start();
+        try {
+            appProperties.getAi().setAllowInsecureHttp(true);
+            appProperties.getAi().setBaseUrl(
+                    "http://127.0.0.1:" + upstream.getAddress().getPort() + "/v1");
+            appProperties.getAi().setConnectTimeoutMs(1000);
+            appProperties.getAi().setReadTimeoutMs(1000);
+            provider = new OpenAiCompatibleProvider(appProperties, RestClient.builder(), objectMapper, false);
+
+            AiProviderException exception = assertTimeoutPreemptively(Duration.ofSeconds(5),
+                    () -> assertThrows(AiProviderException.class,
+                            () -> provider.diagnose("why high?", context())));
+
+            assertEquals(ErrorCode.AI_RESPONSE_INVALID, exception.getErrorCode());
+            assertEquals(0, redirectedCalls.get(), "重定向目标不应收到请求");
+        } finally {
+            upstream.stop(0);
+        }
     }
 
     /** provider 429 响应映射为 AI 限流错误。 */

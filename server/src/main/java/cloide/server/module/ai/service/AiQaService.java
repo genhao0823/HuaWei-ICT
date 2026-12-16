@@ -98,6 +98,16 @@ public class AiQaService {
             AiQaVo result = askWithFallbackChain(actorId, serverId, question, ai, resolution);
             completeAudit(audit, result, elapsed(started));
             return result;
+        } catch (BusinessException exception) {
+            if (audit != null) {
+                failAuditPreservingOriginal(audit, exception.getErrorCode(), elapsed(started), exception);
+            }
+            throw exception;
+        } catch (RuntimeException exception) {
+            if (audit != null) {
+                failAuditPreservingOriginal(audit, ErrorCode.INTERNAL_SERVER_ERROR, elapsed(started), exception);
+            }
+            throw exception;
         } finally {
             permits.release();
         }
@@ -116,6 +126,9 @@ public class AiQaService {
                 result.setDegraded(false);
                 return result;
             } catch (BusinessException exception) {
+                if (!canFallback(exception.getErrorCode())) {
+                    throw exception;
+                }
                 log.info("AI QA tool path failed, code={}, falling back to no-tools mode",
                         exception.getErrorCode().getCode());
                 List<AiToolCallVo> toolCalls = currentCalls();
@@ -154,10 +167,27 @@ public class AiQaService {
             AiQaVo result = toVo(answer, toolCalls, resolution, appProperties.getAi());
             result.setDegraded(true);
             return result;
-        } catch (BusinessException | JsonProcessingException exception) {
+        } catch (BusinessException exception) {
+            if (!canFallback(exception.getErrorCode())) {
+                throw exception;
+            }
             log.info("AI QA no-tools fallback failed, using deterministic summary");
             return null;
+        } catch (JsonProcessingException exception) {
+            log.info("AI QA no-tools context serialization failed, using deterministic summary");
+            return null;
+        } catch (RuntimeException exception) {
+            log.info("AI QA no-tools fallback failed unexpectedly, using deterministic summary", exception);
+            return null;
         }
+    }
+
+    /** 仅临时 provider 故障允许降级；出口拦截、禁用及其他业务拒绝必须原样上抛。 */
+    private boolean canFallback(ErrorCode code) {
+        return code == ErrorCode.AI_PROVIDER_UNAVAILABLE
+                || code == ErrorCode.AI_PROVIDER_TIMEOUT
+                || code == ErrorCode.AI_RESPONSE_INVALID
+                || code == ErrorCode.AI_RATE_LIMIT_REACHED;
     }
 
     private List<AiToolCallVo> currentCalls() {
@@ -282,6 +312,21 @@ public class AiQaService {
     private void failAudit(AiQaRunEntity audit, ErrorCode code, long duration) {
         audit.setStatus("failed"); audit.setErrorCode(code.getCode()); audit.setDurationMs(duration);
         audit.setCompletedAt(java.time.LocalDateTime.now(clock)); auditMapper.failRun(audit);
+    }
+
+    /** 审计收尾失败时保留原始故障，避免审计异常覆盖客户端应收到的原始异常。 */
+    private void failAuditPreservingOriginal(AiQaRunEntity audit, ErrorCode code,
+            long duration, RuntimeException original) {
+        try {
+            failAudit(audit, code, duration);
+        } catch (RuntimeException auditFailure) {
+            if (auditFailure != original) {
+                original.addSuppressed(auditFailure);
+            }
+            log.error("AI QA audit finalization failed, runId={}, errorCode={}",
+                    audit.getId(), code.getCode(), auditFailure);
+            throw original;
+        }
     }
 
     /** 校验当日（UTC）token 预算；预算为 0 表示不限（口径与诊断预算一致，独立计数）。 */

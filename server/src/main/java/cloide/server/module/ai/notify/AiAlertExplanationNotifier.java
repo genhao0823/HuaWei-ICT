@@ -5,6 +5,7 @@ import cloide.server.module.ai.model.AiAlertFacts;
 import cloide.server.module.ai.vo.AiAlertExplanationVo;
 import cloide.server.module.alert.entity.AlertRuleEntity;
 import cloide.server.module.alert.mapper.AlertRuleMapper;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -56,8 +57,8 @@ public class AiAlertExplanationNotifier {
         try {
             dispatch(facts, explanation);
         } catch (Exception exception) {
-            log.warn("AI explanation supplement notification failed, recordId={}: {}",
-                    facts.recordId(), exception.getMessage());
+            log.warn("AI explanation supplement notification failed, recordId={}, exception={}",
+                    facts.recordId(), exception.getClass().getSimpleName());
         }
     }
 
@@ -72,21 +73,48 @@ public class AiAlertExplanationNotifier {
             return;
         }
         if (mailSender.isPresent() && StringUtils.hasText(rule.getNotifyEmail())) {
-            sendEmail(rule, facts, explanation);
+            try {
+                String[] recipients = emailRecipients(rule.getNotifyEmail());
+                if (recipients.length > 0) {
+                    sendEmail(rule, facts, explanation, recipients);
+                }
+            } catch (Exception exception) {
+                log.warn("AI explanation supplement notification failed, channel=email, recordId={}, exception={}",
+                        facts.recordId(), exception.getClass().getSimpleName());
+            }
         }
         if (StringUtils.hasText(rule.getNotifyDingtalk())) {
-            sendDingtalk(rule.getNotifyDingtalk(), explanation);
+            try {
+                sendDingtalk(rule.getNotifyDingtalk(), explanation);
+            } catch (Exception exception) {
+                log.warn("AI explanation supplement notification failed, channel=dingtalk, recordId={}, exception={}",
+                        facts.recordId(), exception.getClass().getSimpleName());
+            }
         }
         if (StringUtils.hasText(rule.getNotifyWebhook())) {
-            sendWebhook(rule.getNotifyWebhook(), facts, explanation);
+            try {
+                sendWebhook(rule.getNotifyWebhook(), facts, explanation);
+            } catch (Exception exception) {
+                log.warn("AI explanation supplement notification failed, channel=webhook, recordId={}, exception={}",
+                        facts.recordId(), exception.getClass().getSimpleName());
+            }
         }
     }
 
+    /** 分隔后逐个清洗收件人；只含空项的配置等价于未配置邮件渠道。 */
+    private String[] emailRecipients(String configuredRecipients) {
+        return Arrays.stream(configuredRecipients.split(","))
+                .map(String::trim)
+                .filter(StringUtils::hasText)
+                .toArray(String[]::new);
+    }
+
     /** 发送"AI 解释"补充邮件。 */
-    private void sendEmail(AlertRuleEntity rule, AiAlertFacts facts, AiAlertExplanationVo explanation) {
+    private void sendEmail(AlertRuleEntity rule, AiAlertFacts facts, AiAlertExplanationVo explanation,
+            String[] recipients) {
         SimpleMailMessage message = new SimpleMailMessage();
         message.setFrom(appProperties.getAlert().getMailFrom());
-        message.setTo(rule.getNotifyEmail().split(","));
+        message.setTo(recipients);
         message.setSubject("[AI 解释] alert record #" + facts.recordId() + " explanation");
         message.setText(buildText(facts, explanation));
         mailSender.get().send(message);
