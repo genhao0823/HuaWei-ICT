@@ -4,6 +4,7 @@ import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
 import cloide.server.module.project.service.NodeCapabilities;
 import cloide.server.module.project.service.ProjectAccess;
+import java.io.IOException;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -343,14 +344,15 @@ public class SourceSyncService {
     }
 
     /**
-     * 内容下载校验：每次请求在同一事务内按绑定行 → 同步行 → 授权行的顺序加锁，重查节点凭据
+     * 内容下载校验：每次请求先在同一事务内按绑定行 → 同步行 → 授权行的顺序加锁，重查节点凭据
      * （Controller 已认证）、绑定是否仍活动且代次一致、发起人授权是否仍有效、短期授权归属与期限、
      * 以及同步状态是否仍允许下载；任一不满足即拒绝。过期授权即使密钥正确也不可用。
+     * 事务只返回待读取对象的摘要与权威字节数，提交释放行锁后才进行本地打开或 S3 回源 I/O。
      */
-    public Path content(long serverId, String syncId, String grantId, String secret) {
+    public Path content(long serverId, String syncId, String grantId, String secret) throws IOException {
         if (grantId == null || secret == null) throw new BusinessException(ErrorCode.UNAUTHORIZED);
         // 与 grant 相同：先提交取消再抛错，避免冲突回滚刚写入的 cancelled。
-        var outcome = new Object() { Path path; ErrorCode error; };
+        var outcome = new Object() { String bundleSha256; Long byteCount; ErrorCode error; };
         tx.executeWithoutResult(status -> {
             String id = checkedSyncId(syncId);
             SourceSync hinted = store.readForNode(serverId, id);
@@ -379,10 +381,11 @@ public class SourceSyncService {
                 outcome.error = ErrorCode.RESOURCE_CONFLICT;
                 return;
             }
-            outcome.path = bundleStore.open(sync.bundleSha256());
+            outcome.bundleSha256 = sync.bundleSha256();
+            outcome.byteCount = sync.byteCount();
         });
         if (outcome.error != null) throw new BusinessException(outcome.error);
-        return outcome.path;
+        return bundleStore.open(outcome.bundleSha256, outcome.byteCount);
     }
 
     /**

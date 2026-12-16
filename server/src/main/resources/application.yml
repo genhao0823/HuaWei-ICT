@@ -91,11 +91,28 @@ cloide:
   engineering:
     recovery: ${ENGINEERING_RECOVERY_MODE:false}
     cluster-connections: ${ENGINEERING_CLUSTER_CONNECTIONS:false}
-  # 源码同步的 bundle 存储（后端审计 #25）。进程用户必须能写这个目录；两种官方部署都把它放在
-  # /var/lib/cloide 下，那里归进程用户所有。相对路径按进程工作目录解析，工作目录只读时不可用。
+  # 源码同步 bundle 存储：默认 local，保持单机本地目录行为；多实例可切换 s3（华为云 OBS、MinIO、AWS S3）。
   source-sync:
+    storage: ${CLOIDE_SOURCE_SYNC_STORAGE:local}
+    # 进程用户必须能写此目录；s3 模式下它还保存临时镜像、受限暂存文件及各实例私有的已校验内容寻址缓存。
+    # 两种官方部署都显式放在 /var/lib/cloide 下，避免相对路径落到只读进程工作目录。
     directory: ${SOURCE_BUNDLE_DIRECTORY:./data/source-bundles}
     max-bytes: ${SOURCE_BUNDLE_MAX_BYTES:134217728}
+    s3:
+      # endpoint 留空时整套继承 cloide.artifacts.s3 的端点、区域、桶、凭据、风格与超时；显式填写后只读取本段连接参数。
+      # 两种模式下 prefix 都独立默认 source-bundles，避免与 artifacts 对象键混用。
+      endpoint: ${CLOIDE_SOURCE_SYNC_S3_ENDPOINT:}
+      region: ${CLOIDE_SOURCE_SYNC_S3_REGION:cn-north-4}
+      bucket: ${CLOIDE_SOURCE_SYNC_S3_BUCKET:}
+      prefix: ${CLOIDE_SOURCE_SYNC_S3_PREFIX:source-bundles}
+      access-key: ${CLOIDE_SOURCE_SYNC_S3_ACCESS_KEY:}
+      secret-key: ${CLOIDE_SOURCE_SYNC_S3_SECRET_KEY:}
+      path-style: ${CLOIDE_SOURCE_SYNC_S3_PATH_STYLE:false}
+      # 默认强制 HTTPS；即使显式放宽，明文 HTTP 也只允许字面回环主机，不允许内网或公网地址。
+      allow-insecure-http: ${CLOIDE_SOURCE_SYNC_S3_ALLOW_INSECURE_HTTP:false}
+      connect-timeout-seconds: ${CLOIDE_SOURCE_SYNC_S3_CONNECT_TIMEOUT_SECONDS:10}
+      # 覆盖回源到收到响应头的全过程；响应体另受 max-bytes、byte_count 与完整 SHA-256 校验约束。
+      request-timeout-seconds: ${CLOIDE_SOURCE_SYNC_S3_REQUEST_TIMEOUT_SECONDS:120}
   artifacts:
     # 制品内容寻址存储：默认 local（本地持久目录）；多实例或云端托管可切换为 s3（兼容华为云 OBS、MinIO、AWS S3）。
     storage: ${CLOIDE_ARTIFACTS_STORAGE:local}
