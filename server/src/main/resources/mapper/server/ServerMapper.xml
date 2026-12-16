@@ -63,9 +63,9 @@
     <sql id="KeywordCondition">
         <if test="keyword != null and keyword != ''">
             AND (
-                name LIKE CONCAT('%', #{keyword}, '%')
-                OR host LIKE CONCAT('%', #{keyword}, '%')
-                OR description LIKE CONCAT('%', #{keyword}, '%')
+                name LIKE CONCAT('%', #{keyword}, '%') ESCAPE '!'
+                OR host LIKE CONCAT('%', #{keyword}, '%') ESCAPE '!'
+                OR description LIKE CONCAT('%', #{keyword}, '%') ESCAPE '!'
             )
         </if>
     </sql>

@@ -14,6 +14,7 @@ import java.sql.Statement;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -37,7 +38,7 @@ import org.springframework.test.context.ContextConfiguration;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * 在显式隔离 MySQL 库中验证 V11 指标幂等记录、回滚和同服务器并发顺序。
+ * 在显式隔离 MySQL 库中验证 V11/V115 指标幂等记录、微秒精度、回滚和同服务器并发顺序。
  */
 @ActiveProfiles("test")
 @SpringBootTest
@@ -118,6 +119,42 @@ class MetricsIngestionMySqlValidationIT {
         assertEquals(2, uniqueIndexCount);
     }
 
+    /** 验证 Flyway 已执行 V115，并将两张表的采集时间列升级为 DATETIME(6)。 */
+    @Test
+    void flywayShouldApplyV115AndUseMicrosecondCollectedAtColumns() {
+        Integer migrationCount = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM flyway_schema_history
+                WHERE version = '115' AND success = 1
+                """, Integer.class);
+        List<String> columnPrecisions = jdbcTemplate.query("""
+                SELECT table_name, column_type, datetime_precision
+                FROM information_schema.columns
+                WHERE table_schema = DATABASE() AND column_name = 'collected_at'
+                  AND table_name IN ('metrics', 'metrics_ingestions')
+                ORDER BY table_name
+                """, (resultSet, rowNum) -> resultSet.getString("table_name") + ":"
+                        + resultSet.getString("column_type") + ":" + resultSet.getInt("datetime_precision"));
+
+        assertEquals(1, migrationCount);
+        assertEquals(List.of("metrics:datetime(6):6", "metrics_ingestions:datetime(6):6"), columnPrecisions);
+    }
+
+    /** 验证同秒微秒递增和下一秒整秒边界均成功，且两张表的回读值精确保留。 */
+    @Test
+    void microsecondSamplesShouldPersistAndReadBackExactly() {
+        List<OffsetDateTime> samples = List.of(
+                BASE_COLLECTED_AT.plusNanos(100_000_000L),
+                BASE_COLLECTED_AT.plusNanos(800_000_000L),
+                BASE_COLLECTED_AT.plusSeconds(1));
+        for (OffsetDateTime sample : samples) {
+            metricsService.report(serverId, UUID.randomUUID().toString(), payload(sample));
+        }
+
+        List<LocalDateTime> expected = samples.stream().map(OffsetDateTime::toLocalDateTime).toList();
+        assertEquals(expected, collectedAtValues("metrics"));
+        assertEquals(expected, collectedAtValues("metrics_ingestions"));
+    }
+
     /** 验证相同 message_id 重试只保留一条 Metrics 和 ingestion 记录。 */
     @Test
     void duplicateMessageIdShouldBeSilentlyIdempotent() {
@@ -190,6 +227,12 @@ class MetricsIngestionMySqlValidationIT {
     private long count(String tableName) {
         return jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM " + tableName + " WHERE server_id = ?", Long.class, serverId);
+    }
+
+    /** 按插入顺序回读当前测试服务器的采集时间，表名仅来自固定内部常量。 */
+    private List<LocalDateTime> collectedAtValues(String tableName) {
+        return jdbcTemplate.query("SELECT collected_at FROM " + tableName + " WHERE server_id = ? ORDER BY id",
+                (resultSet, rowNum) -> resultSet.getObject("collected_at", LocalDateTime.class), serverId);
     }
 
     /** 等待测试线程的受控放行信号；超时说明数据库锁顺序不符合预期。 */

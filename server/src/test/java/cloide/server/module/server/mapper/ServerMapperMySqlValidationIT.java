@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import cloide.server.common.BusinessException;
+import cloide.server.common.sql.SqlLikeEscaper;
 import cloide.server.module.server.entity.ServerEntity;
 import cloide.server.websocket.AgentAuthenticationServiceImpl;
 import java.time.LocalDateTime;
@@ -32,6 +33,7 @@ import org.springframework.test.context.ContextConfiguration;
 class ServerMapperMySqlValidationIT {
 
     private static final String TEST_PREFIX = "j2-sort-validation";
+    private static final String LIKE_TEST_PREFIX = "j2-like-validation";
     private static final LocalDateTime CREATED_AT = LocalDateTime.of(2026, 7, 23, 10, 0);
 
     @Autowired
@@ -86,6 +88,17 @@ class ServerMapperMySqlValidationIT {
             assertEquals(3, result.size());
             assertTrue(result.stream().noneMatch(row -> Boolean.TRUE.equals(row.getDeleted())));
             assertFalse(result.stream().anyMatch(row -> row.getName().contains("deleted")));
+        });
+    }
+
+    /** 验证 %、!、_ 分别命中名称、host、描述时只按字面搜索，且 COUNT 与列表一致。 */
+    @Test
+    void keywordSearchShouldTreatEscapedMetacharactersLiterally() {
+        withLiteralKeywordRows(() -> {
+            assertLiteralKeywordMatch(LIKE_TEST_PREFIX + "-percent%name", LIKE_TEST_PREFIX + "-percent%name");
+            assertLiteralKeywordMatch(LIKE_TEST_PREFIX + "-bang!host.example", LIKE_TEST_PREFIX + "-percentXname");
+            assertLiteralKeywordMatch(
+                    LIKE_TEST_PREFIX + "-description_with_underscore", LIKE_TEST_PREFIX + "-underscore-name");
         });
     }
 
@@ -252,6 +265,48 @@ class ServerMapperMySqlValidationIT {
         } finally {
             deleteTestRows();
         }
+    }
+
+    /** 字面搜索夹具不复用排序前缀，且每一行新增 host 都与其他有效行不同。 */
+    private void withLiteralKeywordRows(Runnable assertion) {
+        deleteLiteralKeywordRows();
+        try {
+            insertLiteralKeywordRows();
+            assertion.run();
+        } finally {
+            deleteLiteralKeywordRows();
+        }
+    }
+
+    private void deleteLiteralKeywordRows() {
+        jdbcTemplate.update("DELETE FROM servers WHERE name LIKE ?", LIKE_TEST_PREFIX + "-%");
+    }
+
+    private void insertLiteralKeywordRows() {
+        insertLiteralKeywordRow("percent%name", "percent-host.example", "percent-description");
+        insertLiteralKeywordRow("percentXname", "bang!host.example", "bang-description");
+        insertLiteralKeywordRow("underscore-name", "underscore-host.example", "description_with_underscore");
+        insertLiteralKeywordRow("plain-name", "plain-host.example", "descriptionXwithXunderscore");
+    }
+
+    private void insertLiteralKeywordRow(String name, String host, String description) {
+        jdbcTemplate.update("""
+                INSERT INTO servers
+                (name, host, description, status, ssh_host, ssh_port, ssh_user, ssh_auth_type,
+                 agent_status, deleted, deleted_at, delete_token, created_at, updated_at)
+                VALUES (?, ?, ?, 'offline', ?, 22, 'j2-test', 'password', 'offline', 0, NULL, 'ACTIVE', ?, ?)
+                """, LIKE_TEST_PREFIX + "-" + name, LIKE_TEST_PREFIX + "-" + host,
+                LIKE_TEST_PREFIX + "-" + description,
+                LIKE_TEST_PREFIX + "-" + host, CREATED_AT, CREATED_AT);
+    }
+
+    private void assertLiteralKeywordMatch(String literal, String expectedName) {
+        Page<ServerEntity> pager = new Page<>(1, 20);
+        List<ServerEntity> result = serverMapper.selectActiveServers(
+                pager, SqlLikeEscaper.escape(literal), "name", "asc");
+
+        assertEquals(List.of(expectedName), result.stream().map(ServerEntity::getName).toList());
+        assertEquals(1L, pager.getTotal());
     }
 
     /** 只删除本类的夹具行；上一个用例若在清理前中断，这里一并清掉。 */

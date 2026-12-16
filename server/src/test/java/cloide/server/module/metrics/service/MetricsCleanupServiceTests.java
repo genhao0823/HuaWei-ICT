@@ -1,6 +1,7 @@
 package cloide.server.module.metrics.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
@@ -55,6 +56,7 @@ class MetricsCleanupServiceTests {
         assertTrue(result.isPresent());
         assertEquals(0, result.get().batchCount());
         assertEquals(0, result.get().deletedRows());
+        assertFalse(result.get().truncated());
     }
 
     /** 验证删除数量达到批次上限时停止继续清理。 */
@@ -67,6 +69,33 @@ class MetricsCleanupServiceTests {
 
         assertEquals(3, result.batchCount());
         assertEquals(6, result.deletedRows());
+        assertTrue(result.truncated());
+    }
+
+    /** 上限前出现空批表示已删空，不应仅因上一批删满而误报截断。 */
+    @Test
+    void cleanupThatDrainsBeforeMaximumShouldNotBeTruncated() {
+        when(metricsCleanupMapper.deleteExpiredBatch(any(), any(Integer.class))).thenReturn(2, 0);
+        MetricsCleanupService service = newService();
+
+        CleanupResult result = service.cleanupExpiredMetrics().orElseThrow();
+
+        assertEquals(1, result.batchCount());
+        assertEquals(2, result.deletedRows());
+        assertFalse(result.truncated());
+    }
+
+    /** 最后一批未删满表示已删空，即使同时达到批次上限也不标记截断。 */
+    @Test
+    void cleanupWithPartialFinalBatchAtMaximumShouldNotBeTruncated() {
+        when(metricsCleanupMapper.deleteExpiredBatch(any(), any(Integer.class))).thenReturn(2, 2, 1);
+        MetricsCleanupService service = newService();
+
+        CleanupResult result = service.cleanupExpiredMetrics().orElseThrow();
+
+        assertEquals(3, result.batchCount());
+        assertEquals(5, result.deletedRows());
+        assertFalse(result.truncated());
     }
 
     /** 验证已有任务运行时第二次触发立即跳过。 */

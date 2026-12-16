@@ -50,12 +50,13 @@ class RedisRegisterRateLimiterTests {
                 any(Object[].class))).thenReturn(4L);
         AppProperties properties = new AppProperties();
         properties.getSecurity().setRegisterLimitMaxAttempts(3);
-        properties.getSecurity().setRegisterLimitWindowSeconds(60);
+        properties.getSecurity().setRegisterLimitWindowSeconds(120);
         RedisRegisterRateLimiter limiter = new RedisRegisterRateLimiter(redisTemplate, properties);
 
         BusinessException exception = assertThrows(BusinessException.class,
                 () -> limiter.checkAttempt("10.0.0.1"));
 
         assertEquals(ErrorCode.LOGIN_RATE_LIMIT_REACHED, exception.getErrorCode());
+        assertEquals(Long.valueOf(120L), exception.getRetryAfterSeconds());
     }
 }

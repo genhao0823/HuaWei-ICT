@@ -3,6 +3,7 @@ package cloide.server.module.server.service;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
+import cloide.server.common.sql.SqlLikeEscaper;
 import cloide.server.common.vo.PageResult;
 import cloide.server.module.server.dto.CreateServerRequest;
 import cloide.server.module.server.dto.ServerQueryRequest;
@@ -118,8 +119,9 @@ public class ServerServiceImpl implements ServerService {
         try {
             // 分页由 MyBatis-Plus 拦截器承担：COUNT 自动执行，total 回写 Page。
             Page<ServerEntity> pager = new Page<>(query.page(), query.pageSize());
+            // XML 固定使用 ESCAPE '!'；生产调用链仅在此业务入口转义一次。
             List<ServerEntity> rows = serverMapper.selectActiveServers(
-                    pager, query.keyword(), query.sortBy(), query.sortOrder());
+                    pager, SqlLikeEscaper.escape(query.keyword()), query.sortBy(), query.sortOrder());
             PageResult<ServerVo> result = new PageResult<>();
             result.setItems(rows.stream().map(this::toServerVo).toList());
             result.setTotal(pager.getTotal());

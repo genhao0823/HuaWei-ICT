@@ -3,6 +3,7 @@ package cloide.server.common;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -71,6 +72,66 @@ class GlobalExceptionHandlerTests {
 
         assertEquals(HttpStatus.NOT_FOUND, response.getStatusCode());
         assertEquals(40400, response.getBody().getCode());
+    }
+
+    /** 注册窗口 120 秒不能被共用的 42905 错映射为 Handler 配置的登录窗口 60 秒。 */
+    @Test
+    void registerWindowShouldOverrideLoginFallbackForRetryAfter() {
+        GlobalExceptionHandler handler = new GlobalExceptionHandler(60);
+
+        ResponseEntity<ApiResponse<Object>> response = handler.handleBusinessException(
+                BusinessException.rateLimited(ErrorCode.LOGIN_RATE_LIMIT_REACHED, 120L));
+
+        assertEquals(HttpStatus.TOO_MANY_REQUESTS, response.getStatusCode());
+        assertEquals(42905, response.getBody().getCode());
+        assertEquals("120", response.getHeaders().getFirst(HttpHeaders.RETRY_AFTER));
+    }
+
+    /** 旧的登录限流异常未携带秒数时，继续回退到登录窗口配置。 */
+    @Test
+    void legacyLoginRateLimitShouldFallBackToConfiguredWindow() {
+        GlobalExceptionHandler handler = new GlobalExceptionHandler(60);
+        BusinessException exception = new BusinessException(ErrorCode.LOGIN_RATE_LIMIT_REACHED);
+
+        ResponseEntity<ApiResponse<Object>> response = handler.handleBusinessException(exception);
+
+        assertNull(exception.getRetryAfterSeconds());
+        assertEquals("60", response.getHeaders().getFirst(HttpHeaders.RETRY_AFTER));
+        assertEquals(42905, response.getBody().getCode());
+    }
+
+    /** 零和负数都不是有效的 Retry-After 秒数，共用 42905 时仍采用旧回退规则。 */
+    @Test
+    void nonPositiveRetryAfterShouldFallBackToLoginWindow() {
+        GlobalExceptionHandler handler = new GlobalExceptionHandler(60);
+
+        for (long retryAfterSeconds : new long[]{0L, -1L}) {
+            ResponseEntity<ApiResponse<Object>> response = handler.handleBusinessException(
+                    BusinessException.rateLimited(ErrorCode.LOGIN_RATE_LIMIT_REACHED, retryAfterSeconds));
+
+            assertEquals("60", response.getHeaders().getFirst(HttpHeaders.RETRY_AFTER));
+        }
+    }
+
+    /** 其他限流错误码未携带秒数时，不套用登录窗口或额外添加响应头。 */
+    @Test
+    void otherBusinessExceptionShouldNotAddRetryAfterHeader() {
+        GlobalExceptionHandler handler = new GlobalExceptionHandler(60);
+
+        ResponseEntity<ApiResponse<Object>> response = handler.handleBusinessException(
+                new BusinessException(ErrorCode.AI_RATE_LIMIT_REACHED));
+
+        assertFalse(response.getHeaders().containsKey(HttpHeaders.RETRY_AFTER));
+    }
+
+    /** 所有旧构造器均不隐式生成重试秒数，保持既有业务异常语义。 */
+    @Test
+    void legacyConstructorsShouldLeaveRetryAfterSecondsNull() {
+        assertNull(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND).getRetryAfterSeconds());
+        assertNull(new BusinessException(ErrorCode.RESOURCE_CONFLICT, Map.of("id", 1))
+                .getRetryAfterSeconds());
+        assertNull(new BusinessException(ErrorCode.INTERNAL_SERVER_ERROR, new IllegalStateException("test"))
+                .getRetryAfterSeconds());
     }
 
     /** 只用于触发框架级异常的探针控制器；真实接口上的同类行为见各控制器测试。 */

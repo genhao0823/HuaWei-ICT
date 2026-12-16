@@ -9,10 +9,13 @@ import cloide.server.security.CredentialCipher;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Base64;
+import java.util.Objects;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -42,6 +45,8 @@ public class BootstrapTokenServiceImpl implements BootstrapTokenService {
 
     private final AppProperties appProperties;
 
+    private final Clock clock;
+
     private final SecureRandom secureRandom = new SecureRandom();
 
     /**
@@ -49,21 +54,36 @@ public class BootstrapTokenServiceImpl implements BootstrapTokenService {
      *
      * @param authBootstrapStateMapper 初始化状态 Mapper
      * @param credentialCipher AES-256-GCM 凭据密码器（bootstrap 固定 AAD 上下文）
-     * @param appProperties 应用配置（读取 AUTH_BOOTSTRAP_TOKEN 预置值）
+     * @param appProperties 应用配置（读取 AUTH_BOOTSTRAP_TOKEN 预置值与可选自动令牌 TTL）
      */
     public BootstrapTokenServiceImpl(
             AuthBootstrapStateMapper authBootstrapStateMapper,
             CredentialCipher credentialCipher,
             AppProperties appProperties) {
+        this(authBootstrapStateMapper, credentialCipher, appProperties, Clock.systemUTC());
+    }
+
+    /**
+     * 使用可注入时钟创建服务，生产环境使用 UTC，测试用固定时钟验证过期与轮换边界。
+     */
+    @Autowired
+    public BootstrapTokenServiceImpl(
+            AuthBootstrapStateMapper authBootstrapStateMapper,
+            CredentialCipher credentialCipher,
+            AppProperties appProperties,
+            Clock clock) {
         this.authBootstrapStateMapper = authBootstrapStateMapper;
         this.credentialCipher = credentialCipher;
         this.appProperties = appProperties;
+        this.clock = Objects.requireNonNull(clock, "clock must not be null");
     }
 
     /**
      * 启动装配：按「环境变量 > 状态行未消费密文 > 自动生成」优先级保证令牌可用。
      *
-     * <p>独立短事务写状态行；首管理员已初始化时为空操作（打 debug 日志便于排查）。
+     * <p>独立短事务写状态行，并通过 auth_bootstrap_state.id=1 行锁串行化多实例
+     * 冷启动；自动生成的条件写入是行锁之外的第二道保护。首管理员已初始化时为空操作
+     * （打 debug 日志便于排查）。
      * 环境变量预置值长度非法时抛出 IllegalStateException 阻止启动（fail-fast，
      * 防止弱令牌随公网实例上线）。</p>
      */
@@ -79,7 +99,7 @@ public class BootstrapTokenServiceImpl implements BootstrapTokenService {
                             + TOKEN_MIN_LENGTH + " and " + TOKEN_MAX_LENGTH);
         }
 
-        AuthBootstrapStateEntity state = authBootstrapStateMapper.selectState();
+        AuthBootstrapStateEntity state = authBootstrapStateMapper.selectForUpdate();
         if (state == null || Boolean.TRUE.equals(state.getAdminInitialized())) {
             log.debug("bootstrap token not required: admin already initialized");
             return;
@@ -92,14 +112,39 @@ public class BootstrapTokenServiceImpl implements BootstrapTokenService {
         }
 
         if (state.getBootstrapTokenCipher() != null && !state.getBootstrapTokenCipher().isBlank()) {
-            // 重启且令牌仍未消费：解密后重新回显横幅，避免明文仅打印一次而丢失。
-            log.info("bootstrap token pending since {}, banner re-printed", state.getBootstrapTokenGeneratedAt());
-            printBanner(credentialCipher.decryptForBootstrap(state.getBootstrapTokenCipher()));
+            if (!automaticTokenExpired(state)) {
+                // 重启且令牌仍未消费：解密后重新回显横幅，避免明文仅打印一次而丢失。
+                log.info("bootstrap token pending since {}, banner re-printed",
+                        state.getBootstrapTokenGeneratedAt());
+                printBanner(credentialCipher.decryptForBootstrap(state.getBootstrapTokenCipher()));
+                return;
+            }
+            // 只有自动令牌允许过期轮换；显式预置由 automaticTokenExpired 排除。
+            log.warn("bootstrap token generated at {} has expired; rotating it during startup",
+                    state.getBootstrapTokenGeneratedAt());
+            String rotated = generateToken();
+            if (saveToken(rotated)) {
+                printBanner(rotated);
+            }
             return;
         }
 
         String generated = generateToken();
-        saveToken(generated);
+        String cipher = credentialCipher.encryptForBootstrap(generated);
+        int updated = authBootstrapStateMapper.saveBootstrapTokenIfEmpty(cipher, utcNow());
+        if (updated == 0) {
+            // 防御性兜底：若另一实例已抢先写入，只展示实际胜出的数据库令牌，不打印本实例落选值。
+            AuthBootstrapStateEntity current = authBootstrapStateMapper.selectForUpdate();
+            if (current != null && !Boolean.TRUE.equals(current.getAdminInitialized())
+                    && current.getBootstrapTokenCipher() != null
+                    && !current.getBootstrapTokenCipher().isBlank()) {
+                log.warn("bootstrap token auto-save skipped: another instance saved a token first");
+                printBanner(credentialCipher.decryptForBootstrap(current.getBootstrapTokenCipher()));
+            } else {
+                log.warn("bootstrap token auto-save skipped: initialization completed concurrently");
+            }
+            return;
+        }
         log.info("bootstrap token generated (256-bit random)");
         printBanner(generated);
     }
@@ -124,6 +169,10 @@ public class BootstrapTokenServiceImpl implements BootstrapTokenService {
             log.error("bootstrap token missing in state row while admin not initialized; registration denied");
             throw new BusinessException(ErrorCode.AUTH_BOOTSTRAP_TOKEN_INVALID);
         }
+        if (automaticTokenExpired(state)) {
+            log.warn("automatic bootstrap token has expired; registration denied");
+            throw new BusinessException(ErrorCode.AUTH_BOOTSTRAP_TOKEN_INVALID);
+        }
         String issued = credentialCipher.decryptForBootstrap(cipher);
         // MessageDigest.isEqual 为常量时间比较，防止逐字符猜测的时序侧信道。
         boolean matches = MessageDigest.isEqual(
@@ -139,14 +188,35 @@ public class BootstrapTokenServiceImpl implements BootstrapTokenService {
      * 将令牌密文写入状态行（仅在 admin_initialized=0 时生效）。
      *
      * @param plaintext 令牌明文（加密后即弃，不进入任何日志）
+     * @return 是否成功写入；false 表示首管理员已并发完成初始化
      */
-    private void saveToken(String plaintext) {
+    private boolean saveToken(String plaintext) {
         String cipher = credentialCipher.encryptForBootstrap(plaintext);
-        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
-        if (authBootstrapStateMapper.saveBootstrapToken(cipher, now) != 1) {
+        if (authBootstrapStateMapper.saveBootstrapToken(cipher, utcNow()) != 1) {
             // 首管理员并发初始化刚好完成：装配放弃写入即可，不影响启动。
             log.warn("bootstrap token save skipped: admin initialized concurrently");
+            return false;
         }
+        return true;
+    }
+
+    /**
+     * 判断是否超过可选自动令牌有效期；0 表示永不过期，显式预置令牌始终沿用旧语义。
+     * 开启 TTL 后缺失生成时间视为异常状态并拒绝，避免无法证明新旧的历史密文被无限沿用。
+     */
+    private boolean automaticTokenExpired(AuthBootstrapStateEntity state) {
+        int ttlHours = appProperties.getSecurity().getBootstrapTokenTtlHours();
+        String presetToken = appProperties.getSecurity().getBootstrapToken();
+        if (ttlHours <= 0 || (presetToken != null && !presetToken.isBlank())) {
+            return false;
+        }
+        LocalDateTime generatedAt = state.getBootstrapTokenGeneratedAt();
+        return generatedAt == null || generatedAt.isBefore(utcNow().minusHours(ttlHours));
+    }
+
+    /** 将注入时钟统一转换到 UTC，避免测试或运行环境使用非 UTC Clock 时产生时差。 */
+    private LocalDateTime utcNow() {
+        return LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
     }
 
     /**

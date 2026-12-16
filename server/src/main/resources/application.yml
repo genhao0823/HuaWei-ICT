@@ -266,6 +266,8 @@ cloide:
     # 留空则首管理员未初始化时启动自动生成并经启动横幅（控制台/日志）一次性投递；
     # 令牌消费后立即失效，已初始化实例不再读取本配置。
     bootstrap-token: ${AUTH_BOOTSTRAP_TOKEN:}
+    # 初始化令牌小时级 TTL；0 表示不启用，合法范围为 0-8760 小时。
+    bootstrap-token-ttl-hours: ${AUTH_BOOTSTRAP_TOKEN_TTL_HOURS:0}
   agent:
     max-connections: ${AGENT_MAX_CONNECTIONS:128}
     max-unauthenticated-connections: ${AGENT_MAX_UNAUTHENTICATED_CONNECTIONS:32}
@@ -288,11 +290,11 @@ cloide:
     idle-timeout-minutes: ${SSH_IDLE_TIMEOUT_MINUTES:20}
   metrics:
     retention-days: ${METRICS_RETENTION_DAYS:10}
-    cleanup-cron: ${METRICS_CLEANUP_CRON:0 0 3 * * ?}
+    cleanup-cron: ${METRICS_CLEANUP_CRON:0 15 * * * ?}
     cleanup-batch-size: ${METRICS_CLEANUP_BATCH_SIZE:1000}
     cleanup-max-batches-per-run: ${METRICS_CLEANUP_MAX_BATCHES_PER_RUN:100}
     ingestion-retention-days: ${METRICS_INGESTION_RETENTION_DAYS:7}
-    ingestion-cleanup-cron: ${METRICS_INGESTION_CLEANUP_CRON:0 0 3 * * ?}
+    ingestion-cleanup-cron: ${METRICS_INGESTION_CLEANUP_CRON:0 30 * * * ?}
     ingestion-cleanup-batch-size: ${METRICS_INGESTION_CLEANUP_BATCH_SIZE:1000}
     ingestion-cleanup-max-batches-per-run: ${METRICS_INGESTION_CLEANUP_MAX_BATCHES_PER_RUN:100}
   terminal:

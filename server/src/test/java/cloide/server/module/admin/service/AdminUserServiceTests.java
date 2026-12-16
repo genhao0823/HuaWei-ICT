@@ -60,6 +60,20 @@ class AdminUserServiceTests {
         assertEquals(20, result.getPageSize());
     }
 
+    // 管理面是通往 UserMapper 的唯一业务入口，特殊字符只能在这里转义一次。
+    @Test
+    void pageUsersShouldEscapeLikeMetacharactersExactlyOnce() {
+        PageResult<UserEntity> page = new PageResult<>();
+        page.setItems(List.of());
+        page.setPage(1);
+        page.setPageSize(20);
+        when(userService.pageUsers(null, "a!!!%!_b", 1, 20)).thenReturn(page);
+
+        adminUserService.pageUsers(null, "a!%_b", 1, 20);
+
+        verify(userService).pageUsers(null, "a!!!%!_b", 1, 20);
+    }
+
     // 验证批量审核全部成功时 processed 计数且 failedIds 为空。
     @Test
     void batchApproveAllSuccessShouldCountProcessed() {

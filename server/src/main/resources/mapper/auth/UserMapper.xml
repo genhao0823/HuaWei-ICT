@@ -75,7 +75,7 @@
             AND review_status = #{status}
         </if>
         <if test="keyword != null and keyword != ''">
-            AND username LIKE CONCAT('%', #{keyword}, '%')
+            AND username LIKE CONCAT('%', #{keyword}, '%') ESCAPE '!'
         </if>
         ORDER BY created_at DESC, id DESC
     </select>

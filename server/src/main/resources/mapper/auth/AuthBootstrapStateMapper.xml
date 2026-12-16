@@ -38,7 +38,7 @@
         FOR UPDATE
     </select>
 
-    <!-- 无锁读：仅用于状态查询端点与启动期令牌装配，写路径必须走 selectForUpdate。 -->
+    <!-- 无锁读：仅用于状态查询端点，启动期令牌装配与其它写路径必须走 selectForUpdate。 -->
     <select id="selectState" resultMap="AuthBootstrapStateResultMap">
         SELECT
             <include refid="StateColumns"/>
@@ -55,6 +55,18 @@
             bootstrap_token_consumed_at = NULL
         WHERE id = 1
           AND admin_initialized = 0
+    </update>
+
+    <!-- 冷启动条件写入：与启动事务行锁共同防止多实例自动令牌互相覆盖。 -->
+    <update id="saveBootstrapTokenIfEmpty">
+        UPDATE auth_bootstrap_state
+        SET
+            bootstrap_token_cipher = #{cipher},
+            bootstrap_token_generated_at = #{generatedAt},
+            bootstrap_token_consumed_at = NULL
+        WHERE id = 1
+          AND admin_initialized = 0
+          AND (bootstrap_token_cipher IS NULL OR bootstrap_token_cipher = '')
     </update>
 
     <!-- 消费令牌：置空密文并记录消费时间；与 markAdminInitialized 同事务保证至多消费一次。 -->

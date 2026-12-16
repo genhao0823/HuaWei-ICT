@@ -2,6 +2,7 @@ package cloide.server.module.admin.service;
 
 import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
+import cloide.server.common.sql.SqlLikeEscaper;
 import cloide.server.common.vo.PageResult;
 import cloide.server.module.admin.vo.AdminUserVo;
 import cloide.server.module.admin.vo.BatchReviewResult;
@@ -51,7 +52,9 @@ public class AdminUserServiceImpl implements AdminUserService {
      */
     @Transactional(readOnly = true)
     public PageResult<AdminUserVo> pageUsers(String status, String keyword, int page, int pageSize) {
-        PageResult<UserEntity> raw = userService.pageUsers(status, keyword, page, pageSize);
+        // UserServiceImpl 直接透传给 selectPageUsers，因此管理面只在此入口转义一次。
+        PageResult<UserEntity> raw = userService.pageUsers(
+                status, SqlLikeEscaper.escape(keyword), page, pageSize);
         PageResult<AdminUserVo> result = new PageResult<>();
         result.setItems(raw.getItems().stream().map(this::toAdminUserVo).toList());
         result.setTotal(raw.getTotal());

@@ -45,7 +45,7 @@ public interface ServerMapper extends BaseMapper<ServerEntity> {
      * 并追加 LIMIT，total 回写到传入的 Page 对象。</p>
      *
      * @param page 分页参数（页码与每页数量，承载回写的 total）
-     * @param keyword 匹配名称、地址或描述的关键词
+     * @param keyword 已由业务入口按 ESCAPE '!' 转义的名称、地址或描述关键词
      * @param sortBy 排序字段白名单值
      * @param sortOrder 排序方向白名单值
      * @return 当前页有效服务器列表

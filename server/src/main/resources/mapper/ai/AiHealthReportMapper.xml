@@ -54,13 +54,13 @@
     </delete>
 
     <!-- 聚合数据源（只读）：全部排除软删服务器；指标均值/峰值按采样行聚合。 -->
-    <select id="selectServerInventory" resultType="java.util.HashMap">
+    <select id="selectServerInventory" resultType="cloide.server.module.ai.model.ServerInventoryAggregate">
         SELECT COUNT(*) AS total_count,
                COALESCE(SUM(CASE WHEN status = 'online' THEN 1 ELSE 0 END), 0) AS online_count
         FROM servers
         WHERE deleted = 0
     </select>
-    <select id="selectOfflineServers" resultType="java.util.HashMap">
+    <select id="selectOfflineServers" resultType="cloide.server.module.ai.model.OfflineServerRow">
         SELECT id AS server_id, name AS server_name, agent_status AS agent_status,
                last_heartbeat_at AS last_heartbeat_at
         FROM servers
@@ -68,7 +68,7 @@
         ORDER BY last_heartbeat_at ASC, id ASC
         LIMIT #{limit}
     </select>
-    <select id="selectMetricAggregates" resultType="java.util.HashMap">
+    <select id="selectMetricAggregates" resultType="cloide.server.module.ai.model.MetricAggregates">
         SELECT AVG(m.cpu_percent) AS avg_cpu_percent, MAX(m.cpu_percent) AS max_cpu_percent,
                AVG(m.memory_percent) AS avg_memory_percent, MAX(m.memory_percent) AS max_memory_percent,
                AVG(m.disk_percent) AS avg_disk_percent, MAX(m.disk_percent) AS max_disk_percent
@@ -107,7 +107,7 @@
         ORDER BY m.disk_percent DESC, m.id DESC
         LIMIT 1
     </select>
-    <select id="selectAlertStatistics" resultType="java.util.HashMap">
+    <select id="selectAlertStatistics" resultType="cloide.server.module.ai.model.AlertStatisticsAggregate">
         SELECT COUNT(*) AS total_triggered,
                COALESCE(SUM(CASE WHEN level = 'critical' THEN 1 ELSE 0 END), 0) AS critical_count,
                COALESCE(SUM(CASE WHEN level = 'warning' THEN 1 ELSE 0 END), 0) AS warning_count,
@@ -116,7 +116,7 @@
         WHERE triggered_at &gt;= #{startTime}
           AND triggered_at &lt; #{endTime}
     </select>
-    <select id="selectTopAlertServers" resultType="java.util.HashMap">
+    <select id="selectTopAlertServers" resultType="cloide.server.module.ai.model.TopAlertServerRow">
         SELECT r.server_id AS server_id, s.name AS server_name,
                COUNT(*) AS alert_count,
                COALESCE(SUM(CASE WHEN r.level = 'critical' THEN 1 ELSE 0 END), 0) AS critical_count

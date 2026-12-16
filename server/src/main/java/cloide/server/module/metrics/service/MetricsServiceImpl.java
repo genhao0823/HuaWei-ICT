@@ -26,6 +26,7 @@ import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -103,6 +104,7 @@ public class MetricsServiceImpl implements MetricsService {
             }
             MetricsEntity entity = toEntity(payload);
             LocalDateTime latestCollectedAt = metricsMapper.selectLatestCollectedAt(authenticatedServerId);
+            // 数据库存取链路固定 UTC；latestCollectedAt 与 entity 均为 UTC DATETIME(6) 的本地时间表示。
             if (latestCollectedAt != null && !entity.getCollectedAt().isAfter(latestCollectedAt)) {
                 throw new MetricsRejectedException(MetricsRejectionReason.STALE_COLLECTED_AT);
             }
@@ -191,7 +193,7 @@ public class MetricsServiceImpl implements MetricsService {
         MetricsIngestionEntity ingestion = new MetricsIngestionEntity();
         ingestion.setServerId(serverId);
         ingestion.setMessageId(messageId);
-        ingestion.setCollectedAt(collectedAt.atZoneSameInstant(APPLICATION_ZONE).toLocalDateTime());
+        ingestion.setCollectedAt(toUtcMicros(collectedAt));
         try {
             return metricsMapper.insertIngestion(ingestion) != 1;
         } catch (DuplicateKeyException exception) {
@@ -428,6 +430,14 @@ public class MetricsServiceImpl implements MetricsService {
     }
 
     /**
+     * 将采集时间统一为 MySQL DATETIME(6) 使用的 UTC 微秒值。
+     * 指标与幂等记录共用此转换，保证严格递增比较不会混用纳秒与数据库微秒精度。
+     */
+    private LocalDateTime toUtcMicros(OffsetDateTime collectedAt) {
+        return collectedAt.atZoneSameInstant(APPLICATION_ZONE).toLocalDateTime().truncatedTo(ChronoUnit.MICROS);
+    }
+
+    /**
      * 将上报载荷转换为指标实体。
      *
      * @param payload 指标上报载荷
@@ -447,7 +457,7 @@ public class MetricsServiceImpl implements MetricsService {
         entity.setNetTx(payload.getNetTx());
         entity.setTemperature(payload.getTemperature());
         entity.setLoadAvg(payload.getLoadAvg());
-        entity.setCollectedAt(payload.getCollectedAt().atZoneSameInstant(APPLICATION_ZONE).toLocalDateTime());
+        entity.setCollectedAt(toUtcMicros(payload.getCollectedAt()));
         return entity;
     }
 

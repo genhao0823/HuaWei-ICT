@@ -10,7 +10,12 @@ import cloide.server.common.vo.PageResult;
 import cloide.server.config.AppProperties;
 import cloide.server.module.ai.entity.AiHealthReportEntity;
 import cloide.server.module.ai.mapper.AiHealthReportMapper;
+import cloide.server.module.ai.model.AlertStatisticsAggregate;
 import cloide.server.module.ai.model.AiHealthReportFacts;
+import cloide.server.module.ai.model.MetricAggregates;
+import cloide.server.module.ai.model.OfflineServerRow;
+import cloide.server.module.ai.model.ServerInventoryAggregate;
+import cloide.server.module.ai.model.TopAlertServerRow;
 import cloide.server.module.ai.notify.AiHealthReportNotifier;
 import cloide.server.module.ai.provider.AiHealthReportSummary;
 import cloide.server.module.ai.provider.AiProvider;
@@ -210,45 +215,66 @@ public class AiHealthReportService {
         AiHealthReportFacts.MetricPeaks peaks = buildMetricPeaks(start, end);
         AiHealthReportFacts.AlertStatistics statistics = buildAlertStatistics(start, end);
         List<AiHealthReportFacts.OfflineServer> offlineServers = new ArrayList<>();
-        for (Map<String, Object> row : reportMapper.selectOfflineServers(MAX_LISTED_SERVERS)) {
-            offlineServers.add(new AiHealthReportFacts.OfflineServer(
-                    asLong(row.get("server_id")), asString(row.get("server_name")),
-                    asString(row.get("agent_status")), asString(row.get("last_heartbeat_at"))));
+        List<OfflineServerRow> offlineRows = reportMapper.selectOfflineServers(MAX_LISTED_SERVERS);
+        if (offlineRows != null) {
+            for (OfflineServerRow row : offlineRows) {
+                if (row == null) {
+                    continue;
+                }
+                offlineServers.add(new AiHealthReportFacts.OfflineServer(
+                        row.getServerId(), row.getServerName(), row.getAgentStatus(),
+                        formatLastHeartbeatAt(row.getLastHeartbeatAt())));
+            }
         }
         return new AiHealthReportFacts(reportDate.toString(), inventory, peaks, statistics, offlineServers);
     }
 
     private AiHealthReportFacts.ServerInventory buildInventory() {
-        Map<String, Object> row = reportMapper.selectServerInventory();
-        int total = asInt(row.get("total_count"));
-        int online = asInt(row.get("online_count"));
+        ServerInventoryAggregate row = reportMapper.selectServerInventory();
+        if (row == null) {
+            row = new ServerInventoryAggregate();
+        }
+        int total = (int) row.getTotalCount();
+        int online = (int) row.getOnlineCount();
         double rate = total == 0 ? 0.0 : Math.round(online * 1000.0 / total) / 10.0;
         return new AiHealthReportFacts.ServerInventory(total, online, total - online, rate);
     }
 
     private AiHealthReportFacts.MetricPeaks buildMetricPeaks(LocalDateTime start, LocalDateTime end) {
-        Map<String, Object> row = reportMapper.selectMetricAggregates(start, end);
+        MetricAggregates row = reportMapper.selectMetricAggregates(start, end);
+        if (row == null) {
+            row = new MetricAggregates();
+        }
         return new AiHealthReportFacts.MetricPeaks(
-                asDouble(row.get("avg_cpu_percent")), asDouble(row.get("max_cpu_percent")),
+                row.getAvgCpuPercent(), row.getMaxCpuPercent(),
                 reportMapper.selectMaxCpuServerId(start, end),
-                asDouble(row.get("avg_memory_percent")), asDouble(row.get("max_memory_percent")),
+                row.getAvgMemoryPercent(), row.getMaxMemoryPercent(),
                 reportMapper.selectMaxMemoryServerId(start, end),
-                asDouble(row.get("avg_disk_percent")), asDouble(row.get("max_disk_percent")),
+                row.getAvgDiskPercent(), row.getMaxDiskPercent(),
                 reportMapper.selectMaxDiskServerId(start, end));
     }
 
     private AiHealthReportFacts.AlertStatistics buildAlertStatistics(LocalDateTime start, LocalDateTime end) {
-        Map<String, Object> row = reportMapper.selectAlertStatistics(start, end);
-        int total = asInt(row.get("total_triggered"));
-        int resolved = asInt(row.get("resolved_count"));
+        AlertStatisticsAggregate row = reportMapper.selectAlertStatistics(start, end);
+        if (row == null) {
+            row = new AlertStatisticsAggregate();
+        }
+        int total = (int) row.getTotalTriggered();
+        int resolved = (int) row.getResolvedCount();
         List<AiHealthReportFacts.TopAlertServer> topServers = new ArrayList<>();
-        for (Map<String, Object> item : reportMapper.selectTopAlertServers(start, end, MAX_LISTED_SERVERS)) {
-            topServers.add(new AiHealthReportFacts.TopAlertServer(
-                    asLong(item.get("server_id")), asString(item.get("server_name")),
-                    asInt(item.get("alert_count")), asInt(item.get("critical_count"))));
+        List<TopAlertServerRow> topRows = reportMapper.selectTopAlertServers(start, end, MAX_LISTED_SERVERS);
+        if (topRows != null) {
+            for (TopAlertServerRow item : topRows) {
+                if (item == null) {
+                    continue;
+                }
+                topServers.add(new AiHealthReportFacts.TopAlertServer(
+                        item.getServerId(), item.getServerName(),
+                        (int) item.getAlertCount(), (int) item.getCriticalCount()));
+            }
         }
         return new AiHealthReportFacts.AlertStatistics(total,
-                asInt(row.get("critical_count")), asInt(row.get("warning_count")),
+                (int) row.getCriticalCount(), (int) row.getWarningCount(),
                 resolved, total - resolved, topServers);
     }
 
@@ -367,19 +393,8 @@ public class AiHealthReportService {
         return vo;
     }
 
-    private Long asLong(Object value) {
-        return value == null ? null : ((Number) value).longValue();
-    }
-
-    private int asInt(Object value) {
-        return value == null ? 0 : ((Number) value).intValue();
-    }
-
-    private Double asDouble(Object value) {
-        return value == null ? null : ((Number) value).doubleValue();
-    }
-
-    private String asString(Object value) {
-        return value == null ? null : String.valueOf(value);
+    /** 保持原 String.valueOf(LocalDateTime) 的 JSON 文本格式（ISO-8601，可能省略零秒）。 */
+    private static String formatLastHeartbeatAt(LocalDateTime value) {
+        return value == null ? null : value.toString();
     }
 }
