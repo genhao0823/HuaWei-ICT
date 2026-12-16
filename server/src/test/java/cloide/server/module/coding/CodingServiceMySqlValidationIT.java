@@ -57,7 +57,8 @@ class CodingServiceMySqlValidationIT {
     private static final long PROJECT = 9100091L;
     private static final long NODE = 9100092L;
     private static final long USER = 9100093L;
-    private static final Clock CLOCK = Clock.fixed(Instant.parse("2099-01-01T08:00:00Z"), ZoneOffset.UTC);
+    // last_seen 为 TIMESTAMP(6)，固定测试时间必须处于 MySQL TIMESTAMP 的 2038 上限范围内。
+    private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-12-16T08:00:00Z"), ZoneOffset.UTC);
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
