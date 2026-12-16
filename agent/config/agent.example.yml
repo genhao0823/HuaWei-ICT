@@ -15,3 +15,33 @@ metrics_retry_max_seconds: 60
 metrics_replay_min_interval_millis: 2500
 metrics_retry_jitter_enabled: true
 log_level: "info"
+
+# 应用运行观测默认关闭；需开启时填写干净绝对路径，例如 /var/lib/cloide/observations.json。
+# 对应环境变量：CLOIDE_OBSERVATION_MANIFEST、CLOIDE_OBSERVATION_INTERVAL_SECONDS。
+observation_manifest: ""
+# 默认 30，范围 5..3600；显式设置环境变量时覆盖清单中的 interval_seconds。
+observation_interval_seconds: 30
+
+# observations.json 清单示例（文件本身是 JSON，本 YAML 文件不会自动读取它）：
+# {
+#   "interval_seconds": 30,
+#   "max_buffered_items": 200,
+#   "targets": [{
+#     "project_id": 1,
+#     "environment": "prod",
+#     "service": "orders-api",
+#     "error_rate": {
+#       "http_url": "http://127.0.0.1:19090/metrics",
+#       "json_field": "http.error_rate_percent"
+#     },
+#     "backlog": {
+#       "file": "/var/lib/orders-api/queue-metrics.json",
+#       "json_field": "queue.backlog"
+#     },
+#     "node_log": {
+#       "log_path": "/var/log/orders-api/application.log",
+#       "filter_regex": "ERROR|FATAL|PANIC|Exception",
+#       "max_chars": 2000
+#     }
+#   }]
+# }

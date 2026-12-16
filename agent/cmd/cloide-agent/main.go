@@ -119,6 +119,11 @@ func main() {
 			middlewareManager.Start()
 		}
 	}
+	observationWorker, err := startObservations(ctx, cfg, logger)
+	if err != nil {
+		logger.Error("application observation initialization failed", "error", err)
+		os.Exit(1)
+	}
 	client.SetMessageHandler(nodeMessageHandler(terminalAgent, commandAgent, jobManager, syncManager, middlewareManager, client, logger))
 	client.SetMetricsAckHandler(metricsReporter.HandleMetricsAck)
 	client.SetMetricsNackHandler(metricsReporter.HandleMetricsNack)
@@ -154,6 +159,7 @@ func main() {
 		metricsCollector.SetExtendedSampler(collector.NewExtendedSampler())
 	}
 	err = runWithDependencies(ctx, cfg, logger, client, metricsCollector, metricsReporter)
+	observationWorker.Close()
 	if middlewareManager != nil {
 		middlewareManager.Close()
 	}

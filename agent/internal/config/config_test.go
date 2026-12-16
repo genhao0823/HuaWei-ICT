@@ -11,6 +11,8 @@ func setValidEnvironment(t *testing.T) {
 	t.Setenv("CLOIDE_SERVER_ID", "42")
 	t.Setenv("CLOIDE_AGENT_TOKEN", "test-agent-token")
 	t.Setenv("CLOIDE_COLLECT_INTERVAL_SECONDS", "7")
+	t.Setenv("CLOIDE_OBSERVATION_MANIFEST", "")
+	t.Setenv("CLOIDE_OBSERVATION_INTERVAL_SECONDS", "")
 	t.Setenv("CLOIDE_HEARTBEAT_INTERVAL_SECONDS", "30")
 	t.Setenv("CLOIDE_RECONNECT_INITIAL_SECONDS", "5")
 	t.Setenv("CLOIDE_RECONNECT_MAX_SECONDS", "60")
@@ -103,6 +105,10 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 		{"zero collect interval", "CLOIDE_COLLECT_INTERVAL_SECONDS", "0"},
 		{"zero heartbeat interval", "CLOIDE_HEARTBEAT_INTERVAL_SECONDS", "0"},
 		{"zero reconnect initial", "CLOIDE_RECONNECT_INITIAL_SECONDS", "0"},
+		{"observation manifest relative path", "CLOIDE_OBSERVATION_MANIFEST", "observation.json"},
+		{"observation interval too small", "CLOIDE_OBSERVATION_INTERVAL_SECONDS", "4"},
+		{"observation interval too large", "CLOIDE_OBSERVATION_INTERVAL_SECONDS", "3601"},
+		{"observation interval not integer", "CLOIDE_OBSERVATION_INTERVAL_SECONDS", "often"},
 		{"metrics buffer relative path", "CLOIDE_METRICS_BUFFER_PATH", "metrics-buffer.json"},
 		{"metrics buffer capacity zero", "CLOIDE_METRICS_BUFFER_MAX_ENTRIES", "0"},
 		{"metrics acknowledgement timeout zero", "CLOIDE_METRICS_ACK_TIMEOUT_SECONDS", "0"},
@@ -130,6 +136,39 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 				t.Fatal("Load() error = nil, want validation error")
 			}
 		})
+	}
+}
+
+// TestLoadObservationDefaultsAndOverrides 验证观测默认关闭，并加载显式清单与间隔。
+func TestLoadObservationDefaultsAndOverrides(t *testing.T) {
+	setValidEnvironment(t)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.ObservationManifest != "" || cfg.ObservationIntervalSeconds != 30 {
+		t.Fatalf("unexpected observation defaults: manifest=%q interval=%d", cfg.ObservationManifest, cfg.ObservationIntervalSeconds)
+	}
+	manifest := filepath.Join(t.TempDir(), "observation.json")
+	t.Setenv("CLOIDE_OBSERVATION_MANIFEST", manifest)
+	t.Setenv("CLOIDE_OBSERVATION_INTERVAL_SECONDS", "45")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load() with observations error = %v", err)
+	}
+	if cfg.ObservationManifest != manifest || cfg.ObservationIntervalSeconds != 45 {
+		t.Fatalf("unexpected observation config: manifest=%q interval=%d", cfg.ObservationManifest, cfg.ObservationIntervalSeconds)
+	}
+}
+
+// TestLoadRejectsUncleanObservationManifest 验证包含 .. 的绝对路径也会启动失败。
+func TestLoadRejectsUncleanObservationManifest(t *testing.T) {
+	setValidEnvironment(t)
+	separator := string(filepath.Separator)
+	unclean := t.TempDir() + separator + "nested" + separator + ".." + separator + "observation.json"
+	t.Setenv("CLOIDE_OBSERVATION_MANIFEST", unclean)
+	if _, err := Load(); err == nil {
+		t.Fatal("Load() error = nil, want clean path validation error")
 	}
 }
 

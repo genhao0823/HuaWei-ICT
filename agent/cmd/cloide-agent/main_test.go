@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -100,10 +101,13 @@ func TestMiddlewareDispatchReachesExecutor(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer manager.Close()
+	// Linux 专用字面路径在 Windows 不是绝对路径；临时目录保留同一校验而不跳过测试。
+	fixtureRoot := t.TempDir()
 	want := middleware.Request{
 		ID: "00000000-0000-4000-8000-000000000003", Project: 50, Action: "backup", Kind: "postgres",
-		Mode: "logical", InstancePath: "/srv/cloide/orders-pg", ArchivePath: "/mnt/backup/pg",
-		Deadline: time.Now().Add(time.Minute).UTC().Format(time.RFC3339),
+		Mode: "logical", InstancePath: filepath.Join(fixtureRoot, "srv", "cloide", "orders-pg"),
+		ArchivePath: filepath.Join(fixtureRoot, "mnt", "backup", "pg"),
+		Deadline:    time.Now().Add(time.Minute).UTC().Format(time.RFC3339),
 	}
 	payload, err := json.Marshal(want)
 	if err != nil {

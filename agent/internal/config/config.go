@@ -17,6 +17,10 @@ type Config struct {
 	// JobManifest points to the local repository-test policy on a development node.
 	// An empty path keeps the runner disabled.
 	JobManifest string
+	// ObservationManifest 是应用运行观测清单；空字符串表示完全关闭该能力。
+	ObservationManifest string
+	// ObservationIntervalSeconds 是应用观测采集间隔，环境变量显式设置时覆盖清单值。
+	ObservationIntervalSeconds int
 	// BackendURL 是后端 WebSocket 地址，如 ws://localhost:18080。
 	BackendURL string
 	// ServerID 是 admin 预建的服务器 ID。
@@ -102,16 +106,20 @@ type Config struct {
 //   - CLOIDE_LOG_LEVEL
 func Load() (*Config, error) {
 	cfg := &Config{
-		JobManifest:       os.Getenv("CLOIDE_JOB_MANIFEST"),
-		BackendURL:        os.Getenv("CLOIDE_BACKEND_URL"),
-		AgentToken:        os.Getenv("CLOIDE_AGENT_TOKEN"),
-		MetricsBufferPath: getenvDefault("CLOIDE_METRICS_BUFFER_PATH", "/var/lib/cloide/metrics-buffer.json"),
-		LogLevel:          getenvDefault("CLOIDE_LOG_LEVEL", "info"),
-		TerminalShell:     getenvDefault("CLOIDE_TERMINAL_SHELL", "/bin/bash"),
+		JobManifest:         os.Getenv("CLOIDE_JOB_MANIFEST"),
+		ObservationManifest: os.Getenv("CLOIDE_OBSERVATION_MANIFEST"),
+		BackendURL:          os.Getenv("CLOIDE_BACKEND_URL"),
+		AgentToken:          os.Getenv("CLOIDE_AGENT_TOKEN"),
+		MetricsBufferPath:   getenvDefault("CLOIDE_METRICS_BUFFER_PATH", "/var/lib/cloide/metrics-buffer.json"),
+		LogLevel:            getenvDefault("CLOIDE_LOG_LEVEL", "info"),
+		TerminalShell:       getenvDefault("CLOIDE_TERMINAL_SHELL", "/bin/bash"),
 	}
 
 	var err error
 	if cfg.CollectIntervalSeconds, err = getenvIntDefault("CLOIDE_COLLECT_INTERVAL_SECONDS", 5); err != nil {
+		return nil, err
+	}
+	if cfg.ObservationIntervalSeconds, err = getenvIntDefault("CLOIDE_OBSERVATION_INTERVAL_SECONDS", 30); err != nil {
 		return nil, err
 	}
 	if cfg.HeartbeatIntervalSeconds, err = getenvIntDefault("CLOIDE_HEARTBEAT_INTERVAL_SECONDS", 30); err != nil {
@@ -240,6 +248,13 @@ func (c *Config) validate() error {
 	}
 	if c.HeartbeatIntervalSeconds < 1 {
 		return fmt.Errorf("heartbeat interval must be >= 1, got %d", c.HeartbeatIntervalSeconds)
+	}
+	if c.ObservationManifest != "" &&
+		(!filepath.IsAbs(c.ObservationManifest) || filepath.Clean(c.ObservationManifest) != c.ObservationManifest) {
+		return fmt.Errorf("CLOIDE_OBSERVATION_MANIFEST must be a clean absolute path")
+	}
+	if c.ObservationIntervalSeconds < 5 || c.ObservationIntervalSeconds > 3600 {
+		return fmt.Errorf("observation interval must be between 5 and 3600 seconds")
 	}
 	if c.ReconnectInitialSeconds < 1 {
 		return fmt.Errorf("reconnect initial interval must be >= 1, got %d", c.ReconnectInitialSeconds)
