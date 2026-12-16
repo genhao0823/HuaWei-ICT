@@ -5,7 +5,7 @@
 企业多项目部署在所有中控开启 `PROJECT_ISOLATION_ENABLED=true` 并重启。
 旧的全局服务器、指标、告警、AI、系统和 Monitor ticket API 在此模式限平台管理员。
 下文标为“已认证”且涉及这些全局资源的接口，在项目隔离模式还会对普通成员返回 40300。
-项目成员通过 [项目契约](openapi-project.json) 查询所属环境、节点 Agent 状态、负责人或管理员可读的成员变更审计以及项目确认的部署清单版本，通过
+项目成员通过 [项目契约](openapi-project.json) 查询所属环境、节点 Agent 状态、负责人或管理员可读的成员变更审计、项目确认的部署清单版本，以及 PR 候选清单或双历史版本的确定性变更影响和当前健康发布波及范围，通过
 [作业契约](openapi-job.json) 查询运行、日志与项目作业日志保留策略。新安装环境样例开启隔离，旧配置未设置时沿用单团队权限。
 
 浏览器工作区的登记、入场票据和私有代理鉴权见[工作区契约](openapi-workspace.json)。节点部署、域名、会话撤销和连接复核步骤见[工作区接入手册](../../deploy/workspace/README.md)。
@@ -41,6 +41,7 @@
 | [openapi-job.json](openapi-job.json) | 项目节点作业、状态事件、步骤、日志、取消、环境作业配额与日志保留策略，以及状态/日志/终态 SSE 订阅 | 9 路径 / 13 端点操作 |
 | [openapi-coding.json](openapi-coding.json) | 项目编码任务（含父子任务与直属子任务查询）、逐次审批、按游标查询、事件 SSE 订阅与节点出站收发 | 9 路径 / 10 端点操作 |
 | [openapi-release.json](openapi-release.json) | 项目制品、发布、回滚、审计证据、溯源、配置、运行观测和滚动发布批次，以及发布事件 SSE 订阅 | 25 路径 / 32 端点操作 |
+| [openapi-project.json](openapi-project.json) | 项目、成员、环境、节点，以及部署清单确认、最近 50 版历史、指定历史版本和候选/双版本变更影响分析 | 12 路径 / 16 端点操作 |
 | [openapi-gateway.json](openapi-gateway.json) | 项目编码模型网关策略、API Key 轮换审计、任务用量与 OpenAI 兼容代理出口 | 5 路径 / 6 端点操作 |
 | [openapi-oidc.json](openapi-oidc.json) | 可选企业登录、PKCE 回调、受管本地账号映射及目录组到项目角色映射 | 5 路径 / 8 端点操作 |
 | `openapi-admin.json` | 管理员用户分页/搜索与单个、批量审核（ROLE_ADMIN） | 5 |
@@ -54,6 +55,8 @@
 2026-11-12 的 17 份契约合计 102 条不同路径、122 个端点操作。2026-12-01 增加 `openapi-middleware.json`（3 路径 / 5 端点操作）、`openapi-acceptance.json`（3 路径 / 4 端点操作）与 `openapi-gateway.json`（3 路径 / 4 端点操作）。2026-12-16 `openapi-coding.json` 升 1.2.0：`Create` 增加可选 `parentTaskId` 并说明缺省继承与禁止放宽（403），`Task` 增加可空 `parentTaskId`，新增 `GET /api/projects/{projectId}/coding-tasks/{taskId}/subtasks`（`listCodingSubtasks`），文件计数为 8 路径 / 9 端点操作；规则见[编码子任务权限收窄与继承](../plans/20261216-编码子任务权限收窄与继承.md)。2026-12-16 `openapi-release.json` 升 1.3.0：新增多节点滚动发布批次 5 个端点（`createReleaseBatch`、`listReleaseBatches`、`getReleaseBatch`、`advanceReleaseBatch`、`cancelReleaseBatch`）与 `ReleaseBatchCreate`、`ReleaseBatch`、`ReleaseBatchTarget`、`BatchConflict`、`TargetInflight` schemas，文件计数为 24 路径 / 31 端点操作；规则见[多节点滚动发布批次编排](../plans/20261216-多节点滚动发布批次编排.md)。2026-12-16 `openapi-operations.json` 升 1.1.0：新增项目运行观测保留策略 `GET`/`PUT`/`DELETE /api/projects/{projectId}/observation-retention`（`getProjectObservationRetention`、`setProjectObservationRetention`、`clearProjectObservationRetention`）与 `ObservationRetention`、`ObservationRetentionUpdate` schemas；规则见[运行观测数据保留清理策略](../plans/20261216-运行观测数据保留清理策略.md)。2026-12-16 `openapi-workspace.json` 增加 `GET /api/workspace-gateway/route`（`resolveWorkspaceRoute`）与 `WorkspaceRoute` schema，`openapi-system.json` 增加 `GET /api/admin/cluster/workspace-routes`（`listClusterWorkspaceRoutes`）并同步 `ClusterInstance.workspaceRoutes`、`ClusterInstanceEviction.removedWorkspaceRoutes` 与 `RecoveryLedger.workspaceRoutes`。运行 `node scripts/check-openapi.mjs` 检查 JSON、引用和当前 Java Controller 的双向映射。未来客户端可用这些独立于框架的契约生成项目、节点、作业、日志和发布类型；前端框架由项目负责人选定。上表中原管理与监控接口沿用早期版本，新增工程接口按页首链接进入。真实浏览器、跨机节点执行、恢复与发布结果见[实施与验证记录](../logs/20261112-企业平台实施与验证.md)。
 
 2026-12-16 新增浏览器 SSE 事件流：`openapi-job.json` 升 1.2.0（9 路径 / 13 端点操作），`openapi-coding.json` 升 1.3.0（9 路径 / 10 端点操作），`openapi-release.json` 升 1.4.0（25 路径 / 32 端点操作）；全仓 20 份契约由 182 条不同路径、227 个端点操作增加到 **185 条不同路径、230 个端点操作**。协议见[浏览器 SSE 事件流](../protocol/browser-sse-event-stream.md)。
+
+2026-12-16 `openapi-project.json` 升 1.3.0：新增部署清单最近 50 版摘要、指定完整历史版本和候选/双历史版本影响分析 3 个端点，项目契约计数为 **12 路径 / 16 端点操作**，全仓累计 **188 条不同路径、233 个端点操作**。影响报告按确定顺序列出服务与发布策略变化、多跳下游服务和每条投递链路当前最高健康代次，不读取或返回密钥值；规则见[部署清单版本历史与变更影响分析](../plans/20261216-部署清单版本历史与变更影响分析.md)。
 
 ## 端点索引
 
@@ -218,6 +221,14 @@ AI 错误码已由 Java 主线定稿（`ErrorCode.java`）：`42906` AI 限流�
 | 50305 | AI provider response invalid | provider 响应非法（仅内部，转降级） |
 | 50400 | ssh connection timeout | SSH 连接超时 |
 | 50401 | AI provider timeout | AI provider 连接/读取超时（MVP 内部转降级） |
+
+### 部署清单版本历史与 PR 变更影响（openapi-project.json）
+
+| 方法 | 路径 | 说明 | 错误码 |
+|---|---|---|---|
+| GET | `/api/projects/{projectId}/deployment-manifest/versions` | 项目读权限；最近 50 个确认版本摘要，`version DESC`，无历史返回 `[]` | 40002, 40100, 40400 |
+| GET | `/api/projects/{projectId}/deployment-manifest/versions/{version}` | 项目读权限；返回该项目指定版本的完整 `ManifestVersion` | 40002, 40100, 40400 |
+| POST | `/api/projects/{projectId}/deployment-manifest/impact` | 项目读权限；候选与基线或任意两个历史版本对比，关联当前健康发布；`targetVersion` / `manifest` 二选一且候选先校验 | 40002, 40100, 40400 |
 
 ## 字段命名约定
 

@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "企业工程项目授权 API",
-    "version": "1.2.0",
+    "version": "1.3.0",
     "description": "创建项目同时登记 dev/test/prod 三个环境。非成员请求私有项目返回 404。节点仅由平台管理员分配，开发测试作业要求实际绑定了 dev 或 test 环境。"
   },
   "security": [
@@ -1180,6 +1180,164 @@
           }
         }
       }
+    },
+    "/api/projects/{projectId}/deployment-manifest/versions": {
+      "parameters": [
+        {
+          "name": "projectId",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "integer", "format": "int64" }
+        }
+      ],
+      "get": {
+        "operationId": "listDeploymentManifestVersions",
+        "summary": "列出最近 50 个已确认部署清单版本摘要，按 version 降序；尚无确认版本时返回空数组",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer", "enum": [0] },
+                    "message": { "type": "string" },
+                    "data": {
+                      "type": "array",
+                      "maxItems": 50,
+                      "items": { "$ref": "#/components/schemas/DeploymentManifestVersionSummary" }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "需要企业用户身份" },
+          "404": {
+            "description": "项目不可见或不存在",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{projectId}/deployment-manifest/versions/{version}": {
+      "parameters": [
+        {
+          "name": "projectId",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "integer", "format": "int64" }
+        },
+        {
+          "name": "version",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "integer", "format": "int32", "minimum": 1 }
+        }
+      ],
+      "get": {
+        "operationId": "getDeploymentManifestVersion",
+        "summary": "读取当前项目指定确认版本的完整部署清单；不暴露其他项目的版本",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer", "enum": [0] },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/DeploymentManifestVersion" }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "version 小于 1",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          },
+          "401": { "description": "需要企业用户身份" },
+          "404": {
+            "description": "项目不可见、不存在或该项目没有指定版本",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{projectId}/deployment-manifest/impact": {
+      "parameters": [
+        {
+          "name": "projectId",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "integer", "format": "int64" }
+        }
+      ],
+      "post": {
+        "operationId": "analyzeDeploymentManifestImpact",
+        "summary": "比较 PR 候选清单与基线版本，或比较两个历史版本，并交叉关联当前各投递链路最高代次的健康发布",
+        "description": "targetVersion 与 manifest 必须且只能提供一个。baseVersion 缺省时取最新确认版本，无历史版本时按 0 处理；显式为 0 表示空基线。只分析非密钥元数据和 secretRefs 引用名。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/DeploymentManifestImpactRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功；无变化时 hasChanges=false 且 breakingRisk=none",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": { "type": "integer", "enum": [0] },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/DeploymentManifestImpactReport" }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "基线/目标版本参数无效、目标二选一约束不满足或候选清单未通过 cloide.dev/v1alpha1 校验",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          },
+          "401": { "description": "需要企业用户身份" },
+          "404": {
+            "description": "项目不可见、不存在，或明确的基线/目标历史版本在该项目中不存在",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1342,6 +1500,160 @@
           "manifest": { "type": "object" },
           "confirmedBy": { "type": "integer", "format": "int64" },
           "confirmedAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "DeploymentManifestVersionSummary": {
+        "type": "object",
+        "required": ["projectId", "version", "sha256", "confirmedBy", "confirmedAt", "serviceCount", "migration"],
+        "properties": {
+          "projectId": { "type": "integer", "format": "int64" },
+          "version": { "type": "integer", "format": "int32", "minimum": 1 },
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "confirmedBy": { "type": "integer", "format": "int64" },
+          "confirmedAt": { "type": "string", "format": "date-time" },
+          "serviceCount": { "type": "integer", "format": "int32", "minimum": 1 },
+          "migration": { "type": "string", "enum": ["expand-contract", "manual-review"] }
+        }
+      },
+      "DeploymentManifestImpactRequest": {
+        "type": "object",
+        "description": "targetVersion 与 manifest 必须且只能提供一个；候选 manifest 按与确认接口相同的规则校验。",
+        "properties": {
+          "baseVersion": {
+            "type": "integer", "format": "int32", "minimum": 0, "nullable": true,
+            "description": "缺省取最新确认版本，无历史时取 0；0 表示空基线；大于等于 1 时读取本项目指定历史版本"
+          },
+          "targetVersion": { "type": "integer", "format": "int32", "minimum": 1, "nullable": true },
+          "manifest": {
+            "type": "object",
+            "description": "PR 候选 cloide.dev/v1alpha1 部署清单 JSON；不得与 targetVersion 同时提供"
+          }
+        }
+      },
+      "DeploymentManifestReleaseChanges": {
+        "type": "object",
+        "required": ["orderChanged", "previousOrder", "nextOrder", "migrationChanged", "previousMigration",
+          "nextMigration", "retainVersionsChanged", "previousRetainVersions", "nextRetainVersions"],
+        "properties": {
+          "orderChanged": { "type": "boolean", "description": "空基线时为 false" },
+          "previousOrder": { "type": "array", "items": { "type": "string" }, "description": "空基线时为空数组" },
+          "nextOrder": { "type": "array", "items": { "type": "string" } },
+          "migrationChanged": { "type": "boolean", "description": "空基线时为 false" },
+          "previousMigration": { "type": "string", "nullable": true },
+          "nextMigration": { "type": "string", "enum": ["expand-contract", "manual-review"] },
+          "retainVersionsChanged": { "type": "boolean", "description": "空基线时为 false" },
+          "previousRetainVersions": { "type": "integer", "format": "int32", "minimum": 2, "maximum": 100, "nullable": true },
+          "nextRetainVersions": { "type": "integer", "format": "int32", "minimum": 2, "maximum": 100 }
+        }
+      },
+      "DeploymentManifestServiceChange": {
+        "type": "object",
+        "required": ["service", "changeType", "previousKind", "nextKind", "changedFields", "addedDependencies",
+          "removedDependencies", "addedSecretRefs", "removedSecretRefs", "actions"],
+        "properties": {
+          "service": { "type": "string" },
+          "changeType": { "type": "string", "enum": ["added", "removed", "modified"] },
+          "previousKind": { "type": "string", "nullable": true, "enum": ["java-jar", "static-tar", "postgresql", "redis", "rabbitmq", null] },
+          "nextKind": { "type": "string", "nullable": true, "enum": ["java-jar", "static-tar", "postgresql", "redis", "rabbitmq", null] },
+          "changedFields": {
+            "type": "array",
+            "description": "按字段名字典序排列",
+            "items": {
+              "type": "string",
+              "enum": ["artifact", "build", "dependencies", "health", "kind", "port", "recoveryCheck",
+                "secretRefs", "source", "storage", "test"]
+            }
+          },
+          "addedDependencies": { "type": "array", "items": { "type": "string" } },
+          "removedDependencies": { "type": "array", "items": { "type": "string" } },
+          "addedSecretRefs": { "type": "array", "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" } },
+          "removedSecretRefs": { "type": "array", "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" } },
+          "actions": {
+            "type": "array",
+            "description": "按动作标签字典序排列",
+            "items": {
+              "type": "string",
+              "enum": ["decommission_service", "initial_rollout", "middleware_recovery_review", "rebuild",
+                "redeploy", "retest", "update_secret_bindings", "verify_dependency_connectivity"]
+            }
+          }
+        }
+      },
+      "DeploymentManifestDownstreamService": {
+        "type": "object",
+        "required": ["service", "affectedBy"],
+        "properties": {
+          "service": { "type": "string", "description": "自身未直接修改但直接或传递依赖变更根服务的目标清单服务" },
+          "affectedBy": {
+            "type": "array",
+            "description": "触发影响的直接变更根服务名，按服务名升序",
+            "items": { "type": "string" }
+          }
+        }
+      },
+      "DeploymentManifestActiveDeployment": {
+        "type": "object",
+        "required": ["environment", "service", "delivery", "serverId", "activeReleaseId", "activeGeneration", "impactType"],
+        "properties": {
+          "environment": { "type": "string", "enum": ["dev", "test", "prod"] },
+          "service": { "type": "string" },
+          "delivery": { "type": "string", "enum": ["http", "consumer"] },
+          "serverId": { "type": "integer", "format": "int64" },
+          "activeReleaseId": { "type": "string" },
+          "activeGeneration": { "type": "integer", "format": "int64", "minimum": 1 },
+          "impactType": { "type": "string", "enum": ["direct", "downstream"] }
+        }
+      },
+      "DeploymentManifestImpactReport": {
+        "type": "object",
+        "required": ["projectId", "baseVersion", "baseSha256", "targetVersion", "targetSha256", "hasChanges",
+          "breakingRisk", "riskReasons", "releaseChanges", "serviceChanges", "downstreamAffectedServices",
+          "activeDeployments", "requiredChecks"],
+        "properties": {
+          "projectId": { "type": "integer", "format": "int64" },
+          "baseVersion": { "type": "integer", "format": "int32", "minimum": 0 },
+          "baseSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$", "nullable": true, "description": "空基线时为 null" },
+          "targetVersion": { "type": "integer", "format": "int32", "minimum": 1, "nullable": true, "description": "候选清单时为 null" },
+          "targetSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "hasChanges": { "type": "boolean" },
+          "breakingRisk": { "type": "string", "enum": ["none", "low", "medium", "high"] },
+          "riskReasons": {
+            "type": "array",
+            "description": "按原因码字典序排列",
+            "items": {
+              "type": "string",
+              "enum": ["dependency_graph_changed", "middleware_added", "middleware_storage_changed",
+                "migration_policy_changed", "port_or_health_changed", "production_direct_impact",
+                "production_downstream_impact", "release_order_changed", "secret_refs_changed",
+                "service_kind_changed", "service_removed"]
+            }
+          },
+          "releaseChanges": { "$ref": "#/components/schemas/DeploymentManifestReleaseChanges" },
+          "serviceChanges": {
+            "type": "array",
+            "description": "按服务名升序",
+            "items": { "$ref": "#/components/schemas/DeploymentManifestServiceChange" }
+          },
+          "downstreamAffectedServices": {
+            "type": "array",
+            "description": "按服务名升序",
+            "items": { "$ref": "#/components/schemas/DeploymentManifestDownstreamService" }
+          },
+          "activeDeployments": {
+            "type": "array",
+            "description": "按 environment、service、delivery、serverId 升序；每项代表一条投递链路的最高健康代次",
+            "items": { "$ref": "#/components/schemas/DeploymentManifestActiveDeployment" }
+          },
+          "requiredChecks": {
+            "type": "array",
+            "description": "按检查项标识字典序排列",
+            "items": {
+              "type": "string",
+              "enum": ["rebuild_artifacts", "review_middleware_recovery", "review_migration_window",
+                "review_production_impact", "review_service_removal", "run_project_tests",
+                "verify_dependency_checks", "verify_secret_bindings"]
+            }
+          }
         }
       },
       "Error": {
