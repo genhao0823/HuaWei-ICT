@@ -464,6 +464,16 @@ public class AppProperties {
         @Max(value = 10000, message = "Agent metrics burst must not exceed 10000")
         private int metricsBurst = 6;
 
+        /** 限制每个已认证会话每分钟可发送的 Source Sync 消息数。 */
+        @Min(value = 1, message = "Agent source sync rate must be at least one per minute")
+        @Max(value = 10000, message = "Agent source sync rate must not exceed 10000 per minute")
+        private int sourceSyncRatePerMinute = 60;
+
+        /** 允许 Source Sync 控制消息短时突发，但与其他消息类型分开计数。 */
+        @Min(value = 1, message = "Agent source sync burst must be at least one")
+        @Max(value = 10000, message = "Agent source sync burst must not exceed 10000")
+        private int sourceSyncBurst = 20;
+
         /** 仅信任列表内反向代理转发的客户端 IP，空列表时始终使用 TCP peer IP。 */
         private List<String> trustedProxyCidrs = new ArrayList<>();
 
@@ -627,6 +637,42 @@ public class AppProperties {
          */
         public void setMetricsBurst(int metricsBurst) {
             this.metricsBurst = metricsBurst;
+        }
+
+        /**
+         * 获取 Source Sync 消息频率上限（次/分钟）。
+         *
+         * @return Source Sync 消息频率上限
+         */
+        public int getSourceSyncRatePerMinute() {
+            return sourceSyncRatePerMinute;
+        }
+
+        /**
+         * 设置 Source Sync 消息频率上限（次/分钟）。
+         *
+         * @param sourceSyncRatePerMinute Source Sync 消息频率上限
+         */
+        public void setSourceSyncRatePerMinute(int sourceSyncRatePerMinute) {
+            this.sourceSyncRatePerMinute = sourceSyncRatePerMinute;
+        }
+
+        /**
+         * 获取 Source Sync 消息突发令牌数。
+         *
+         * @return Source Sync 消息突发令牌数
+         */
+        public int getSourceSyncBurst() {
+            return sourceSyncBurst;
+        }
+
+        /**
+         * 设置 Source Sync 消息突发令牌数。
+         *
+         * @param sourceSyncBurst Source Sync 消息突发令牌数
+         */
+        public void setSourceSyncBurst(int sourceSyncBurst) {
+            this.sourceSyncBurst = sourceSyncBurst;
         }
 
         /**

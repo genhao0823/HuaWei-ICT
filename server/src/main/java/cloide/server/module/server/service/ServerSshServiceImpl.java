@@ -19,6 +19,8 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 
@@ -29,6 +31,7 @@ import org.springframework.stereotype.Service;
 @Service
 public class ServerSshServiceImpl implements ServerSshService {
 
+    private static final Logger LOGGER = LoggerFactory.getLogger(ServerSshServiceImpl.class);
     private static final String PASSWORD_AUTH_TYPE = "password";
     private static final String PRIVATE_KEY_AUTH_TYPE = "private_key";
     private static final String PASSWORD_CREDENTIAL_TYPE = "ssh_password";
@@ -196,7 +199,7 @@ public class ServerSshServiceImpl implements ServerSshService {
         }
     }
 
-    /** 持久化一次连接测试结果到历史表，失败时 duration 记为 0。 */
+    /** 持久化一次连接测试结果到历史表；留痕失败不得覆盖真实测试结果。 */
     private void recordTestHistory(ServerEntity server, boolean connected, Integer errorCode,
             String hostKeyAlgorithm, String hostKeyFingerprint, long durationMs) {
         try {
@@ -211,8 +214,10 @@ public class ServerSshServiceImpl implements ServerSshService {
             entity.setTestedAt(LocalDateTime.now(APPLICATION_ZONE));
             entity.setCreatedAt(LocalDateTime.now(APPLICATION_ZONE));
             sshTestHistoryMapper.insert(entity);
-        } catch (DataAccessException exception) {
-            throw new BusinessException(ErrorCode.DATABASE_ERROR, exception);
+        } catch (RuntimeException exception) {
+            // 历史表不可用或非预期写入异常都只降级为告警，且日志不得携带实体、异常消息或凭据。
+            LOGGER.warn("SSH connection test history persistence failed: serverId={}, connected={}, exceptionType={}",
+                    server.getId(), connected, exception.getClass().getName());
         }
     }
 

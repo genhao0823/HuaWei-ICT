@@ -211,6 +211,8 @@ class ModelGatewayTests {
         assertHttp(ErrorCode.MODEL_GATEWAY_BUDGET_EXHAUSTED, complete(token, "enterprise-a", false));
         assertEquals(before, calls.get());
 
+        // 预算断言已完成；同仓库串行领取要求先结束首个任务，才能独立验证第二任务的模型权限。
+        jdbc.update("UPDATE project_coding_tasks SET status='ready_for_review' WHERE task_id=?", started.get("taskId"));
         var other = startTask(PROJECT_A, "model-guard");
         assertHttp(ErrorCode.MODEL_GATEWAY_MODEL_FORBIDDEN, complete((String) other.get("modelToken"), "other-model", false));
     }

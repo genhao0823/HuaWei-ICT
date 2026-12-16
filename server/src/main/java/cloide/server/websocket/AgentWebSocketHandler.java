@@ -1,6 +1,7 @@
 package cloide.server.websocket;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
@@ -21,6 +22,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataAccessException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.stereotype.Component;
@@ -154,12 +156,13 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
             close(socketSession, CloseStatus.SESSION_NOT_RELIABLE);
             return;
         }
+        AgentMessage agentMessage = null;
         try {
             if (session.authenticated() && connectionRegistry.clustered() && !connectionRegistry.owns(session)) {
                 close(socketSession, CloseStatus.POLICY_VIOLATION);
                 return;
             }
-            AgentMessage agentMessage = objectMapper.readValue(message.getPayload(), AgentMessage.class);
+            agentMessage = objectMapper.readValue(message.getPayload(), AgentMessage.class);
             if (AgentMessageType.AGENT_AUTHENTICATE.value().equals(agentMessage.type())) {
                 authenticate(session, agentMessage.payload());
             } else if (AgentMessageType.HEARTBEAT.value().equals(agentMessage.type()) && session.authenticated()) {
@@ -225,6 +228,11 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
                 jobChannel.handle(session, agentMessage);
             } else if (session.authenticated() && agentMessage.type() != null
                     && agentMessage.type().startsWith("source.sync.") && sourceSyncChannel != null) {
+                if (messageRateLimiter != null && !messageRateLimiter.allowSourceSync(session.sessionId())) {
+                    sendErrorAndClose(session.socketSession(), agentMessage.messageId(),
+                            ErrorCode.AGENT_MESSAGE_RATE_LIMIT_REACHED);
+                    return;
+                }
                 sourceSyncChannel.handle(session, agentMessage);
             } else if (session.authenticated() && agentMessage.type() != null
                     && agentMessage.type().startsWith("link.") && linkChannel != null) {
@@ -262,15 +270,32 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
             if (!session.authenticated()) {
                 close(socketSession, CloseStatus.POLICY_VIOLATION);
             }
-        } catch (IllegalStateException exception) {
-            // 心跳目标不可用等运行时状态异常单独处理，不误报为消息格式错误，也不关闭已认证连接。
-            log.warn("agent runtime state error, sessionId={}, message={}", socketSession.getId(),
-                    exception.getMessage());
-            sendError(socketSession, null, ErrorCode.INTERNAL_SERVER_ERROR);
+        } catch (JsonProcessingException exception) {
+            // 外帧或通道载荷损坏仍是协议错误，沿用坏数据关闭语义。
+            sendError(socketSession, null, ErrorCode.BAD_REQUEST);
+            close(socketSession, CloseStatus.BAD_DATA);
+        } catch (RuntimeException exception) {
+            ErrorCode errorCode = exception instanceof DataAccessException
+                    ? ErrorCode.DATABASE_ERROR : ErrorCode.INTERNAL_SERVER_ERROR;
+            handleRuntimeException(socketSession, session, agentMessage, exception, errorCode);
         } catch (Exception exception) {
             sendError(socketSession, null, ErrorCode.BAD_REQUEST);
             close(socketSession, CloseStatus.BAD_DATA);
         }
+    }
+
+    /** 已认证业务通道故障只回错误帧；未认证异常和协议损坏一样关闭，不能借旧认证态继续访问通道。 */
+    private void handleRuntimeException(WebSocketSession socketSession, AgentWebSocketSession session,
+            AgentMessage agentMessage, RuntimeException exception, ErrorCode errorCode) throws IOException {
+        if (!session.authenticated()) {
+            sendError(socketSession, null, ErrorCode.BAD_REQUEST);
+            close(socketSession, CloseStatus.BAD_DATA);
+            return;
+        }
+        log.warn("agent business frame failed, sessionId={}, serverId={}, type={}, messageId={}, exceptionClass={}",
+                session.sessionId(), session.serverId(), agentMessage == null ? null : agentMessage.type(),
+                agentMessage == null ? null : agentMessage.messageId(), exception.getClass().getName());
+        sendError(socketSession, agentMessage == null ? null : agentMessage.messageId(), errorCode);
     }
 
     /** 连接关闭时清理待认证或已认证会话。 */
@@ -312,20 +337,31 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
         Long serverId = payload.get("server_id").longValue();
         ServerEntity server = authenticationService.authenticate(serverId, payload.get("token").textValue());
         session.authenticate(server.getId(), LocalDateTime.now(clock));
-        if (connectionLimiter != null) {
-            connectionLimiter.authenticate(session.sessionId());
-        }
-        if (connectionRegistry.clustered()) {
-            connectionRegistry.claim(session, () -> authenticationService.authenticate(serverId,payload.get("token").textValue()));
-            if (!connectionRegistry.withOwnership(session, () -> {
+        try {
+            if (connectionRegistry.clustered()) {
+                connectionRegistry.claim(session,
+                        () -> authenticationService.authenticate(serverId, payload.get("token").textValue()));
+                if (!connectionRegistry.withOwnership(session, () -> {
+                    heartbeatService.heartbeat(session);
+                    if (session.socketSession().isOpen()) registerLocal(session);
+                })) {
+                    throw new BusinessException(ErrorCode.UNAUTHORIZED);
+                }
+            } else {
                 heartbeatService.heartbeat(session);
-                if (session.socketSession().isOpen()) registerLocal(session);
-            })) {
-                close(session.socketSession(), CloseStatus.POLICY_VIOLATION);
-                return;
             }
-        } else {
-            heartbeatService.heartbeat(session);
+            // 首次心跳与集群归属全部确认后才释放未认证配额；失败路径仍按未认证连接清理。
+            if (connectionLimiter != null) {
+                connectionLimiter.authenticate(session.sessionId());
+            }
+        } catch (IllegalStateException exception) {
+            // 心跳条件更新影响 0 行说明 Token 已在认证期间撤销，不能把该会话留成已认证状态。
+            session.clearAuthentication();
+            throw new BusinessException(ErrorCode.UNAUTHORIZED);
+        } catch (RuntimeException exception) {
+            // 集群二次鉴权、归属或其它认证后置步骤失败时，同样不得复用提前写入的认证态。
+            session.clearAuthentication();
+            throw exception;
         }
         // 注册前校验连接仍在，避免把已关闭会话注册进 registry。
         if (session.socketSession().isOpen()) {

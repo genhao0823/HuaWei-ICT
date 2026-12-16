@@ -148,6 +148,26 @@ public class SourceSyncStore {
                 """, grantId, syncId, serverId, secretHash, expiresAt, claimedAt);
     }
 
+    record GrantExpiry(String grantId, LocalDateTime expiresAt) { }
+
+    /** 调用方已锁同步行；时间排序仅用于确定保留顺序，过期判断统一使用项目 Clock。 */
+    List<GrantExpiry> listGrantExpiries(String syncId) {
+        return jdbc.query("""
+                SELECT grant_id, expires_at FROM source_sync_grants
+                WHERE sync_id = ? ORDER BY claimed_at DESC, grant_id DESC
+                """, (rs, row) -> new GrantExpiry(rs.getString("grant_id"),
+                rs.getObject("expires_at", LocalDateTime.class)), syncId);
+    }
+
+    void deleteGrants(String syncId, List<String> grantIds) {
+        if (grantIds.isEmpty()) return;
+        jdbc.batchUpdate("DELETE FROM source_sync_grants WHERE sync_id = ? AND grant_id = ?",
+                grantIds, grantIds.size(), (statement, grantId) -> {
+                    statement.setString(1, syncId);
+                    statement.setString(2, grantId);
+                });
+    }
+
     /** 短期授权锁定读：每次内容请求重查归属与期限（返回密钥摘要与过期时间）。 */
     record GrantRow(String secretHash, LocalDateTime expiresAt) { }
     Optional<GrantRow> lockGrantRow(String grantId, long serverId, String syncId) {

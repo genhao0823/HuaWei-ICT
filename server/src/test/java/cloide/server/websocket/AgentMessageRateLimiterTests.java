@@ -37,13 +37,57 @@ class AgentMessageRateLimiterTests {
         assertTrue(limiter.allowMetrics("session"));
     }
 
-    /** 关闭后清除状态，重连会获得独立的新令牌桶。 */
+    /** Source Sync 使用独立桶：自身突发耗尽后，heartbeat 和 Metrics 仍有完整配额。 */
+    @Test
+    void sourceSyncShouldHaveIndependentQuotaAndLimit() {
+        MutableClock clock = new MutableClock(Instant.parse("2026-07-25T00:00:00Z"));
+        AppProperties properties = new AppProperties();
+        properties.getAgent().setHeartbeatRatePerMinute(1);
+        properties.getAgent().setHeartbeatBurst(1);
+        properties.getAgent().setMetricsRatePerMinute(1);
+        properties.getAgent().setMetricsBurst(1);
+        properties.getAgent().setSourceSyncRatePerMinute(1);
+        properties.getAgent().setSourceSyncBurst(2);
+        AgentMessageRateLimiter limiter = new AgentMessageRateLimiter(properties, clock);
+
+        assertTrue(limiter.allowSourceSync("session"));
+        assertTrue(limiter.allowSourceSync("session"));
+        assertFalse(limiter.allowSourceSync("session"));
+        assertTrue(limiter.allowHeartbeat("session"));
+        assertTrue(limiter.allowMetrics("session"));
+        assertFalse(limiter.allowHeartbeat("session"));
+        assertFalse(limiter.allowMetrics("session"));
+
+        clock.advanceSeconds(60);
+        assertTrue(limiter.allowSourceSync("session"));
+    }
+
+    /** 关闭后同时清除三类旧桶，重连不会沿用任何已消耗的配额。 */
     @Test
     void releaseShouldResetSessionBuckets() {
-        AgentMessageRateLimiter limiter = new AgentMessageRateLimiter(new AppProperties(), Clock.systemUTC());
+        MutableClock clock = new MutableClock(Instant.parse("2026-07-25T00:00:00Z"));
+        AppProperties properties = new AppProperties();
+        properties.getAgent().setHeartbeatRatePerMinute(1);
+        properties.getAgent().setHeartbeatBurst(1);
+        properties.getAgent().setMetricsRatePerMinute(1);
+        properties.getAgent().setMetricsBurst(1);
+        properties.getAgent().setSourceSyncRatePerMinute(1);
+        properties.getAgent().setSourceSyncBurst(1);
+        AgentMessageRateLimiter limiter = new AgentMessageRateLimiter(properties, clock);
+
+        assertTrue(limiter.allowHeartbeat("session"));
+        assertFalse(limiter.allowHeartbeat("session"));
         assertTrue(limiter.allowMetrics("session"));
+        assertFalse(limiter.allowMetrics("session"));
+        assertTrue(limiter.allowSourceSync("session"));
+        assertFalse(limiter.allowSourceSync("session"));
+
         limiter.release("session");
+
+        assertTrue(limiter.allowHeartbeat("session"));
         assertTrue(limiter.allowMetrics("session"));
+        assertTrue(limiter.allowSourceSync("session"));
+        assertFalse(limiter.allowSourceSync("session"));
     }
 
     /** 提供测试可推进的 UTC 时钟。 */

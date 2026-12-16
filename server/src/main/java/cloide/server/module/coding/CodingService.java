@@ -356,30 +356,37 @@ public class CodingService {
             if (t.decision()!=null) return withGateway(Map.of("action","decision","approvalId",t.approvalId(),"allow",t.decision()), t);
             return withGateway(Map.of("action","continue"), t);
         }
-        // 先恢复同进程已认领但响应丢失的派发。
-        var active=rows("server_id=? AND project_id=? AND repository=? AND worker_id=? AND status='running' AND last_seq=0 LIMIT 1 FOR UPDATE",
-                node,p.projectId(),p.repository(),worker);
-        var next=active.isEmpty() ? rows("server_id=? AND project_id=? AND repository=? AND status='queued' ORDER BY created_at,task_id LIMIT 1 FOR UPDATE",
-                node,p.projectId(),p.repository()) : active;
-        if (next.isEmpty()) return Map.of("action","idle");
-        Task task=next.get(0).task();
+        // 所有轮询按同一顺序锁住仓库的全部未终态行；后面的语句必须在这份锁定集合上判断，避免越过其它进程的任务。
+        var unfinished=rows("server_id=? AND project_id=? AND repository=? AND status IN ('queued','running','awaiting_approval','cancelling') ORDER BY created_at,task_id FOR UPDATE",
+                node,p.projectId(),p.repository());
+        // 同进程已经认领且还没收到首个事件时，start 响应可能丢失，必须优先于其它任务重复派发。
+        Row recovering=unfinished.stream().filter(row->worker.equals(row.worker())
+                && "running".equals(row.task().status()) && row.task().lastSeq()==0).findFirst().orElse(null);
+        boolean recovery=recovering!=null;
+        if (recovering==null && unfinished.stream().anyMatch(row->ACTIVE.contains(row.task().status()))) {
+            return Map.of("action","idle");
+        }
+        Row next=recovering==null ? unfinished.stream().filter(row->"queued".equals(row.task().status()))
+                .findFirst().orElse(null) : recovering;
+        if (next==null) return Map.of("action","idle");
+        Task task=next.task();
         if (!access.canRun(task.createdBy(),task.projectId(),node)) {
             jdbc.update("UPDATE project_coding_tasks SET status='cancelled' WHERE task_id=?",task.taskId());
             if (gateway() != null) gateway().revokeTask(task.taskId(), "lost_permission");
             return Map.of("action","idle");
         }
         boolean ancestorCancelled = cancelledAncestor(task);
-        if (!active.isEmpty() && ancestorCancelled) {
+        if (recovery && ancestorCancelled) {
             jdbc.update("UPDATE project_coding_tasks SET status='cancelling' WHERE task_id=?",task.taskId());
             if (gateway() != null) gateway().revokeTask(task.taskId(), "parent_cancelled");
             return Map.of("action","cancel","revoked",false,"lastSeq",task.lastSeq());
         }
-        if (active.isEmpty() && ancestorCancelled) {
+        if (!recovery && ancestorCancelled) {
             jdbc.update("UPDATE project_coding_tasks SET status='cancelled' WHERE task_id=?",task.taskId());
             if (gateway() != null) gateway().revokeTask(task.taskId(), "parent_cancelled");
             return Map.of("action","idle");
         }
-        if (active.isEmpty() && ServerDrains.active(jdbc, node)) {
+        if (!recovery && ServerDrains.active(jdbc, node)) {
             jdbc.update("UPDATE project_coding_tasks SET status='cancelled' WHERE task_id=?",task.taskId());
             if (gateway() != null) gateway().revokeTask(task.taskId(), ServerDrains.REASON);
             return Map.of("action","idle");

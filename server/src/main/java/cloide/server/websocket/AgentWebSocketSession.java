@@ -87,6 +87,16 @@ public final class AgentWebSocketSession {
         this.authenticated = true;
     }
 
+    /**
+     * 清除认证过程中写入的节点归属，避免首次心跳发现并发撤权后旧认证态被后续帧复用。
+     */
+    void clearAuthentication() {
+        authenticated = false;
+        authenticating = false;
+        serverId = null;
+        lastHeartbeatAt = null;
+    }
+
     /** 标记会话进入认证中状态，防止超时扫描在认证未完成时关闭连接。 */
     public void markAuthenticating() {
         this.authenticating = true;

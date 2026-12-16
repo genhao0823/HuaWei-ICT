@@ -391,10 +391,15 @@ public class CommandRunService implements CommandResultHandler {
     /** 构建落库的 result_json：stdout/stderr 双重截断（Go 已截断，这里兜底）。 */
     private String buildResultJson(JsonNode payload) {
         int max = appProperties.getAi().getCommand().getResultMaxBytes();
+        String stdout = payload.path("stdout").asText("");
+        String stderr = payload.path("stderr").asText("");
+        String truncatedStdout = truncate(stdout, max);
+        String truncatedStderr = truncate(stderr, max);
         ObjectNode node = objectMapper.createObjectNode();
-        node.put("stdout", truncate(payload.path("stdout").asText(""), max));
-        node.put("stderr", truncate(payload.path("stderr").asText(""), max));
-        node.put("truncated", payload.path("truncated").asBoolean(false));
+        node.put("stdout", truncatedStdout);
+        node.put("stderr", truncatedStderr);
+        node.put("truncated", payload.path("truncated").asBoolean(false)
+                || !stdout.equals(truncatedStdout) || !stderr.equals(truncatedStderr));
         String agentError = payload.path("error").asText(null);
         if (agentError != null) {
             node.put("error", agentError);
@@ -402,14 +407,37 @@ public class CommandRunService implements CommandResultHandler {
         return node.toString();
     }
 
-    /** 按字节上限截断字符串（UTF-8 安全边界：回退到字符截断避免异常）。 */
-    private String truncate(String value, int maxBytes) {
+    /** 仅保留不超过 UTF-8 字节上限的完整码点前缀，不对字节切片而引入替换字符。 */
+    String truncate(String value, int maxBytes) {
+        if (value == null || maxBytes <= 0) {
+            return "";
+        }
         byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
         if (bytes.length <= maxBytes) {
             return value;
         }
-        String candidate = new String(bytes, 0, maxBytes, StandardCharsets.UTF_8);
-        return candidate;
+        int usedBytes = 0;
+        int index = 0;
+        while (index < value.length()) {
+            int codePoint = value.codePointAt(index);
+            int codePointBytes = utf8Length(codePoint);
+            if (codePointBytes > maxBytes - usedBytes) {
+                break;
+            }
+            usedBytes += codePointBytes;
+            index += Character.charCount(codePoint);
+        }
+        return value.substring(0, index);
+    }
+
+    private static int utf8Length(int codePoint) {
+        if (codePoint <= 0x7f) {
+            return 1;
+        }
+        if (codePoint <= 0x7ff) {
+            return 2;
+        }
+        return codePoint <= 0xffff ? 3 : 4;
     }
 
     /** 参数 SHA-256（审计完整性校验用）。 */

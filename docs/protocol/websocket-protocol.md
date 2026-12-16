@@ -1,6 +1,6 @@
 # cloide-shell WebSocket Protocol
 
-**Version**: 1.5
+**Version**: 1.6
 
 **Time standard**: UTC ISO-8601, for example `2026-07-21T12:00:00Z`
 
@@ -45,7 +45,9 @@ Successful authentication returns `agent.authenticated` with payload `{"server_i
 
 The heartbeat payload may carry Agent delivery telemetry and build version, all fields optional: `agent_version`, `pending_count`, `pending_bytes`, `oldest_collected_at`, `drop_count`, `dead_letter_count`, `dead_letter_bytes`. Older Agents send an empty object; the server stores present fields in `servers.agent_version` and `servers.delivery_*` for rolling upgrade checks and the REST status snapshot, and keeps absent fields unchanged. `agent_version` must match `[A-Za-z0-9][A-Za-z0-9._+-]{0,63}` in the release build or is ignored by the server.
 
-The Agent message limit is 64 KiB. Invalid JSON uses close code `1007`; oversized messages use `1009`; policy/authentication failures use `1008`. The `error` message payload is `{"code": <int>, "message": "<string>"}`, where `code` uses the same numeric business error codes as the REST API (e.g. `40100` unauthorized, `40002` invalid request parameter). A connection or unauthenticated-session limit returns `42901` and closes with `1008`; heartbeat or metrics rate exhaustion returns `42902` followed by `1008`. Agent upgrade requests are limited per resolved client IP and receive HTTP `429` with `Retry-After: 60` before a WebSocket is created.
+The Agent message limit is 64 KiB. Invalid JSON uses close code `1007`; oversized messages use `1009`; policy/authentication failures use `1008`. The `error` message payload is `{"code": <int>, "message": "<string>"}`, where `code` uses the same numeric business error codes as the REST API (e.g. `40100` unauthorized, `40002` invalid request parameter). A connection or unauthenticated-session limit returns `42901` and closes with `1008`; heartbeat, metrics or `source.sync.*` rate exhaustion returns `42902` followed by `1008`. Agent upgrade requests are limited per resolved client IP and receive HTTP `429` with `Retry-After: 60` before a WebSocket is created.
+
+2026-12-16 起，`source.sync.*` 使用独立的每会话令牌桶，默认每分钟 60 条、突发 20 条，配置见 `AGENT_SOURCE_SYNC_RATE_PER_MINUTE` 与 `AGENT_SOURCE_SYNC_BURST`，不消耗 heartbeat 或 `metrics.report` 配额。认证后的首次心跳若发现 Token 已在认证期间撤销，服务端返回 `40100` 并以 `1008` 关闭，清除会话认证态且不注册连接。已认证会话的 `job.*`、`source.sync.*`、`link.*`、`middleware.*`、`command.result`、心跳和指标业务处理若抛出数据库异常，返回带原 `message_id` 的 `50001`；其它非业务运行时异常返回带原 `message_id` 的 `50000`。这两类错误均不关闭连接，后续心跳和业务帧继续处理；外层 JSON 或树转换仍属于协议错误，返回 `40000` 并以 `1007` 关闭。
 
 `metrics.report` contains one fixed-width `metrics` row, including `server_id`, `collected_at`, `cpu_percent`, `memory_percent`, `memory_used`, `memory_total`, `disk_percent`, `disk_used`, `disk_total`, `net_rx`, `net_tx`, `temperature`, and `load_avg`. Its `message_id` is a required UUID idempotency key. Retrying one report must reuse its original `message_id`; a duplicate is silently accepted without inserting another row or publishing `metrics.update` or `alert.push`. For one server, accepted `collected_at` values must be strictly increasing. A report whose `collected_at` is not strictly greater than the most recently accepted sample is permanently rejected with `metrics.nack` (reason `stale_collected_at`); it is not persisted and emits no event.
 

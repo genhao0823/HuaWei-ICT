@@ -35,6 +35,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataAccessResourceFailureException;
 
 /**
  * 验证 SSH 主机公钥状态机、凭据延迟解密和稳定异常映射。
@@ -327,6 +328,44 @@ class ServerSshServiceTests {
         assertEquals("password", history.getAuthType());
         assertEquals(25L, history.getDurationMs());
         assertNotNull(history.getTestedAt());
+    }
+
+    /** 验证成功测试的历史写入失败时仍返回真实连接结果。 */
+    @Test
+    void successfulTestShouldReturnConnectedWhenHistoryInsertFails() {
+        ServerEntity server = passwordServer(true);
+        when(serverMapper.selectActiveServerSshById(SERVER_ID)).thenReturn(server);
+        when(connectionTester.testPassword(
+                eq(HOST), eq(PORT), eq("operator"), eq(ALGORITHM), eq(FIRST_FINGERPRINT), any()))
+                .thenReturn(new SshConnectionTester.SshConnectionResult(ALGORITHM, FIRST_FINGERPRINT, 25L));
+        when(sshTestHistoryMapper.insert(any(SshTestHistoryEntity.class)))
+                .thenThrow(new DataAccessResourceFailureException("database unavailable"));
+
+        SshTestVo result = serverSshService.testConnection(SERVER_ID);
+
+        assertEquals(true, result.isConnected());
+        assertEquals(ALGORITHM, result.getHostKeyAlgorithm());
+        assertEquals(FIRST_FINGERPRINT, result.getHostKeyFingerprint());
+        assertEquals(25L, result.getDurationMs());
+        verify(sshTestHistoryMapper).insert(any(SshTestHistoryEntity.class));
+    }
+
+    /** 验证认证失败的历史写入失败时仍保留原认证失败错误码。 */
+    @Test
+    void authenticationFailureShouldSurviveHistoryInsertFailure() {
+        ServerEntity server = passwordServer(true);
+        when(serverMapper.selectActiveServerSshById(SERVER_ID)).thenReturn(server);
+        when(connectionTester.testPassword(
+                eq(HOST), eq(PORT), eq("operator"), eq(ALGORITHM), eq(FIRST_FINGERPRINT), any()))
+                .thenThrow(new SshConnectionException(SshConnectionException.Category.AUTHENTICATION_FAILED));
+        when(sshTestHistoryMapper.insert(any(SshTestHistoryEntity.class)))
+                .thenThrow(new DataAccessResourceFailureException("database unavailable"));
+
+        BusinessException exception = assertThrows(
+                BusinessException.class, () -> serverSshService.testConnection(SERVER_ID));
+
+        assertEquals(ErrorCode.SSH_AUTHENTICATION_FAILED, exception.getErrorCode());
+        verify(sshTestHistoryMapper).insert(any(SshTestHistoryEntity.class));
     }
 
     /** 验证连接失败会留痕失败历史（含错误码）后继续抛出映射后的业务异常。 */
