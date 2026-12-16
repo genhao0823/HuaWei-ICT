@@ -9,10 +9,11 @@ import (
 )
 
 func TestExecutorRejectsUnregisteredInstance(t *testing.T) {
-	exec := NewExecutor("", []Instance{{Kind: "postgres", InstancePath: "/srv/cloide/orders-pg"}})
+	root := t.TempDir()
+	exec := NewExecutor("", []Instance{{Kind: "postgres", InstancePath: filepath.Join(root, "orders-pg")}})
 	result := exec.Execute(context.Background(), Request{
 		ID: testOperationID, Project: 50, Action: "backup", Kind: "postgres", Mode: "logical",
-		InstancePath: "/srv/cloide/other-pg", ArchivePath: "/mnt/backup/x",
+		InstancePath: filepath.Join(root, "other-pg"), ArchivePath: filepath.Join(root, "backup", "x"),
 		Deadline: "2026-12-01T11:00:00Z",
 	})
 	if result.Status != "failed" || result.Output != "instance is not registered on this node" {

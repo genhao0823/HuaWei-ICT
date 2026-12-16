@@ -13,11 +13,13 @@ import (
 
 const testOperationID = "8aff7ee7-b9b1-44b0-89a3-a4e4a1a080bb"
 
-func envelope() Request {
+func envelope(t *testing.T) Request {
+	t.Helper()
+	root := t.TempDir()
 	return Request{
 		ID: testOperationID, Project: 50, Action: "restore", Kind: "postgres", Mode: "pitr",
-		InstancePath: "/srv/cloide/orders-pg", ArchivePath: "/mnt/backup/pg-wal",
-		TargetPath: "/srv/cloide/orders-pg-verify", BaseID: "base-1", PointName: "after_payment",
+		InstancePath: filepath.Join(root, "orders-pg"), ArchivePath: filepath.Join(root, "backup", "pg-wal"),
+		TargetPath: filepath.Join(root, "orders-pg-verify"), BaseID: "base-1", PointName: "after_payment",
 		Deadline: time.Now().UTC().Add(time.Hour).Format(time.RFC3339),
 	}
 }
@@ -48,7 +50,7 @@ func TestAcceptRunsOnceAndReplaysLostReceipt(t *testing.T) {
 	})
 	defer m.Close()
 	m.Start()
-	req := envelope()
+	req := envelope(t)
 	if err := m.Accept(req); err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +86,7 @@ func TestAcceptRunsOnceAndReplaysLostReceipt(t *testing.T) {
 
 func TestRestartWithoutResultReportsUncertain(t *testing.T) {
 	dir := t.TempDir()
-	req := envelope()
+	req := envelope(t)
 	ledger := recordDirectory(dir, "wss://control.example", 2)
 	if err := os.MkdirAll(ledger, 0700); err != nil {
 		t.Fatal(err)
