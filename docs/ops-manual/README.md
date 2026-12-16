@@ -6,6 +6,8 @@
 
 | 任务 | 对应手册 |
 |---|---|
+| 选择受支持工具链、判断升级兼容窗口与现场测试边界 | [支持矩阵与兼容窗口](../tech-summary/支持矩阵与兼容窗口.md) |
+| 核验两台测试机、隔离目录、升级/灾备及双实例接管 | [双机联调与环境核验手册](双机联调与环境核验手册.md) |
 | 安装 Java 中控、Agent 与开发节点，核对候选归档 | [候选版安装与核验](发行候选版构建与核验.md) |
 | 配置项目身份、仓库绑定、用户工作区与编码节点 | [企业 OIDC](企业OIDC登录.md) · [GitHub App](../ops/github-app-repositories.md) · [云 IDE](../../deploy/workspace/README.md) · [Pi 节点](../../worker/README.md) |
 | 派发固定提交测试、处理未知结果、发布与回滚 | [节点作业协议](../protocol/node-jobs-v1.md) · [签名发布执行器](../../deploy/release/README.md) |
