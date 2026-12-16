@@ -1,13 +1,23 @@
 package cloide.server.module.coding;
 
 import cloide.server.common.ApiResponse;
+import cloide.server.common.sse.ProjectEventStreamManager;
+import cloide.server.common.sse.SseCursor;
+import cloide.server.security.AuthenticatedUser;
+import jakarta.servlet.DispatcherType;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.util.List;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.MediaType;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 @RestController
 @Validated
@@ -15,6 +25,12 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/projects/{projectId}/coding-tasks")
 public class CodingController {
     private final CodingService service;
+    private ProjectEventStreamManager streams;
+
+    @Autowired
+    void attachEventStream(ProjectEventStreamManager streams) {
+        this.streams = streams;
+    }
 
     public record Create(@NotNull UUID requestId, @Positive long serverId,
             @Pattern(regexp="[A-Za-z0-9][A-Za-z0-9._-]{0,63}") String repository,
@@ -49,6 +65,18 @@ public class CodingController {
     public ApiResponse<List<CodingService.Event>> events(@PathVariable long projectId, @PathVariable UUID taskId,
             @RequestParam(defaultValue="0") @Min(0) int after) {
         return ApiResponse.success(service.events(projectId, taskId, after));
+    }
+
+    @GetMapping(value = "/{taskId}/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter stream(@PathVariable long projectId, @PathVariable UUID taskId,
+            @RequestParam(defaultValue = "0") @Min(0) int after,
+            @RequestHeader(value = "Last-Event-ID", required = false) String lastEventId,
+            @AuthenticationPrincipal AuthenticatedUser user, HttpServletRequest request, HttpServletResponse response) {
+        if (request.getDispatcherType() == DispatcherType.ASYNC) {
+            return null;
+        }
+        int cursor = SseCursor.integer(lastEventId, after);
+        return streams.open(user.id(), projectId, response, service.stream(projectId, taskId, cursor));
     }
 
     @GetMapping("/{taskId}/subtasks")

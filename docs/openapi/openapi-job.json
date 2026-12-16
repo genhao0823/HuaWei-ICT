@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "项目节点作业",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "description": ""
   },
   "security": [
@@ -287,6 +287,139 @@
           },
           "409": {
             "description": "幂等请求与现有作业冲突"
+          }
+        }
+      }
+    },
+    "/api/projects/{projectId}/runs/{jobId}/stream": {
+      "get": {
+        "operationId": "streamProjectRunEvents",
+        "summary": "订阅作业状态事件、日志分段与终态",
+        "description": "建立连接前校验项目只读权限和作业归属。afterEventSeq、afterLogSeq 分别与 Last-Event-ID 中的 eventSeq、logSeq 取最大值，只补读 seq 大于对应游标的事件和日志。游标严格采用 e:<eventSeq>,l:<logSeq> 格式，两个分量均为非负十进制数且不得溢出 long/int；非法 query 或 header 返回 40002。",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "jobId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "afterEventSeq",
+            "in": "query",
+            "required": false,
+            "description": "已接收的最大 RunEvent.seq，与 Last-Event-ID 的 eventSeq 分量取最大值",
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "afterLogSeq",
+            "in": "query",
+            "required": false,
+            "description": "已接收的最大 LogLine.seq，与 Last-Event-ID 的 logSeq 分量取最大值",
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "description": "浏览器自动回送的最新游标；必须完整匹配 e:<eventSeq>,l:<logSeq>，允许十进制前导零",
+            "schema": {
+              "type": "string",
+              "pattern": "^e:[0-9]+,l:[0-9]+$",
+              "example": "e:7,l:9"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "SSE 连接建立成功。run.event 的 data 为 RunEvent，run.log 的 data 为 LogLine，run.terminal 的 data 为 ProjectRun，三者的 id 都是当时的 e:<eventSeq>,l:<logSeq> 游标。revoked 无 id，data={\"reason\":\"access_revoked\"}；reconnect 的 id 为最新游标，data={\"cursor\":\"e:<eventSeq>,l:<logSeq>\"}；到达连接期限时发送 reconnect 并关闭，由客户端自动续接。空闲时发送 heartbeat 注释，注释不推进游标。",
+            "headers": {
+              "Cache-Control": {
+                "description": "禁止缓存和代理变换，固定为 no-cache, no-transform",
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-cache, no-transform"]
+                }
+              },
+              "X-Accel-Buffering": {
+                "description": "禁止 Nginx 缓冲，固定为 no",
+                "schema": {
+                  "type": "string",
+                  "enum": ["no"]
+                }
+              }
+            },
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string",
+                  "description": "持续的 SSE 线文本，不是 ApiResponse 或单个 JSON 文档；业务 data 以 JSON 编码"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "建立事件流前返回标准 JSON 错误：参数或游标非法（40002）"
+          },
+          "401": {
+            "description": "建立事件流前返回标准 JSON 错误：需要登录（40100）"
+          },
+          "403": {
+            "description": "建立事件流前返回标准 JSON 错误：当前用户无项目只读权限（40300）；建立后撤权改用 revoked 帧关闭"
+          },
+          "404": {
+            "description": "建立事件流前返回标准 JSON 错误：作业不存在或不属于路径中的项目（40400）"
+          },
+          "429": {
+            "description": "建立事件流前返回标准 JSON 错误：全局或单用户 SSE 活跃连接达到上限（42910，SSE_CONNECTION_LIMIT_REACHED）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": {
+                      "type": "integer",
+                      "enum": [42910]
+                    },
+                    "message": {
+                      "type": "string",
+                      "enum": ["SSE connection limit reached"]
+                    },
+                    "data": {
+                      "nullable": true,
+                      "description": "固定为 null"
+                    }
+                  }
+                },
+                "example": {
+                  "code": 42910,
+                  "message": "SSE connection limit reached",
+                  "data": null
+                }
+              }
+            }
           }
         }
       }

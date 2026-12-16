@@ -33,6 +33,23 @@ public class ProjectAccess {
         role(projectId);
     }
 
+    /**
+     * 供没有 SecurityContext 的长连接调度线程复核实时读取权限。
+     * 用户记录不存在、审核被撤回、角色失效或普通用户被移出项目时都返回 false；
+     * 查询只返回数量，不把账号字段或数据库细节带进公开事件帧。
+     */
+    public boolean canRead(long userId, long projectId) {
+        Integer count = jdbc.queryForObject("""
+                SELECT COUNT(1)
+                FROM users u
+                JOIN projects p ON p.id = ?
+                LEFT JOIN project_members m ON m.project_id = p.id AND m.user_id = u.id
+                WHERE u.id = ? AND u.review_status = 'approved'
+                  AND (u.role = 'admin' OR (u.role = 'user' AND m.user_id IS NOT NULL))
+                """, Integer.class, projectId, userId);
+        return count != null && count > 0;
+    }
+
     public void requireOwner(long projectId) {
         if (!manages(projectId)) {
             throw new BusinessException(ErrorCode.FORBIDDEN);

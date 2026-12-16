@@ -1,6 +1,7 @@
 package cloide.server.security;
 
 import cloide.server.module.auth.mapper.UserMapper;
+import jakarta.servlet.DispatcherType;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
@@ -90,6 +91,9 @@ public class SecurityConfig {
                         .authenticationEntryPoint(securityErrorHandler)
                         .accessDeniedHandler(securityErrorHandler))
                 .authorizeHttpRequests(registry -> {
+                    // SseEmitter 完成、超时或错误后的分派不再重新执行业务控制器。
+                    // 只放开 ASYNC；原始 REQUEST 仍必须逐项通过下方认证与授权规则。
+                    registry.dispatcherTypeMatchers(DispatcherType.ASYNC).permitAll();
                     if (projectIsolation) {
                         // 旧客户端读取的是全实例数据。普通成员使用带项目 ID 的受权入口。
                         registry.requestMatchers("/api/servers", "/api/servers/**", "/api/alerts/**",

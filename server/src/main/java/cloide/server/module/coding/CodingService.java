@@ -2,6 +2,9 @@ package cloide.server.module.coding;
 
 import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
+import cloide.server.common.sse.ProjectEventStreamManager;
+import cloide.server.common.sse.ProjectEventStreamManager.Poll;
+import cloide.server.common.sse.ProjectEventStreamManager.StreamEvent;
 import cloide.server.module.project.service.ProjectAccess;
 import cloide.server.module.server.service.ServerDrains;
 import cloide.server.module.gateway.ModelGatewayService;
@@ -236,6 +239,33 @@ public class CodingService {
         get(projectId,id);
         return jdbc.query("SELECT seq,event_json FROM project_coding_events WHERE task_id=? AND seq>? ORDER BY seq LIMIT 64",
                 (rs,i)->new Event(rs.getInt(1),parse(rs.getString(2))),id.toString(),after);
+    }
+
+    /** 接口首查完成项目与任务归属；后续每轮仍由流管理器复核显式 userId。 */
+    public ProjectEventStreamManager.Source stream(long projectId, UUID id, int after) {
+        get(projectId, id);
+        return new ProjectEventStreamManager.Source() {
+            private int cursor = after;
+
+            @Override
+            public Poll poll() {
+                Task task = lookup(projectId, id, false).task();
+                List<Event> events = jdbc.query(
+                        "SELECT seq,event_json FROM project_coding_events WHERE task_id=? AND seq>? ORDER BY seq LIMIT 64",
+                        (rs, row) -> new Event(rs.getInt("seq"), parse(rs.getString("event_json"))),
+                        id.toString(), cursor);
+                List<StreamEvent> frames = new java.util.ArrayList<>(events.size());
+                for (Event event : events) {
+                    cursor = event.seq();
+                    frames.add(new StreamEvent("coding.event", Integer.toString(cursor), event));
+                }
+                String cursorText = Integer.toString(cursor);
+                if (OUTCOMES.contains(task.status()) && events.size() < 64 && cursor >= task.lastSeq()) {
+                    return Poll.terminal(cursorText, frames, "coding.terminal", task);
+                }
+                return Poll.next(cursorText, frames);
+            }
+        };
     }
     private JsonNode parse(String source) {
         try { return json.readTree(source); } catch (JsonProcessingException invalid) { throw new IllegalStateException(invalid); }

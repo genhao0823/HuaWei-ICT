@@ -2,6 +2,9 @@ package cloide.server.module.release;
 
 import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
+import cloide.server.common.sse.ProjectEventStreamManager;
+import cloide.server.common.sse.ProjectEventStreamManager.Poll;
+import cloide.server.common.sse.ProjectEventStreamManager.StreamEvent;
 import cloide.server.config.AppProperties;
 import cloide.server.module.project.service.ProjectAccess;
 import cloide.server.module.server.service.ServerDrains;
@@ -263,6 +266,38 @@ public class ReleaseService {
         scoped(project, env, id);
         return jdbc.query("SELECT * FROM release_events WHERE release_id=? ORDER BY seq",
                 new DataClassRowMapper<>(Event.class), id);
+    }
+
+    /** 终态或 queued/applying 之外的实际状态均允许补完审计事件后立即关闭。 */
+    public ProjectEventStreamManager.Source stream(long project, String env, String id, long after) {
+        if (!Set.of("dev", "test", "prod").contains(env)) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST_PARAMETER);
+        }
+        access.requireRead(project);
+        scoped(project, env, id);
+        return new ProjectEventStreamManager.Source() {
+            private long cursor = after;
+
+            @Override
+            public Poll poll() {
+                Release release = scoped(project, env, id);
+                List<Event> events = jdbc.query("""
+                        SELECT seq,status,actor_type,actor_id,detail,created_at FROM release_events
+                        WHERE release_id=? AND seq>? ORDER BY seq LIMIT 64
+                        """, new DataClassRowMapper<>(Event.class), id, cursor);
+                List<StreamEvent> frames = new ArrayList<>(events.size());
+                for (Event event : events) {
+                    cursor = event.seq();
+                    frames.add(new StreamEvent("release.event", Long.toString(cursor), event));
+                }
+                String cursorText = Long.toString(cursor);
+                boolean active = "queued".equals(release.status()) || "applying".equals(release.status());
+                if (!active && events.size() < 64) {
+                    return Poll.terminal(cursorText, frames, "release.terminal", release);
+                }
+                return Poll.next(cursorText, frames);
+            }
+        };
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
