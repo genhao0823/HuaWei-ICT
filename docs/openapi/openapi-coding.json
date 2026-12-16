@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "工程编码任务与 Pi 节点",
-    "version": "1.2.0"
+    "version": "1.3.0"
   },
   "paths": {
     "/api/projects/{projectId}/coding-tasks": {
@@ -305,6 +305,132 @@
           },
           "409": {
             "description": "任务状态、幂等键或授权摘要冲突"
+          }
+        }
+      }
+    },
+    "/api/projects/{projectId}/coding-tasks/{taskId}/stream": {
+      "get": {
+        "operationId": "streamCodingEvents",
+        "summary": "订阅编码任务事件与终态",
+        "description": "建立连接前校验项目只读权限和任务归属。起始游标取 after 与 Last-Event-ID 中的较大值，只补读 seq 大于游标的事件。after 与 header 均为非负十进制整数且不得溢出 int；非法 query 或 header 返回 40002。",
+        "security": [
+          {
+            "UserJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "taskId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "description": "已接收的最大 Event.seq，与 Last-Event-ID 的十进制值取最大值",
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "description": "浏览器自动回送的非负十进制游标，允许前导零，数值须在有符号 int 范围内",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9]+$",
+              "example": "42"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "SSE 连接建立成功。coding.event 的 data 为 Event（包含 seq 和 event: Payload），coding.terminal 的 data 为 Task；两类帧的 id 都是当前十进制事件游标。revoked 无 id，data={\"reason\":\"access_revoked\"}；reconnect 的 id 为最新游标，data={\"cursor\":\"<最新十进制游标>\"}；到达连接期限时发送 reconnect 并关闭，由客户端自动续接。空闲时发送 heartbeat 注释，注释不推进游标。",
+            "headers": {
+              "Cache-Control": {
+                "description": "禁止缓存和代理变换，固定为 no-cache, no-transform",
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-cache, no-transform"]
+                }
+              },
+              "X-Accel-Buffering": {
+                "description": "禁止 Nginx 缓冲，固定为 no",
+                "schema": {
+                  "type": "string",
+                  "enum": ["no"]
+                }
+              }
+            },
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string",
+                  "description": "持续的 SSE 线文本，不是 ApiResponse 或单个 JSON 文档；业务 data 以 JSON 编码"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "建立事件流前返回标准 JSON 错误：参数或游标非法（40002）"
+          },
+          "401": {
+            "description": "建立事件流前返回标准 JSON 错误：缺少有效凭据（40100）"
+          },
+          "403": {
+            "description": "建立事件流前返回标准 JSON 错误：当前用户无项目只读权限（40300）；建立后撤权改用 revoked 帧关闭"
+          },
+          "404": {
+            "description": "建立事件流前返回标准 JSON 错误：编码任务不存在或不属于路径中的项目（40400）"
+          },
+          "429": {
+            "description": "建立事件流前返回标准 JSON 错误：全局或单用户 SSE 活跃连接达到上限（42910，SSE_CONNECTION_LIMIT_REACHED）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["code", "message", "data"],
+                  "properties": {
+                    "code": {
+                      "type": "integer",
+                      "enum": [42910]
+                    },
+                    "message": {
+                      "type": "string",
+                      "enum": ["SSE connection limit reached"]
+                    },
+                    "data": {
+                      "nullable": true,
+                      "description": "固定为 null"
+                    }
+                  }
+                },
+                "example": {
+                  "code": 42910,
+                  "message": "SSE connection limit reached",
+                  "data": null
+                }
+              }
+            }
           }
         }
       }

@@ -53,6 +53,8 @@ public enum ErrorCode {
     MODEL_GATEWAY_BUDGET_EXHAUSTED(42908, "model gateway task budget exhausted", HttpStatus.TOO_MANY_REQUESTS),
     // Monitor ticket 待消费表仍有未过期条目且达到容量上限；与其它业务限流码保持独立。
     MONITOR_TICKET_LIMIT_REACHED(42909, "monitor ticket capacity reached", HttpStatus.TOO_MANY_REQUESTS),
+    // 浏览器 SSE 全局或单用户长连接配额已满。释放连接后可以立即重试。
+    SSE_CONNECTION_LIMIT_REACHED(42910, "SSE connection limit reached", HttpStatus.TOO_MANY_REQUESTS),
     INTERNAL_SERVER_ERROR(50000, "internal server error", HttpStatus.INTERNAL_SERVER_ERROR),
     DATABASE_ERROR(50001, "database error", HttpStatus.INTERNAL_SERVER_ERROR),
     SSH_CONNECTION_FAILED(50002, "ssh connection failed", HttpStatus.BAD_GATEWAY),

@@ -2,6 +2,10 @@ package cloide.server.module.job;
 
 import cloide.server.common.BusinessException;
 import cloide.server.common.ErrorCode;
+import cloide.server.common.sse.ProjectEventStreamManager;
+import cloide.server.common.sse.ProjectEventStreamManager.Poll;
+import cloide.server.common.sse.ProjectEventStreamManager.StreamEvent;
+import cloide.server.common.sse.SseCursor;
 import cloide.server.module.project.service.ProjectAccess;
 import cloide.server.module.repository.MergeBuildService;
 import cloide.server.module.system.ClusterInstanceIdentity;
@@ -10,6 +14,7 @@ import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.ArrayList;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -144,6 +149,45 @@ public class ProjectRunService {
     public List<ProjectRunStore.RunEvent> events(long projectId, String jobId) {
         read(projectId, jobId);
         return store.events(jobId);
+    }
+
+    /**
+     * 先按当前登录态检查项目与作业归属，再返回不依赖登录态的共享数据库读取器。
+     * 每帧的另一半游标只包含此前已经发给浏览器的事件，避免断线后越过未发日志。
+     */
+    public ProjectEventStreamManager.Source stream(long projectId, String jobId, SseCursor.RunCursor initial) {
+        read(projectId, jobId);
+        return new ProjectEventStreamManager.Source() {
+            private long eventCursor = initial.eventSeq();
+            private int logCursor = initial.logSeq();
+
+            @Override
+            public Poll poll() {
+                ProjectRun run = store.read(projectId, jobId);
+                List<ProjectRunStore.RunEvent> events = store.eventsIncremental(jobId, eventCursor);
+                List<ProjectRunStore.LogLine> logs = store.logsIncremental(jobId, logCursor);
+                List<StreamEvent> frames = new ArrayList<>(events.size() + logs.size());
+                int eventLogCursor = logCursor;
+                for (ProjectRunStore.RunEvent event : events) {
+                    eventCursor = event.seq();
+                    frames.add(new StreamEvent("run.event", cursor(eventCursor, eventLogCursor), event));
+                }
+                for (ProjectRunStore.LogLine log : logs) {
+                    logCursor = log.seq();
+                    frames.add(new StreamEvent("run.log", cursor(eventCursor, logCursor), log));
+                }
+                String cursor = cursor(eventCursor, logCursor);
+                boolean caughtUp = events.size() < 64 && logs.size() < 64;
+                if (ProjectRun.TERMINAL.contains(run.status()) && caughtUp) {
+                    return Poll.terminal(cursor, frames, "run.terminal", run);
+                }
+                return Poll.next(cursor, frames);
+            }
+
+            private String cursor(long event, long log) {
+                return "e:" + event + ",l:" + log;
+            }
+        };
     }
 
     /**

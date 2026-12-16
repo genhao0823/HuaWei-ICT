@@ -95,7 +95,7 @@ function findControllerFiles(directory) {
   return files
 }
 
-/** 从项目当前使用的简单 Mapping 注解提取实际 HTTP 方法和路径。 */
+/** 从项目使用的 Mapping 注解提取路径；允许 value= 与 produces 等其它声明参数。 */
 function collectControllerOperations() {
   const operations = new Set()
   for (const file of findControllerFiles(CONTROLLER_DIR)) {
@@ -105,7 +105,7 @@ function collectControllerOperations() {
     const classPrefix = source.slice(0, classIndex)
     const baseMatches = [...classPrefix.matchAll(/@RequestMapping\(\s*"([^"]*)"\s*\)/g)]
     const basePath = baseMatches.at(-1)?.[1] || ''
-    const mappingPattern = /@(Get|Post|Put|Delete|Patch)Mapping(?:\(\s*"([^"]*)"\s*\))?/g
+    const mappingPattern = /@(Get|Post|Put|Delete|Patch)Mapping(?:\(\s*(?:value\s*=\s*)?"([^"]*)"(?:\s*,[^)]*)?\s*\))?/g
     for (const match of source.slice(classIndex).matchAll(mappingPattern)) {
       const method = match[1].toUpperCase()
       const path = `${basePath}${match[2] || ''}` || '/'

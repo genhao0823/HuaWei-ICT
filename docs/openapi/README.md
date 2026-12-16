@@ -38,7 +38,9 @@
 | `openapi-system.json` | 系统健康 / 就绪探针 / RabbitMQ consumers 与 queues / 恢复账本 / 中控实例心跳与失效实例清理 / 工作区路由只读列表 / 数据库凭据热重载 / 凭据主密钥多版本轮换与存量重加密 / 统一审计检索与合规导出（公开 + ROLE_ADMIN） | 16 路径 / 16 端点操作 |
 | [openapi-workspace.json](openapi-workspace.json) | 浏览器工作区登记、入场票据、网关会话/鉴权/路由查询、工作区生命周期与节点回执 | 13 路径 / 14 端点操作 |
 | `openapi-auth.json` | 首管理员初始化状态查询 / 注册（待初始化时须一次性初始化令牌）/ 登录 / 当前用户 / 登出 | 5 路径 / 5 端点操作 |
-| [openapi-coding.json](openapi-coding.json) | 项目编码任务（含父子任务与直属子任务查询）、逐次审批、按游标查询与节点出站收发 | 8 路径 / 9 端点操作 |
+| [openapi-job.json](openapi-job.json) | 项目节点作业、状态事件、步骤、日志、取消、环境作业配额与日志保留策略，以及状态/日志/终态 SSE 订阅 | 9 路径 / 13 端点操作 |
+| [openapi-coding.json](openapi-coding.json) | 项目编码任务（含父子任务与直属子任务查询）、逐次审批、按游标查询、事件 SSE 订阅与节点出站收发 | 9 路径 / 10 端点操作 |
+| [openapi-release.json](openapi-release.json) | 项目制品、发布、回滚、审计证据、溯源、配置、运行观测和滚动发布批次，以及发布事件 SSE 订阅 | 25 路径 / 32 端点操作 |
 | [openapi-gateway.json](openapi-gateway.json) | 项目编码模型网关策略、API Key 轮换审计、任务用量与 OpenAI 兼容代理出口 | 5 路径 / 6 端点操作 |
 | [openapi-oidc.json](openapi-oidc.json) | 可选企业登录、PKCE 回调、受管本地账号映射及目录组到项目角色映射 | 5 路径 / 8 端点操作 |
 | `openapi-admin.json` | 管理员用户分页/搜索与单个、批量审核（ROLE_ADMIN） | 5 |
@@ -50,6 +52,8 @@
 | [openapi-acceptance.json](openapi-acceptance.json) | 需求级企业签收：以合并运行为锚点汇总入口来源、PR、审批、测试、制品与发布证据，签收时冻结 | 3 路径 / 4 端点操作 |
 
 2026-11-12 的 17 份契约合计 102 条不同路径、122 个端点操作。2026-12-01 增加 `openapi-middleware.json`（3 路径 / 5 端点操作）、`openapi-acceptance.json`（3 路径 / 4 端点操作）与 `openapi-gateway.json`（3 路径 / 4 端点操作）。2026-12-16 `openapi-coding.json` 升 1.2.0：`Create` 增加可选 `parentTaskId` 并说明缺省继承与禁止放宽（403），`Task` 增加可空 `parentTaskId`，新增 `GET /api/projects/{projectId}/coding-tasks/{taskId}/subtasks`（`listCodingSubtasks`），文件计数为 8 路径 / 9 端点操作；规则见[编码子任务权限收窄与继承](../plans/20261216-编码子任务权限收窄与继承.md)。2026-12-16 `openapi-release.json` 升 1.3.0：新增多节点滚动发布批次 5 个端点（`createReleaseBatch`、`listReleaseBatches`、`getReleaseBatch`、`advanceReleaseBatch`、`cancelReleaseBatch`）与 `ReleaseBatchCreate`、`ReleaseBatch`、`ReleaseBatchTarget`、`BatchConflict`、`TargetInflight` schemas，文件计数为 24 路径 / 31 端点操作；规则见[多节点滚动发布批次编排](../plans/20261216-多节点滚动发布批次编排.md)。2026-12-16 `openapi-operations.json` 升 1.1.0：新增项目运行观测保留策略 `GET`/`PUT`/`DELETE /api/projects/{projectId}/observation-retention`（`getProjectObservationRetention`、`setProjectObservationRetention`、`clearProjectObservationRetention`）与 `ObservationRetention`、`ObservationRetentionUpdate` schemas；规则见[运行观测数据保留清理策略](../plans/20261216-运行观测数据保留清理策略.md)。2026-12-16 `openapi-workspace.json` 增加 `GET /api/workspace-gateway/route`（`resolveWorkspaceRoute`）与 `WorkspaceRoute` schema，`openapi-system.json` 增加 `GET /api/admin/cluster/workspace-routes`（`listClusterWorkspaceRoutes`）并同步 `ClusterInstance.workspaceRoutes`、`ClusterInstanceEviction.removedWorkspaceRoutes` 与 `RecoveryLedger.workspaceRoutes`。运行 `node scripts/check-openapi.mjs` 检查 JSON、引用和当前 Java Controller 的双向映射。未来客户端可用这些独立于框架的契约生成项目、节点、作业、日志和发布类型；前端框架由项目负责人选定。上表中原管理与监控接口沿用早期版本，新增工程接口按页首链接进入。真实浏览器、跨机节点执行、恢复与发布结果见[实施与验证记录](../logs/20261112-企业平台实施与验证.md)。
+
+2026-12-16 新增浏览器 SSE 事件流：`openapi-job.json` 升 1.2.0（9 路径 / 13 端点操作），`openapi-coding.json` 升 1.3.0（9 路径 / 10 端点操作），`openapi-release.json` 升 1.4.0（25 路径 / 32 端点操作）；全仓 20 份契约由 182 条不同路径、227 个端点操作增加到 **185 条不同路径、230 个端点操作**。协议见[浏览器 SSE 事件流](../protocol/browser-sse-event-stream.md)。
 
 ## 端点索引
 
@@ -202,6 +206,7 @@ AI 错误码已由 Java 主线定稿（`ErrorCode.java`）：`42906` AI 限流�
 | 42904 | terminal message limit reached | 终端控制消息限流 |
 | 42905 | login rate limit reached | 登录/注册防滥用限流（独立计数），响应 HTTP 429 并带 Retry-After |
 | 42906 | AI rate limit reached | AI 按管理员窗口限流 / 按天 token 预算耗尽 / 全局并发上限（HTTP 429） |
+| 42910 | SSE connection limit reached | 全局或单用户 SSE 活跃连接达到上限，建流前返回 HTTP 429 与标准 JSON 错误 |
 | 50000 | internal server error | 兜底 |
 | 50001 | database error | 数据库异常 |
 | 50002 | ssh connection failed | SSH 连接失败 |
@@ -219,6 +224,22 @@ AI 错误码已由 Java 主线定稿（`ErrorCode.java`）：`42906` AI 限流�
 - 认证/管理员模块与系统健康/就绪端点（`/api/health`、`/api/ready`）使用 camelCase（如 `reviewStatus`、`createdAt`）。
 - 服务器/Agent/指标/告警/终端/命令/AI 模块，以及 system 域 RabbitMQ 运维快照端点（`/api/system/rabbitmq/*`，如 `warn_threshold`、`failure_rate`）使用 snake_case（如 `ssh_host`、`agent_id`、`collected_at`）；admin 域批量审核结果的 `failed_ids` 为 snake_case 例外（前端已消费，保留）。
 - `ApiResponse` 统一信封：`{ code, message, data }`。
+
+## 浏览器实时 SSE 事件流
+
+三个端点均返回持续 `text/event-stream`，而非 `ApiResponse` 或一次性 JSON 数组；协议与帧示例见[浏览器 SSE 事件流](../protocol/browser-sse-event-stream.md)。
+
+| 方法 | 路径 | operationId | 业务事件与终态 |
+|---|---|---|---|
+| GET | `/api/projects/{projectId}/runs/{jobId}/stream` | `streamProjectRunEvents` | `run.event`（`RunEvent`）、`run.log`（`LogLine`）、`run.terminal`（`ProjectRun`） |
+| GET | `/api/projects/{projectId}/coding-tasks/{taskId}/stream` | `streamCodingEvents` | `coding.event`（`Event`，内含 `Payload`）、`coding.terminal`（`Task`） |
+| GET | `/api/projects/{projectId}/environments/{environment}/releases/{releaseId}/stream` | `streamReleaseEvents` | `release.event`（`ReleaseEvent`）、`release.terminal`（`Release`） |
+
+- 作业流 query 为 `afterEventSeq`（long）与 `afterLogSeq`（int），两者均须非负且缺省为 0；`Last-Event-ID` 必须严格采用 `e:<eventSeq>,l:<logSeq>`，两个游标分量分别取 query 与 header 的最大值。业务事件和终态的 SSE `id` 使用同一格式。
+- 编码与发布流 query 均为 `after`（分别 int、int64），须非负且缺省为 0；`Last-Event-ID` 为同类型的非负十进制数，起始游标取二者较大值；业务事件和终态的 SSE `id` 为当前十进制游标。
+- 三类流均在权限撤销后发送无 `id` 的 `revoked`，data 为 `{"reason":"access_revoked"}` 并关闭；连接期限到达时发送 `reconnect`，`id` 为最新游标，data 为 `{"cursor":"<最新游标字符串>"}` 后关闭，供客户端续接；空闲心跳为 `heartbeat` 注释，不推进游标。
+- 成功响应固定带 `Cache-Control: no-cache, no-transform` 和 `X-Accel-Buffering: no`。建流前的非法游标、认证、授权、资源归属和并发配额失败分别使用标准 JSON 错误 `40002/40100/40300/40400/42910`；建流后的权限撤销不改写 HTTP 状态。
+- 429 JSON 固定为 `code=42910`、`message="SSE connection limit reached"`、`data=null`，不返回 `Retry-After`。
 
 ## WebSocket 协议
 

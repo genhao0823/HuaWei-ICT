@@ -251,6 +251,13 @@ class ProjectRunStore {
                 """, (rs, n) -> new LogLine(rs.getInt("seq"), rs.getString("log_text")), jobId, after);
     }
 
+    List<LogLine> logsIncremental(String jobId, int after) {
+        return jdbc.query("""
+                SELECT seq, log_text FROM project_run_logs
+                WHERE job_id = ? AND seq > ? ORDER BY seq LIMIT 64
+                """, (rs, n) -> new LogLine(rs.getInt("seq"), rs.getString("log_text")), jobId, after);
+    }
+
     void append(String jobId, int seq, String text) {
         jdbc.update("INSERT INTO project_run_logs (job_id, seq, log_text) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE seq = seq",
                 jobId, seq, text);
@@ -300,6 +307,13 @@ class ProjectRunStore {
                 SELECT seq, kind, detail, recorded_at FROM project_run_events
                 WHERE job_id = ? ORDER BY seq LIMIT 32
                 """, EVENT, jobId);
+    }
+
+    List<RunEvent> eventsIncremental(String jobId, long after) {
+        return jdbc.query("""
+                SELECT seq, kind, detail, recorded_at FROM project_run_events
+                WHERE job_id = ? AND seq > ? ORDER BY seq LIMIT 64
+                """, EVENT, jobId, after);
     }
 
     /**

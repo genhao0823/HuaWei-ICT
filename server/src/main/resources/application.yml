@@ -73,6 +73,16 @@ mybatis-plus:
     map-underscore-to-camel-case: true
 
 cloide:
+  sse:
+    # 单个中控实例的全局与单用户浏览器长连接上限；任一维度超限返回 HTTP 429 / 42910。
+    max-concurrent: ${SSE_MAX_CONCURRENT:128}
+    max-per-user: ${SSE_MAX_PER_USER:8}
+    # 共享 MySQL 增量拉取周期。测试可缩小到 25ms；生产不宜无依据地缩短数据库轮询间隔。
+    poll-interval-ms: ${SSE_POLL_INTERVAL_MS:500}
+    # 空闲时发送 SSE 注释心跳（: heartbeat），阻止代理按空闲连接断开。
+    heartbeat-interval-seconds: ${SSE_HEARTBEAT_INTERVAL_SECONDS:15}
+    # 单流最长生命周期，到期发送 reconnect 与最后游标并正常关闭，由浏览器续读。
+    max-duration-seconds: ${SSE_MAX_DURATION_SECONDS:300}
   database:
     # 可选：平台数据库密码文件绝对路径。数据库账号改密并更新文件后，管理员调用
     # POST /api/admin/database-credentials/reload 让 HikariCP 热切换新密码并验证连接，无需重启。
