@@ -1,6 +1,6 @@
-# Pi 编码节点
+# 编码节点
 
-开发节点运行固定版本的 Pi SDK，使用企业配置的 OpenAI Chat Completions 兼容端点。每个任务生成独立 Git 索引、文件工作区、会话和 `changes.patch`。人工工作区原有未提交改动继续保存在原目录。
+开发节点支持 `pi` 与 `opencode` 两个引擎适配器，使用企业配置的 OpenAI Chat Completions 兼容端点。未配置 `engine` 时默认值仍是 `pi`。Pi 使用固定版本的官方 SDK；OpenCode 适配器仅使用 Node.js 24 内置能力，复用同一套受控工具，不额外安装或捆绑 OpenCode 上游程序。每个任务生成独立 Git 索引、文件工作区、引擎会话和 `changes.patch`。人工工作区原有未提交改动继续保存在原目录。
 
 ## 接入管理台
 
@@ -13,6 +13,7 @@
   "repository": "/srv/sources/orders",
   "ref": "refs/heads/main",
   "runDirectory": "/var/lib/cloide-pi/orders",
+  "engine": "pi",
   "files": ["README.md", "src/orders/Order.java"],
   "confirmFiles": ["src/orders/Order.java"],
   "modes": ["build", "guarded"],
@@ -20,6 +21,8 @@
   "modelUrl": "https://model.example.invalid/v1"
 }
 ```
+
+`engine` 只允许 `pi` 或 `opencode`，其他值在策略校验和任务启动时直接拒绝。两个适配器都请求 `modelUrl` 下的 `/chat/completions`；OpenCode 同一路径兼容 SSE 流式增量、分段 `tool_calls` 与普通 JSON 响应，并在每次请求重新读取当前任务令牌。引擎不能自行添加工具、规避文件审批或扩大源码白名单。
 
 节点接入文件把一个仓库别名绑定到一个项目、节点、策略及两个凭据文件。一个进程处理一个绑定，同一时刻执行一个任务。
 
@@ -54,6 +57,12 @@
 
 - 首帧使用 `{"type":"start","taskId":"<UUID>","baseSha":"<40位SHA>","prompt":"需求","mode":"build","plan":false}`。
 - `approval` 帧提供 `approvalId`、`path`、`content`、`beforeHash`、`afterHash`；确认后发送 `{"type":"decision","approvalId":"<对应UUID>","allow":true}`。发送 `{"type":"cancel"}` 或关闭输入会取消任务。
-- `finished` 返回 `status`、`baseSha`、`patchPath`。使用 `type: "resume"`、相同的任务 ID、基准与策略，在独立进程中续接既有 Pi 会话并还原已暂存文件。恢复只能保留或收窄原权限。异常终止遗留 `active.json` 时，管理员核对 PID、工作目录与进程确已退出后才能移除该任务的锁。
+- `finished` 返回 `status`、`baseSha`、`patchPath`。使用 `type: "resume"`、相同的任务 ID、基准、引擎与策略，在独立进程中续接既有会话并还原已暂存文件。恢复只能保留或收窄原权限，不能把 Pi 会话切换为 OpenCode 或反向切换，也不能新增/替换 `javaAnalysis` 的 JVM 或 classpath。旧版 Pi、无 Java 分析的 `authority.json` 可按兼容分支恢复，但不能借此换引擎或新增 Java 工具。Pi 使用 SDK 会话文件；OpenCode 历史保存于任务目录的 `sessions/opencode-session.jsonl`（创建权限 `0o600`），一个任务存在多个历史文件时拒绝猜测。沿用旧行为，进程在首次会话生成前退出后，`resume` 可作为初始化重试建立历史；这不等同于恢复了从未产生的上下文。异常终止遗留 `active.json` 时，管理员核对 PID、工作目录与进程确已退出后才能移除该任务的锁。
 
-执行 `npm test` 会启动只监听回环的模拟模型，使用真实 Pi SDK、Git 和子进程。SDK 来自 [Pi 官方仓库](https://github.com/earendil-works/pi)，依赖版本及完整性摘要见 [package-lock.json](package-lock.json)。
+## Java 工作区分析
+
+可选的 `javaAnalysis` 除原有 `query_java_symbols` 外，还会在计划与构建模式同时提供只读工具 `query_java_workspace`。后者接受 `symbol`、当前任务的 `baseSha`、可选 `includeDeps`（默认 `true`）及最多 32 个相对 `sourceRoots`，解析已物化任务工作树。返回中的每个符号都必须位于 `files` 白名单，且摘要与工具返回前重新读取的当前文件一致。不在白名单中的内部依赖会被替换为 `file: null`、`line: null`、`sourceSha256: null`、`external: true`、`outsidePolicy: true`，不会向模型泄露路径或摘要。
+
+分析器安装和 `--workspace --commit --deps` 命令行见[独立 Java 符号查询](java-analysis/README.md)。Java 工作区查询只描述源码结构，不运行项目代码，也不能替代编译、测试或目标企业仓库的真机验收。
+
+执行 `npm test` 会启动只监听回环的模拟模型，Pi DNS 用真实 SDK、Git 和子进程；同一契约断言也运行于 OpenCode 兼容适配器。Java 工作区包装使用本地脚本替身，纯 Node.js 24 CI 不依赖已编译分析器。真实 Java PSI 的独立测试命令见上述分析器说明。SDK 来自 [Pi 官方仓库](https://github.com/earendil-works/pi)，依赖版本及完整性摘要见 [package-lock.json](package-lock.json)。回环模型测试不是企业真实大模型验收。

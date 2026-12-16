@@ -18,6 +18,7 @@ function safePath(name) {
 }
 
 export function validatePolicy(p) {
+  if (!["pi","opencode"].includes(p?.engine ?? "pi")) throw new Error("unknown coding engine");
   if (!p || !path.isAbsolute(p.repository ?? "") || !path.isAbsolute(p.runDirectory ?? "") ||
       !/^refs\/heads\/[A-Za-z0-9_./-]+$/.test(p.ref) || p.ref.includes("..")) {
     throw new Error("invalid trusted repository, run directory or branch");
@@ -68,13 +69,16 @@ export async function openWorkspace(policy, task) {
   await writeFile(lockPath, JSON.stringify({pid:process.pid,opened:new Date().toISOString()}), {flag:"wx",mode:0o600});
   const release = () => unlink(lockPath);
   try {
-    const scope = hash(JSON.stringify([repository, policy.ref, [...policy.files].sort(),
-      [...(policy.confirmFiles ?? [])].sort(),policy.modelUrl,policy.model]));
+    const legacyScopeParts = [repository, policy.ref, [...policy.files].sort(),
+      [...(policy.confirmFiles ?? [])].sort(),policy.modelUrl,policy.model];
+    const scope = hash(JSON.stringify([...legacyScopeParts,policy.engine ?? "pi",policy.javaAnalysis ?? null]));
     const authority = path.join(dir, "authority.json");
     const modes = ["build","guarded","yolo"];
     if (resume) {
       const old = JSON.parse(await readFile(authority, "utf8"));
-      if (old.scope !== scope || old.baseSha !== task.baseSha || (old.plan && !task.plan) ||
+      const legacyPiScope = (policy.engine ?? "pi") === "pi" && policy.javaAnalysis == null &&
+        [hash(JSON.stringify(legacyScopeParts)),hash(JSON.stringify([...legacyScopeParts,"pi"]))].includes(old.scope);
+      if ((old.scope !== scope && !legacyPiScope) || old.baseSha !== task.baseSha || (old.plan && !task.plan) ||
           !modes.includes(old.mode) || modes.indexOf(task.mode ?? "build") > modes.indexOf(old.mode)) {
         throw new Error("resume conflicts with the original task scope");
       }
