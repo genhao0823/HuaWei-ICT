@@ -26,7 +26,7 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
 /**
- * 面向制品存取的最小 S3 兼容对象存储客户端（AWS Signature Version 4）。
+ * 面向制品与源码 bundle 存取的最小 S3 兼容对象存储客户端（AWS Signature Version 4）。
  *
  * <p>使用 JDK 21 原生 {@link HttpClient} 实现，不引入云厂商专有 SDK 传递依赖，
  * 可直接对接华为云 OBS（S3 兼容端点）、MinIO、AWS S3 等对象存储服务。
@@ -141,7 +141,10 @@ public class S3CompatibleObjectClient {
         }
     }
 
-    /** 打开远端对象流；404 映射为 RESOURCE_NOT_FOUND，其他错误及时关闭流并上抛。 */
+    /**
+     * 打开远端对象流；404 映射为 RESOURCE_NOT_FOUND，其他错误及时关闭流并上抛。
+     * 返回流由调用方 try-with-resources 关闭；断点续传前的完整摘要校验由存储层负责。
+     */
     public InputStream getObject(String key) throws IOException {
         URI uri = buildUri(key);
         HttpResponse<InputStream> response = execute("GET", uri, EMPTY_PAYLOAD_SHA256, null,

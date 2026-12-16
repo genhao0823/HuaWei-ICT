@@ -19,7 +19,7 @@
 | 中控元数据库 | 自建 MySQL。Docker Compose 基线为 8.4 | 兼容的 MySQL 8.0+ 服务，包括但不限于 RDS for MySQL | 本地/Compose 按 8.4 使用；华为云 DevSpace 试验机实测为 8.0.37（高于 8.0，低于 Compose 8.4 基线） | 连接串走 `DB_HOST` 等；验收需 Flyway 全量迁移与相应 IT |
 | 缓存/多实例票据 | 自建 Redis。Compose 基线为 Redis 7，默认 `REDIS_ENABLED=false` | 兼容 Redis 服务，包括但不限于 DCS | 未接入托管实例。DevSpace 试验机曾部署 Redis 4.0.14，与 Compose 基线不同 | `REDIS_HOST` 指向目标实例后验证票据共享 |
 | 消息队列 | 自建 RabbitMQ。Compose 基线为 4.3 | 兼容 RabbitMQ 服务，包括但不限于 DMS | 未接入托管实例。DevSpace 试验机曾部署 RabbitMQ 3.9.10，与 Compose 基线不同 | 验证 Outbox 投递与补发 |
-| 制品/日志/SBOM 存储 | 中控本地持久目录（`local`，默认）或内置 S3/OBS 兼容对象存储后端（`s3`） | S3 兼容对象存储，包括但不限于华为云 OBS、MinIO | 代码与本机回环已验证；真实托管 OBS 桶待凭据实测 | 通过 `CLOIDE_ARTIFACTS_STORAGE=s3` 与 `CLOIDE_ARTIFACTS_S3_*` 启用，数据库只存引用与摘要；见[对象存储笔记](../../.agents/notes/implemented/architecture/2026-12-02-s3-compatible-artifact-storage.md) |
+| 制品、源码 bundle / 日志 / SBOM 存储 | 中控本地持久目录（`local`，默认）或内置 S3/OBS 兼容对象存储后端（`s3`） | S3 兼容对象存储，包括但不限于华为云 OBS、MinIO | 两条大文件链路的代码与回环夹具均已覆盖；真实托管 OBS 桶与真实多实例现场待验 | 制品用 `CLOIDE_ARTIFACTS_STORAGE=s3`，源码 bundle 用 `CLOIDE_SOURCE_SYNC_STORAGE=s3`；数据库只存引用与摘要，见[制品对象存储笔记](../../.agents/notes/implemented/architecture/2026-12-02-s3-compatible-artifact-storage.md)与[源码 bundle 对象存储笔记](../../.agents/notes/implemented/architecture/2026-12-16-s3-source-bundle-storage.md) |
 | 计算/节点 | 企业提供的 Linux 主机或虚拟机；节点主动连接中控 | 任意满足网络与架构要求的计算环境；当前试验过华为云 DevSpace | **DevSpace 已实测部署全套**（openEuler 22.03 aarch64） | 补控制台截图等展示材料不影响产品功能本身 |
 | 代码托管与协作 | 当前集成以 GitHub App 为主（协议层已用回环服务验证，真实企业安装待做） | 企业既有 Git 托管与流水线，按接口扩展 | 真实企业 GitHub 安装未验收 | 不把某一代码托管网站写成一般开发的前置约束 |
 
@@ -48,9 +48,12 @@
 
 ### 3.4 对象存储
 
-- 作用：将制品字节从中控本地目录迁到 S3 兼容对象存储（如华为云 OBS、MinIO），支撑多实例共享。
+- 作用：把制品和源码同步 Git bundle 的持久字节放到 S3 兼容对象存储（如华为云 OBS、MinIO），支撑多实例共享。两条链路相互独立，可以只切换其中一条。
 - 接入方式：将 `CLOIDE_ARTIFACTS_STORAGE` 设为 `s3`，并配置 `CLOIDE_ARTIFACTS_S3_ENDPOINT`、`CLOIDE_ARTIFACTS_S3_REGION`、`CLOIDE_ARTIFACTS_S3_BUCKET`、`CLOIDE_ARTIFACTS_S3_ACCESS_KEY`、`CLOIDE_ARTIFACTS_S3_SECRET_KEY`（华为云 OBS 保持 `CLOIDE_ARTIFACTS_S3_PATH_STYLE=false` 与 HTTPS；明文 HTTP 仅限本机回环端点；500/502/503/504 与连接错误自动重试，最多共 3 次）；数据库仍仅保存对象引用、摘要、大小、来源与校验状态。设计取舍见[对象存储笔记](../../.agents/notes/implemented/architecture/2026-12-02-s3-compatible-artifact-storage.md)。
-- 验收：先用 `python scripts/api-test/verify-obs-artifacts.py` 验证目标桶 `PUT/HEAD/GET/SHA-256/DELETE` 闭环，再在对象存储后端复跑[签名静态制品发布双机验收](../logs/20261112-签名静态制品发布双机验收.md)。当前仅完成本机回环 S3 自动化回归，真实华为云 OBS 桶尚待接入凭据后落档。
+- 源码 bundle 接入：设置 `CLOIDE_SOURCE_SYNC_STORAGE=s3`。若 `CLOIDE_SOURCE_SYNC_S3_ENDPOINT` 留空，源码存储整套继承 `CLOIDE_ARTIFACTS_S3_*` 的连接参数，但对象前缀仍独立默认为 `source-bundles`；也可以显式配置全套 `CLOIDE_SOURCE_SYNC_S3_*` 独立连接，显式端点模式下不会混用制品桶或凭据。默认前缀可用 `CLOIDE_SOURCE_SYNC_S3_PREFIX` 修改，所有实例必须使用同一个桶与前缀。
+- `SOURCE_BUNDLE_DIRECTORY` 在 S3 模式下仍是每个实例私有的临时镜像、暂存和已校验内容寻址缓存目录，不需要共享 NFS；实例首次打开对象时流式回源、核对 `byte_count` 与 SHA-256 后原子落缓存，后续全量及 `Range: bytes=<offset>-` 请求都从已核验缓存读取。每个实例必须为镜像、暂存和缓存预留本地磁盘，撤权不会删除其他实例仍可能引用的同摘要对象。
+- local 与 S3 切换不会迁移历史字节。已有在途同步时，应先排干同步或把旧 bundle 按摘要补传到目标后端；不能只改环境变量，否则旧同步可能 404。S3 请求失败也不会静默回退到另一后端的旧字节。
+- 验收：先用 `python scripts/api-test/verify-obs-artifacts.py` 验证目标桶 `PUT/HEAD/GET/SHA-256/DELETE` 闭环，再在对象存储后端复跑[签名静态制品发布双机验收](../logs/20261112-签名静态制品发布双机验收.md)。源码 bundle 另由 `SourceBundleStoreS3Tests` 用两个独立本地缓存和同一回环桶覆盖上传、实例间回源、206 续传与撤权零回源。回环测试不等于真实华为云 OBS 验收；真实桶、HTTPS、跨进程多实例和撤权联调仍须在现场凭据与环境中落档。
 
 ### 3.5 消息队列
 

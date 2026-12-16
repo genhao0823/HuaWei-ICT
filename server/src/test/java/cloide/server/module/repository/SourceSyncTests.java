@@ -558,7 +558,7 @@ class SourceSyncTests {
         assertEquals("transferring",service.read(1,view.syncId()).state());
     }
 
-    @Test void grantContentRoundTripRejectsBadSecretAndTerminalState() {
+    @Test void grantContentRoundTripRejectsBadSecretAndTerminalState() throws Exception {
         var view=createSync();
         service.prepareNext();
         var grant=service.grant(2,view.syncId());
@@ -579,7 +579,7 @@ class SourceSyncTests {
         assertThrows(BusinessException.class,()->service.grant(2,view.syncId()));
     }
 
-    @Test void grantCapsNewestActiveGrantsAndPurgesExpiredInBindingSyncGrantLockOrder() {
+    @Test void grantCapsNewestActiveGrantsAndPurgesExpiredInBindingSyncGrantLockOrder() throws Exception {
         var view=createSync();
         service.prepareNext();
         var other=createSync();
@@ -696,7 +696,7 @@ class SourceSyncTests {
         assertThrows(BusinessException.class,()->service.progress(9,view.syncId(),"verifying"));
     }
 
-    @Test void unlinkCancelsInFlightSyncAndInvalidatesGrant() {
+    @Test void unlinkCancelsInFlightSyncAndInvalidatesGrant() throws Exception {
         var view=createSync();
         service.prepareNext();
         var grant=service.grant(2,view.syncId());

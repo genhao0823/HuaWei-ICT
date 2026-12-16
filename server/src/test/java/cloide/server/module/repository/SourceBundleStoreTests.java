@@ -26,12 +26,13 @@ class SourceBundleStoreTests {
         Path mirror = store.newMirror();
         Path bundleFile = mirror.resolve("bundle.git");
         Files.writeString(bundleFile, "bundle-content");
+        String sha = sha256("bundle-content");
 
-        long size = store.store(SHA, bundleFile);
+        long size = store.store(sha, bundleFile);
 
         assertEquals("bundle-content".length(), size);
         // 落位是原子移动：内容在摘要地址下可读，镜像里的原文件不再存在。
-        assertEquals("bundle-content", Files.readString(store.open(SHA)));
+        assertEquals("bundle-content", Files.readString(store.open(sha)));
         assertTrue(Files.notExists(bundleFile));
     }
 
@@ -81,5 +82,15 @@ class SourceBundleStoreTests {
 
         assertEquals(ErrorCode.INVALID_REQUEST_PARAMETER,
                 assertThrows(BusinessException.class, () -> store.store(SHA, bundleFile)).getErrorCode());
+    }
+
+    private static String sha256(String value) {
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(digest);
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
     }
 }
